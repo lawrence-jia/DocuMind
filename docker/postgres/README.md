@@ -1,6 +1,6 @@
 # DocuMind PostgreSQL Docker
 
-本地开发环境的 PostgreSQL 数据库容器。
+本地开发环境的 PostgreSQL 数据库容器（含 pgvector 扩展）。
 
 ## 目录结构
 
@@ -10,6 +10,12 @@ docker/postgres/
 ├── .env                 # 环境变量（敏感信息，不提交 Git）
 └── README.md            # 说明文档
 ```
+
+## 镜像说明
+
+- 基础镜像：`pgvector/pgvector:pg16`
+- 包含 PostgreSQL 16 + pgvector 扩展
+- 无需手动安装 pgvector 扩展
 
 ## 快速开始
 
@@ -31,6 +37,9 @@ docker compose logs -f
 
 # 测试连接
 docker exec -it documind-postgres psql -U postgres -c "SELECT version();"
+
+# 验证 pgvector 扩展已加载
+docker exec -it documind-postgres psql -U postgres -c "SELECT * FROM pg_extension WHERE extname = 'vector';"
 ```
 
 ### 3. 创建应用数据库
@@ -147,3 +156,4 @@ docker exec -i documind-postgres psql -U postgres documind < backup.sql
 2. **端口冲突**：确保 `5432` 端口未被占用
 3. **数据安全**：生产环境请修改默认密码
 4. **手动创建数据库**：容器启动后需手动创建应用数据库
+5. **pgvector 扩展**：镜像已预装，无需额外配置
