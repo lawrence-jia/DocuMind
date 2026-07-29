@@ -1,0 +1,58 @@
+# Maven
+target/
+pom.xml.tag
+pom.xml.releaseBackup
+pom.xml.versionsBackup
+pom.xml.next
+release.properties
+dependency-reduced-pom.xml
+buildNumber.properties
+.mvn/timing.properties
+.mvn/wrapper/maven-wrapper.jar
+
+# IDE
+.idea/
+*.iml
+.vscode/
+*.swp
+*.swo
+*~
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Logs
+*.log
+logs/
+
+# Environment
+.env
+.env.local
+.env.*.local
+
+# Test
+test-output/
+jacoco.exec
+
+# Build
+dist/
+build/
+out/
+
+# Redis
+*.rdb
+*.aof
+
+# Kafka
+kafka-logs/
+
+# Docker
+docker-compose.override.yml
+
+# Generated files
+generated/
+
+# Temporary files
+tmp/
+temp/
