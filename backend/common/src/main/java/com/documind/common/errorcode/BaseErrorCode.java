@@ -1,14 +1,24 @@
-package com.documind.common.constants;
+package com.documind.common.errorcode;
+
+import org.springframework.http.HttpStatus;
+
 /**
  * 错误码规范（遵循阿里巴巴开发手册）
+ * <p>
  * 前缀说明：
- *   A - 客户端错误（用户请求参数、权限等）
- *   B - 系统执行错误（服务端内部异常）
- *   C - 第三方服务错误（调用下游服务失败）
+ * <ul>
+ *   <li><b>A</b> - 客户端错误（用户请求参数、权限等）</li>
+ *   <li><b>B</b> - 系统执行错误（服务端内部异常）</li>
+ *   <li><b>C</b> - 第三方服务错误（调用下游服务失败）</li>
+ * </ul>
+ * <p>
+ * 本枚举实现了 {@link IErrorCode} 接口，枚举常量即错误码定义，
+ * 构造函数把 {@code code}/{@code message} 绑定到每个常量上。
+ * 具体异常类（{@link com.documind.common.exceptions.AbstractException}）通过
+ * {@link #code()}、{@link #message()} 获取错误码信息。
  */
-public enum BaseErrorCode {
+public enum BaseErrorCode implements IErrorCode {
     // ========== A 类错误：用户端错误 ==========
-
     /**
      * 一级宏观错误码：客户端错误
      */
@@ -105,7 +115,7 @@ public enum BaseErrorCode {
     private final String message;
 
     /**
-     * 构造函数
+     * 构造错误码常量（枚举隐式构造函数，在枚举常量声明处调用）
      *
      * @param code    错误码
      * @param message 错误消息
@@ -115,12 +125,24 @@ public enum BaseErrorCode {
         this.message = message;
     }
 
-    public String getCode() {
+    /**
+     * 返回错误码
+     *
+     * @return 错误码字符串，如 {@code "A000111"}
+     */
+    @Override
+    public String code() {
         return code;
     }
 
-
-    public String getMessage() {
+    /**
+     * 返回错误码对应的默认提示信息
+     *
+     * @return 默认错误消息
+     */
+    @Override
+    public String message() {
         return message;
     }
+
 }
