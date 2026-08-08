@@ -29,12 +29,12 @@
         <spring-boot.version>3.3.4</spring-boot.version>
         <postgresql.version>42.7.3</postgresql.version>
         <redis.version>3.3.0</redis.version>
-        <jjwt.version>0.12.5</jjwt.version>
         <lombok.version>1.18.32</lombok.version>
         <mapstruct.version>1.5.5.Final</mapstruct.version>
         <springdoc.version>2.5.0</springdoc.version>
         <minio.version>8.5.10</minio.version>
         <hutool.version>5.8.33</hutool.version>
+        <satoken.version>1.45.0</satoken.version>
     </properties>
 
     <modules>
@@ -56,24 +56,18 @@
 
             <!-- Spring Data Redis (managed by Spring Boot BOM) -->
 
-            <!-- JWT -->
+            <!-- SaToken -->
             <dependency>
-                <groupId>io.jsonwebtoken</groupId>
-                <artifactId>jjwt-api</artifactId>
-                <version>${jjwt.version}</version>
+                <groupId>cn.dev33</groupId>
+                <artifactId>sa-token-spring-boot3-starter</artifactId>
+                <version>${satoken.version}</version>
             </dependency>
             <dependency>
-                <groupId>io.jsonwebtoken</groupId>
-                <artifactId>jjwt-impl</artifactId>
-                <version>${jjwt.version}</version>
-                <scope>runtime</scope>
+                <groupId>cn.dev33</groupId>
+                <artifactId>sa-token-redis-template</artifactId>
+                <version>${satoken.version}</version>
             </dependency>
-            <dependency>
-                <groupId>io.jsonwebtoken</groupId>
-                <artifactId>jjwt-jackson</artifactId>
-                <version>${jjwt.version}</version>
-                <scope>runtime</scope>
-            </dependency>
+
 
             <!-- MinIO -->
             <dependency>

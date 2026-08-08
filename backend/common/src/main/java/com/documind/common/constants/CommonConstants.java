@@ -10,4 +10,5 @@ public class CommonConstants {
      */
     public static final String SUCCESS_CODE = "0";
 
+    public static final String DEFAULT_AVATAR_URL = "https://avatars.githubusercontent.com/u/583231?v=4";
 }
