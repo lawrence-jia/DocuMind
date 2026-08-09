@@ -2,12 +2,16 @@ package com.documind.auth.service.impl;
 
 import cn.dev33.satoken.stp.StpUtil;
 import cn.hutool.core.util.StrUtil;
+import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.documind.auth.controller.dto.LoginDTO;
 import com.documind.auth.controller.vo.LoginVO;
 import com.documind.auth.dao.entity.UserDO;
+import com.documind.auth.dao.mapper.UserMapper;
 import com.documind.auth.service.AuthService;
+import com.documind.common.constants.CommonConstants;
 import com.documind.common.exceptions.ClientException;
 import lombok.RequiredArgsConstructor;
+import org.apache.catalina.User;
 import org.springframework.stereotype.Service;
 
 /**
@@ -54,10 +58,14 @@ public class AuthServiceImpl implements AuthService {
         if (StrUtil.isBlank(username) || StrUtil.isBlank(password)) {
             throw new ClientException("用户名或者密码不能为空");
         }
-        // 2. 查询用户（UserMapper 待实现）
-        UserDO user = userMapper.SelectOne();
+        // 2. 查询用户
+        UserDO user = userMapper.selectOne(
+                Wrappers.lambdaQuery(UserDO.class)
+                        .eq(UserDO::getUsername, username)
+                        .eq(UserDO::getDeleted, 0)
+        );
         // 3. 用户存在性与密码校验
-        if (user == null || passwordMatchs(password, user.getPassword())) {
+        if (user == null || !passwordMatchs(password, user.getPassword())) {
             throw new ClientException("用户名或者密码错误");
         }
         // 4. 用户状态校验（ID 不能为空）

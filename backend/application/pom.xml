@@ -8,7 +8,7 @@
     <parent>
         <groupId>com.documind</groupId>
         <artifactId>documind-backend</artifactId>
-        <version>0.1.0</version>
+        <version>0.0.1-SNAPSHOT</version>
     </parent>
 
     <artifactId>application</artifactId>
@@ -25,11 +25,21 @@
             <groupId>com.documind</groupId>
             <artifactId>knowledge</artifactId>
         </dependency>
+
+        <!-- Web 层：作为可运行的应用模块，需要完整的 Web 运行时 -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-web</artifactId>
+        </dependency>
+
+        <!-- PostgreSQL 驱动：运行时提供数据库连接能力 -->
         <dependency>
             <groupId>org.postgresql</groupId>
             <artifactId>postgresql</artifactId>
             <scope>runtime</scope>
         </dependency>
+
+
     </dependencies>
 
     <build>
@@ -43,11 +53,6 @@
                 <artifactId>maven-compiler-plugin</artifactId>
                 <configuration>
                     <annotationProcessorPaths>
-                        <path>
-                            <groupId>org.mapstruct</groupId>
-                            <artifactId>mapstruct-processor</artifactId>
-                            <version>${mapstruct.version}</version>
-                        </path>
                         <path>
                             <groupId>org.projectlombok</groupId>
                             <artifactId>lombok</artifactId>
