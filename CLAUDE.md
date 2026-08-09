@@ -47,7 +47,8 @@ docker compose -f docker/postgres/docker-compose.yml up -d
 ### 缓存（Redis）
 ```bash
 docker compose -f docker/redis/docker-compose.yml up -d
-# Redis 7 运行在 localhost:6379（无密码，仅用于本地开发）
+# Redis 7 运行在 localhost:6379
+# 默认密码：123456（可通过 REDIS_PASSWORD 环境变量覆盖，需与 application.yml 中 spring.data.redis.password 保持一致）
 ```
 
 ## 关键端口与 URL

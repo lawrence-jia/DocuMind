@@ -5,10 +5,18 @@ services:
     restart: unless-stopped
     ports:
       - "6379:6379"
+    environment:
+      # 与 application.yml 中 spring.data.redis.password 默认值保持一致
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-123456}
+    # 启用密码认证；Docker Compose 启动前会读取本机环境变量 REDIS_PASSWORD
+    # 未设置时使用默认密码 123456（与后端 application.yml 默认值一致）
+    command: ["redis-server", "--requirepass", "${REDIS_PASSWORD:-123456}"]
     volumes:
       - redis_data:/data
+    # healthcheck 通过容器内的 $$REDIS_PASSWORD 环境变量做认证 ping，
+    # 避免把密码硬编码到 docker inspect 中
     healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
+      test: ["CMD-SHELL", "redis-cli -a \"$$REDIS_PASSWORD\" ping | grep -q PONG"]
       interval: 5s
       timeout: 5s
       retries: 5
