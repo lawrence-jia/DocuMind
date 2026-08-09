@@ -10,6 +10,13 @@ buildNumber.properties
 .mvn/timing.properties
 .mvn/wrapper/maven-wrapper.jar
 
+# Node / 前端（node_modules 由 npm install 生成，不应进版本库）
+node_modules/
+dist/
+coverage/
+*.tsbuildinfo
+vite.config.ts.timestamp-*
+
 # Gradle
 .gradle/
 build/
