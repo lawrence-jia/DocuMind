@@ -44,6 +44,12 @@ docker compose -f docker/postgres/docker-compose.yml up -d
 # PostgreSQL 16 + pgvector 运行在 localhost:5432
 ```
 
+### 缓存（Redis）
+```bash
+docker compose -f docker/redis/docker-compose.yml up -d
+# Redis 7 运行在 localhost:6379（无密码，仅用于本地开发）
+```
+
 ## 关键端口与 URL
 
 | 服务 | 地址 | 说明 |
