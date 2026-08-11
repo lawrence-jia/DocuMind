@@ -19,6 +19,7 @@ import org.springframework.context.annotation.Configuration;
  *
  * <p>关键注解 {@link Configuration @Configuration}：标注本类为 Spring 配置类，
  * 其中声明的 {@code @Bean} 方法会被 Spring 容器加载并管理。
+ * 这两个拦截器不是SpringMVC 拦截器，而是 Mybatis 拦截器
  */
 @Configuration
 public class DataBaseConfig{

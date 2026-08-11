@@ -16,6 +16,11 @@ dist/
 coverage/
 *.tsbuildinfo
 vite.config.ts.timestamp-*
+# vite.config.ts 由 tsc 编译生成的 js/d.ts 产物
+vite.config.js
+vite.config.d.ts
+# Vite 依赖预构建缓存
+.vite/
 
 # Gradle
 .gradle/

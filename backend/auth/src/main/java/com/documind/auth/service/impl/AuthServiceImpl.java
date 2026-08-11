@@ -11,7 +11,6 @@ import com.documind.auth.service.AuthService;
 import com.documind.common.constants.CommonConstants;
 import com.documind.common.exceptions.ClientException;
 import lombok.RequiredArgsConstructor;
-import org.apache.catalina.User;
 import org.springframework.stereotype.Service;
 
 /**

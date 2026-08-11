@@ -56,6 +56,11 @@
             <artifactId>mybatis-plus-jsqlparser</artifactId>
         </dependency>
 
+        <dependency>
+            <groupId>io.github.mouzt</groupId>
+            <artifactId>bizlog-sdk</artifactId>
+        </dependency>
+
         <!-- Spring Data Redis：提供 Redis 客户端，供 sa-token 存储会话使用 -->
         <dependency>
             <groupId>org.springframework.boot</groupId>

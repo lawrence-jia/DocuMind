@@ -1,14 +1,18 @@
-package com.documind.common.config;
+package com.documind.auth.config;
 
 import cn.dev33.satoken.interceptor.SaInterceptor;
 import cn.dev33.satoken.stp.StpUtil;
+import com.documind.auth.interceptor.UserContextInterceptor;
 import jakarta.servlet.DispatcherType;
 import jakarta.servlet.http.HttpServletRequest;
+import lombok.RequiredArgsConstructor;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.web.context.request.RequestContextHolder;
 import org.springframework.web.context.request.ServletRequestAttributes;
 import org.springframework.web.servlet.config.annotation.InterceptorRegistry;
 import org.springframework.web.servlet.config.annotation.WebMvcConfigurer;
+
+import java.rmi.registry.Registry;
 
 /**
  * Sa-Token Web 配置
@@ -37,8 +41,11 @@ import org.springframework.web.servlet.config.annotation.WebMvcConfigurer;
  * </ul>
  */
 @Configuration
+@RequiredArgsConstructor
 public class SaTokenConfig implements WebMvcConfigurer {
 
+
+    private final UserContextInterceptor userContextInterceptor;
     /**
      * 注册 sa-token 登录拦截器
      *
@@ -59,7 +66,8 @@ public class SaTokenConfig implements WebMvcConfigurer {
     @Override
     public void addInterceptors(InterceptorRegistry registry) {
         registry.addInterceptor(new SaInterceptor(handler -> {
-            // ServletRequestAttributes 是 Spring 对 HTTP 请求及其相关属性的封装对象，
+            // ServletRequestAttributes 是 Spring 对 HTTP 请求及其相关属性的封装对象
+            //handler 是 SaHolder，不是 HttpServletRequest，目的是为了兼容多个框架
             // getRequest() 返回当前请求对象，getResponse() 返回响应对象
             ServletRequestAttributes attrs = (ServletRequestAttributes) RequestContextHolder.getRequestAttributes();
             if (attrs != null) {
@@ -84,7 +92,12 @@ public class SaTokenConfig implements WebMvcConfigurer {
             StpUtil.checkLogin();
         })).addPathPatterns("/**")
                 .excludePathPatterns("/auth/**", "/error");
+
+        registry.addInterceptor(userContextInterceptor)
+                .addPathPatterns("/**")
+                .excludePathPatterns("/auth/**", "/error");
     }
+
 
 }
 
