@@ -1,0 +1,113 @@
+# DocuMind RocketMQ 本地开发部署（基于 rocketmq 5.x 框架适配本机）
+#
+# 启动：docker compose -f docker/rocketmq/docker-compose.yml up -d
+# 停止：docker compose -f docker/rocketmq/docker-compose.yml down
+# 日志：docker compose -f docker/rocketmq/docker-compose.yml logs -f
+#
+# 组成：
+#   - namesrv（9876）：Topic 路由与 Broker 注册发现，后端先连它
+#   - broker --enable-proxy（10911/10909/10912 + 代理 8080/8081）：
+#     消息存储与分发，经 namesrv 发现后客户端直连
+#   - dashboard（8082）：Web 控制台，复用 broker 网络栈
+#
+# 后端 application.yml 中 rocketmq.name-server=127.0.0.1:9876，与本套部署对齐。
+#
+# 本机适配说明（相对 5.2.0 框架的差异）：
+#   - 镜像从 5.2.0 改为 5.3.2：5.2.0 只有 amd64 构建，本机为 arm64，
+#     5.3.2 官方提供 arm64 镜像，原生运行更快，路径同步换为 rocketmq-5.3.2。
+#   - 5.3.2 镜像 PATH 不含 bin 目录：namesrv 改用 entrypoint 关键字
+#     "nameserver" 启动；broker 在 heredoc 脚本内用 ./mqbroker（利用镜像
+#     默认工作目录就是 bin）。
+#   - JAVA_OPT_EXT 追加了 -Xmn：镜像脚本默认 -Xmn 大于我们设定的 -Xmx，
+#     不覆盖会导致 JVM 报 "Too small" 类错误；追加的 -Xms/-Xmx/-Xmn 后写生效。
+
+services:
+  # RocketMQ NameServer：注册中心，监听 9876 端口
+  namesrv:
+    image: apache/rocketmq:5.3.2
+    container_name: documind-rmq-namesrv
+    working_dir: /home/rocketmq/rocketmq-5.3.2/bin
+    ports:
+      - "9876:9876"
+    environment:
+      # 覆盖镜像默认 JVM 堆参数；不要在此放置 GC 参数（默认脚本已内置，
+      # 重复指定收集器会导致 JVM 启动失败）
+      JAVA_OPT_EXT: "-Xms256m -Xmx400m -Xmn128m"
+    # 镜像 entrypoint 按 "nameserver"/"broker"/"controller" 关键字选择启动脚本
+    command: ["nameserver"]
+    networks:
+      - documind
+    restart: unless-stopped
+    # 轮询 namesrv 日志确认启动成功
+    healthcheck:
+      test: ["CMD-SHELL", "grep -q 'The Name Server boot success' /home/rocketmq/logs/rocketmqlogs/namesrv.log || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  # RocketMQ Broker：消息存储与分发，代理模式（--enable-proxy），依赖 namesrv 就绪
+  broker:
+    image: apache/rocketmq:5.3.2
+    container_name: documind-rmq-broker
+    working_dir: /home/rocketmq/rocketmq-5.3.2/bin
+    ports:
+      - "10912:10912"   # 主从同步（HA）端口
+      - "10911:10911"   # 客户端 remoting 主端口
+      - "10909:10909"   # 兼容 4.x 客户端的 fast remoting 端口
+      - "8080:8080"     # proxy gRPC 端口
+      - "8081:8081"     # proxy remoting 端口
+      - "8082:8082"     # dashboard 端口也从这里暴露（dashboard 复用本容器网络栈）
+    environment:
+      NAMESRV_ADDR: "namesrv:9876"
+      JAVA_OPT_EXT: "-Xms512m -Xmx512m -Xmn256m"
+    depends_on:
+      namesrv:
+        condition: service_healthy
+    command:
+      - sh
+      - -c
+      - |
+        cat > /home/rocketmq/rocketmq-5.3.2/conf/broker.conf << EOF
+        brokerClusterName = DefaultCluster
+        brokerName = broker-a
+        brokerId = 0
+        deleteWhen = 04
+        fileReservedTime = 48
+        brokerRole = ASYNC_MASTER
+        flushDiskType = ASYNC_FLUSH
+        brokerIP1 = 127.0.0.1
+        timerMaxDelaySec = 31622400
+        EOF
+        ./mqbroker --enable-proxy -c /home/rocketmq/rocketmq-5.3.2/conf/broker.conf
+    networks:
+      - documind
+    restart: unless-stopped
+    # 轻量 TCP 探测：10911 主端口可连即视为就绪
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c 'echo > /dev/tcp/127.0.0.1/10911'"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 60s
+
+  # RocketMQ Dashboard：Web 控制台，复用 broker 网络栈以共享端口暴露
+  dashboard:
+    image: apacherocketmq/rocketmq-dashboard:2.1.0
+    container_name: documind-rmq-dashboard
+    # 关键：与 broker 共享网络命名空间，8082 端口的映射由 broker 承担
+    network_mode: "service:broker"
+    environment:
+      JAVA_OPTS: >-
+        -Xms256m -Xmx512m
+        -XX:MaxMetaspaceSize=256m
+        -Drocketmq.config.enableDashBoardCollect=false
+        -Drocketmq.namesrv.addr=namesrv:9876
+        -Dserver.port=8082
+    depends_on:
+      broker:
+        condition: service_started
+    restart: unless-stopped
+
+networks:
+  documind:
+    driver: bridge

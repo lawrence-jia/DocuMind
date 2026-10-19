@@ -1,0 +1,12 @@
+services:
+  frontend:
+    build:
+      context: ../../frontend
+      dockerfile: Dockerfile
+    image: documind-frontend:latest
+    container_name: documind-frontend
+    restart: unless-stopped
+    ports:
+      - "3080:80"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"

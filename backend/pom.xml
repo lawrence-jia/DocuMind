@@ -28,13 +28,20 @@
         <mybatis-plus.version>3.5.14</mybatis-plus.version>
         <transmittable-thread-local.version>2.14.5</transmittable-thread-local.version>
         <bizlog-sdk.version>3.0.6</bizlog-sdk.version>
+        <rocketmq-spring-boot-starter.version>2.3.5</rocketmq-spring-boot-starter.version>
+        <tika.version>2.9.2</tika.version>
+        <aws-s3.version>2.40.2</aws-s3.version>
+        <redisson.version>4.0.0</redisson.version>
+        <okhttp.version>4.12.0</okhttp.version>
     </properties>
 
     <modules>
-        <module>common</module>
-        <module>auth</module>
-        <module>knowledge</module>
-        <module>application</module>
+        <module>documind-L0-foundation</module>
+        <module>documind-L1-repository</module>
+        <module>documind-L1-doc</module>
+        <module>documind-L1-identity</module>
+        <module>documind-L2-kb</module>
+        <module>documind-L5-app</module>
     </modules>
 
     <!-- 集中管理额外依赖版本 -->
@@ -48,6 +55,12 @@
                 <scope>import</scope>
             </dependency>
 
+            <!-- 消息队列 -->
+            <dependency>
+                <groupId>org.apache.rocketmq</groupId>
+                <artifactId>rocketmq-spring-boot-starter</artifactId>
+                <version>${rocketmq-spring-boot-starter.version}</version>
+            </dependency>
             <!-- 日志系统 bizlog -->
             <dependency>
                 <groupId>io.github.mouzt</groupId>
@@ -112,17 +125,27 @@
             <!-- Internal Modules -->
             <dependency>
                 <groupId>com.documind</groupId>
-                <artifactId>common</artifactId>
+                <artifactId>documind-L0-foundation</artifactId>
                 <version>${project.version}</version>
             </dependency>
             <dependency>
                 <groupId>com.documind</groupId>
-                <artifactId>auth</artifactId>
+                <artifactId>documind-L1-repository</artifactId>
                 <version>${project.version}</version>
             </dependency>
             <dependency>
                 <groupId>com.documind</groupId>
-                <artifactId>knowledge</artifactId>
+                <artifactId>documind-L1-doc</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.documind</groupId>
+                <artifactId>documind-L1-identity</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.documind</groupId>
+                <artifactId>documind-L2-kb</artifactId>
                 <version>${project.version}</version>
             </dependency>
 
@@ -131,6 +154,34 @@
                 <groupId>com.alibaba</groupId>
                 <artifactId>transmittable-thread-local</artifactId>
                 <version>${transmittable-thread-local.version}</version>
+            </dependency>
+
+            <!-- Apache Tika -->
+            <dependency>
+                <groupId>org.apache.tika</groupId>
+                <artifactId>tika-core</artifactId>
+                <version>${tika.version}</version>
+            </dependency>
+
+            <!-- AWS S3 SDK (v2) -->
+            <dependency>
+                <groupId>software.amazon.awssdk</groupId>
+                <artifactId>s3</artifactId>
+                <version>${aws-s3.version}</version>
+            </dependency>
+
+            <!-- Redisson 分布式锁与缓存 -->
+            <dependency>
+                <groupId>org.redisson</groupId>
+                <artifactId>redisson-spring-boot-starter</artifactId>
+                <version>${redisson.version}</version>
+            </dependency>
+
+            <!-- OkHttp3 HTTP 客户端 -->
+            <dependency>
+                <groupId>com.squareup.okhttp3</groupId>
+                <artifactId>okhttp</artifactId>
+                <version>${okhttp.version}</version>
             </dependency>
         </dependencies>
 
