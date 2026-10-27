@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0
+         https://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <parent>
+        <groupId>com.documind</groupId>
+        <artifactId>documind-backend</artifactId>
+        <version>0.0.1-SNAPSHOT</version>
+    </parent>
+
+    <artifactId>documind-L4-console</artifactId>
+    <name>documind-L4-console</name>
+    <description>L4 Console - Management console, settings &amp; dashboard aggregation</description>
+
+    <dependencies>
+        <!-- 依赖 foundation：统一响应、异常体系、用户上下文 -->
+        <dependency>
+            <groupId>com.documind</groupId>
+            <artifactId>documind-L0-foundation</artifactId>
+        </dependency>
+
+        <!-- 依赖 repository：数据与向量底座配置（如 RagVectorProperties） -->
+        <dependency>
+            <groupId>com.documind</groupId>
+            <artifactId>documind-L1-repository</artifactId>
+        </dependency>
+
+        <!-- 依赖 kb：业务域能力（如知识库统计聚合等） -->
+        <dependency>
+            <groupId>com.documind</groupId>
+            <artifactId>documind-L2-kb</artifactId>
+        </dependency>
+
+        <!-- Web 支持 -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-web</artifactId>
+        </dependency>
+    </dependencies>
+
+</project>

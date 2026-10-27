@@ -25,7 +25,7 @@ public final class CronScheduleHelper {
     private CronScheduleHelper(){}
 
     // 计算 from 之后的 cron 下一次的响铃时间
-    public static Date newRunTime(String cron, Date from){
+    public static Date nextRunTime(String cron, Date from){
         if (!StringUtils.hasText(cron) || from == null) {
             return null;
         }
@@ -39,6 +39,10 @@ public final class CronScheduleHelper {
         }
         // 将 LocalDateTime 转换成 Date 返回
         return Date.from(next.atZone(ZoneId.systemDefault()).toInstant());
+    }
+
+    public static Date newRunTime(String cron, Date from){
+        return nextRunTime(cron, from);
     }
 
     // 判断 cron 定时的间隔是否小于 minSeconds

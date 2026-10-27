@@ -1,0 +1,82 @@
+package com.documind.repository.embedding;
+
+import com.documind.foundation.exceptions.ServiceException;
+import com.documind.repository.vector.model.VectorChunk;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.stereotype.Service;
+
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * 块向量化编排服务（严格对齐 Ragent ChunkEmbeddingService）
+ * 负责批量为 Chunk 计算向量，并强制校验输出维度与物理数据库 (1536维) 强一致
+ */
+@Slf4j
+@Service
+@RequiredArgsConstructor
+public class ChunkEmbeddingService {
+
+    private final EmbeddingService embeddingService;
+
+    /**
+     * 批量计算切片向量，组装为 VectorChunk
+     *
+     * @param chunkItems     分块元数据项 (包含 chunkId, index, content)
+     * @param embeddingModel 模型名称/ID (如 snowflake-arctic-embed-1536)
+     * @param expectedDim    期望的向量物理维度 (例如 1536)
+     * @return 携带 float[] 向量的 VectorChunk 列表
+     */
+    public List<VectorChunk> embedChunks(List<ChunkItem> chunkItems, String embeddingModel, int expectedDim) {
+        if (chunkItems == null || chunkItems.isEmpty()) {
+            return Collections.emptyList();
+        }
+
+        List<String> texts = chunkItems.stream().map(ChunkItem::content).toList();
+        List<List<Float>> vectors = embeddingService.embedBatch(texts, embeddingModel);
+
+        if (vectors == null || vectors.size() != chunkItems.size()) {
+            throw new ServiceException(String.format("向量结果条数与分块不符: 期望 %d, 实际 %s",
+                    chunkItems.size(), vectors == null ? "null" : String.valueOf(vectors.size())));
+        }
+
+        List<VectorChunk> result = new ArrayList<>(chunkItems.size());
+        for (int i = 0; i < chunkItems.size(); i++) {
+            ChunkItem item = chunkItems.get(i);
+            List<Float> row = vectors.get(i);
+            if (row == null || row.isEmpty()) {
+                throw new ServiceException("切片向量结果缺失，序号: " + i);
+            }
+            if (expectedDim > 0 && row.size() != expectedDim) {
+                throw new ServiceException(String.format(
+                        "嵌入维度与物理向量空间不符: 模型输出 %d 维，数据库物理要求 %d 维，请使用匹配维度的嵌入模型！",
+                        row.size(), expectedDim));
+            }
+
+            float[] embeddingArray = new float[row.size()];
+            for (int j = 0; j < row.size(); j++) {
+                embeddingArray[j] = row.get(j);
+            }
+
+            result.add(VectorChunk.builder()
+                    .chunkId(item.chunkId())
+                    .index(item.index())
+                    .content(item.content())
+                    .metadata(item.metadata() != null ? item.metadata() : Map.of())
+                    .embedding(embeddingArray)
+                    .build());
+        }
+
+        return result;
+    }
+
+    public record ChunkItem(
+            String chunkId,
+            int index,
+            String content,
+            Map<String, Object> metadata
+    ) {}
+}

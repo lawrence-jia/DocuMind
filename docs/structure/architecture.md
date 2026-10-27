@@ -67,7 +67,7 @@ documind
 
 | 模块 | 状态 | 职责 | 关键内容 |
 |---|---|---|---|
-| `documind-L4-console` | ⏳ | 管理看板 | DashboardController + vo + DashboardService/impl（统计聚合） |
+| `documind-L4-console` | ✅ | 管理看板 | ConsoleSettingsController + DashboardController + vo + DashboardService/impl（统计聚合与全局配置） |
 
 ### L5 · 装配（只依赖所有下层模块）
 
@@ -78,13 +78,13 @@ documind
 ## 依赖关系（当前实现部分）
 
 ```
-documind-L5-app ──→ documind-L2-kb ──→ documind-L1-repository ──→ documind-L0-foundation
-        │                  │                    │
-        │                  └────────────────────┴─────────────→ documind-L0-foundation
-        └──→ documind-L1-identity ────────────────────────────→ documind-L0-foundation
+documind-L5-app ──→ documind-L4-console ──→ documind-L2-kb ──→ documind-L1-repository ──→ documind-L0-foundation
+        │                                         │                    │
+        │                                         └────────────────────┴─────────────→ documind-L0-foundation
+        └──→ documind-L1-identity ───────────────────────────────────────────────────→ documind-L0-foundation
 ```
 
 ## 当前实现状态汇总
 
-- ✅ 已实现：`documind-L0-foundation`、`documind-L1-repository`、`documind-L1-identity`、`documind-L5-app`（以及 `documind-L1-doc`、`documind-L2-kb` 骨架）
-- ⏳ 待定：`documind-L1-ai-engine`、`documind-L1-audit`、`documind-L1-mcp`、`documind-L2-ingest`、`documind-L3-chat`、`documind-L4-console`
+- ✅ 已实现：`documind-L0-foundation`、`documind-L1-repository`、`documind-L1-identity`、`documind-L2-kb`、`documind-L4-console`、`documind-L5-app`（以及 `documind-L1-doc`）
+- ⏳ 待定：`documind-L1-ai-engine`、`documind-L1-audit`、`documind-L1-mcp`、`documind-L2-ingest`、`documind-L3-chat`

@@ -20,8 +20,13 @@ import com.documind.kb.dao.mapper.KnowledgeBaseMapper;
 import com.documind.kb.dao.mapper.KnowledgeDocumentMapper;
 import com.documind.kb.mq.event.KnowledgeBaseCleanupEvent;
 import com.documind.kb.service.KnowledgeBaseService;
+import com.documind.repository.storage.FileStorageService;
+import com.documind.repository.vector.VectorStoreAdmin;
+import com.documind.repository.vector.model.VectorSpaceId;
+import com.documind.repository.vector.model.VectorSpaceSpec;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -41,6 +46,10 @@ public class KnowledgeBaseServiceImpl implements KnowledgeBaseService {
     private final KnowledgeBaseMapper knowledgeBaseMapper;
     private final KnowledgeDocumentMapper knowledgeDocumentMapper;
     private final MessageQueueProducer messageQueueProducer;
+    private final FileStorageService fileStorageService;
+
+    @Autowired(required = false)
+    private VectorStoreAdmin vectorStoreAdmin;
 
     @Value("knowledge-base-cleanup_topic${unique-name:}")
     private String cleanupTopic;
@@ -78,7 +87,19 @@ public class KnowledgeBaseServiceImpl implements KnowledgeBaseService {
 
         knowledgeBaseMapper.insert(kbDO);
 
-        // todo 在全局知识库桶下建立知识库目录
+        // 在全局知识库桶下建立该知识库的虚拟目录（以 collectionName 命名，写入 0 字节标记占位符）
+        fileStorageService.createKnowledgeSpace(requestParam.getCollectionName());
+
+        // 若配置了向量库管理能力，同步初始化该知识库对应的向量空间与 HNSW 索引
+        if (vectorStoreAdmin != null) {
+            VectorSpaceSpec spaceSpec = VectorSpaceSpec.builder()
+                    .spaceId(VectorSpaceId.builder()
+                            .logicalName(requestParam.getCollectionName())
+                            .build())
+                    .remark(requestParam.getName())
+                    .build();
+            vectorStoreAdmin.ensureVectorSpace(spaceSpec);
+        }
 
         return String.valueOf(kbDO.getId());
     }

@@ -1,6 +1,7 @@
 package com.documind.kb.dao.entity;
 
 import com.baomidou.mybatisplus.annotation.*;
+import com.documind.foundation.database.JsonbTypeHandler;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
 import lombok.Data;
@@ -12,7 +13,8 @@ import java.util.Date;
 @NoArgsConstructor
 @AllArgsConstructor
 @Builder
-@TableName("t_knowledge_document")
+// autoResultMap 为 true，查询的时候才能走 TypeHandler
+@TableName(value = "t_knowledge_document", autoResultMap = true)
 public class KnowledgeDocumentDO {
 
     @TableId(type = IdType.ASSIGN_ID)
@@ -90,7 +92,7 @@ public class KnowledgeDocumentDO {
      * 分块参数配置（JSON）
      * 仅在 processMode=chunk 时有效
      */
-    @TableField()
+    @TableField(typeHandler = JsonbTypeHandler.class)
     private String chunkConfig;
 
     /**

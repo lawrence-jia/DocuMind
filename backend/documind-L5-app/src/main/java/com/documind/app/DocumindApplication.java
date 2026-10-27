@@ -3,6 +3,7 @@ package com.documind.app;
 import org.mybatis.spring.annotation.MapperScan;
 import org.springframework.boot.SpringApplication;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
+import org.springframework.scheduling.annotation.EnableScheduling;
 
 /**
  * 应用启动类
@@ -10,10 +11,10 @@ import org.springframework.boot.autoconfigure.SpringBootApplication;
  * <p>{@code DocumindApplication} 是 Spring Boot 的入口类，也是所有 Bean 的「装配中心」。
  * 通过 {@code mvn spring-boot:run} 或直接运行 {@code main} 方法即可启动整个后端服务。
  */
+@EnableScheduling
 @MapperScan(basePackages = {
-        // 扫描 Mapper 接口所在包，让 MyBatis 为这些接口生成动态代理实现并注册为 Bean。
-        // 登录与用户管理用到的 UserMapper（identity 模块）就位于该包下。
-        "com.documind.identity.dao.mapper"
+        "com.documind.identity.dao.mapper",
+        "com.documind.kb.dao.mapper"
 })
 @SpringBootApplication(scanBasePackages = "com.documind")
 public class DocumindApplication {

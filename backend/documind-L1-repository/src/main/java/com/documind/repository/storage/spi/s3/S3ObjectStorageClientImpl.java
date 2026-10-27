@@ -24,7 +24,6 @@ import java.util.List;
 
 @Slf4j
 @Component
-@RequiredArgsConstructor
 @ConditionalOnProperty(name = "rag.storage.type", havingValue = "s3", matchIfMissing = true)
 public class S3ObjectStorageClientImpl implements ObjectStorageClient {
 

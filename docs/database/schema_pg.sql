@@ -181,7 +181,7 @@ CREATE TABLE t_knowledge_document (
     enabled          SMALLINT      NOT NULL DEFAULT 1,
     chunk_count      INTEGER       DEFAULT 0,
     file_url         VARCHAR(1024) NOT NULL,
-    file_type        VARCHAR(16)   NOT NULL,
+    file_type        VARCHAR(64)   NOT NULL,
     file_size        BIGINT,
     process_mode     VARCHAR(16)   DEFAULT 'chunk',
     status           VARCHAR(16)   NOT NULL DEFAULT 'pending',

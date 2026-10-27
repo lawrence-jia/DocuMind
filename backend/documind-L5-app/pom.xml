@@ -25,6 +25,14 @@
             <groupId>com.documind</groupId>
             <artifactId>documind-L1-identity</artifactId>
         </dependency>
+        <dependency>
+            <groupId>com.documind</groupId>
+            <artifactId>documind-L2-kb</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>com.documind</groupId>
+            <artifactId>documind-L4-console</artifactId>
+        </dependency>
 
         <!-- Web 层：作为可运行的应用模块，需要完整的 Web 运行时 -->
         <dependency>

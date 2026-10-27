@@ -1,0 +1,138 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 520" width="960" height="520" style="background:#F8FAFC; border-radius:12px;" shape-rendering="geometricPrecision" text-rendering="geometricPrecision">
+  <defs>
+    <!-- 渐变定义 -->
+    <linearGradient id="headerGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#3B82F6" />
+      <stop offset="100%" stop-color="#1D4ED8" />
+    </linearGradient>
+    <linearGradient id="interceptor1Grad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#6366F1" />
+      <stop offset="100%" stop-color="#4F46E5" />
+    </linearGradient>
+    <linearGradient id="interceptor2Grad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#10B981" />
+      <stop offset="100%" stop-color="#059669" />
+    </linearGradient>
+    <linearGradient id="bizGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#F59E0B" />
+      <stop offset="100%" stop-color="#D97706" />
+    </linearGradient>
+
+    <!-- 箭头标记 -->
+    <marker id="arrow-down" viewBox="0 0 10 10" refX="5" refY="6" markerWidth="6" markerHeight="6" orient="auto">
+      <path d="M 1.5 0 L 5 8 L 8.5 0 z" fill="#64748B" />
+    </marker>
+    <marker id="arrow-right-blue" viewBox="0 0 10 10" refX="6" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 8 5 L 0 8.5 z" fill="#2563EB" />
+    </marker>
+    <marker id="arrow-right-green" viewBox="0 0 10 10" refX="6" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 8 5 L 0 8.5 z" fill="#059669" />
+    </marker>
+    <marker id="arrow-right-red" viewBox="0 0 10 10" refX="6" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 8 5 L 0 8.5 z" fill="#DC2626" />
+    </marker>
+  </defs>
+
+  <style>
+    text {
+      -webkit-font-smoothing: antialiased;
+      -moz-osx-font-smoothing: grayscale;
+    }
+    .panel-title { font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", Roboto, sans-serif; font-size: 13px; font-weight: 700; fill: #FFFFFF; }
+    .panel-desc { font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", Roboto, sans-serif; font-size: 11px; fill: rgba(255,255,255,0.85); }
+    .step-text { font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", Roboto, sans-serif; font-size: 12px; font-weight: 600; fill: #1E293B; }
+    .detail-text { font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", Roboto, sans-serif; font-size: 11px; fill: #64748B; }
+    .badge-green { font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", Roboto, sans-serif; font-size: 11px; font-weight: 700; fill: #047857; }
+    .badge-red { font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", Roboto, sans-serif; font-size: 11px; font-weight: 700; fill: #B91C1C; }
+  </style>
+
+  <!-- 外边框 -->
+  <rect x="0.5" y="0.5" width="959" height="519" fill="#F8FAFC" stroke="#E2E8F0" stroke-width="1" rx="12" />
+
+  <!-- 顶部：HTTP 请求入口 -->
+  <g>
+    <rect x="360" y="20" width="240" height="42" rx="8" fill="url(#headerGrad)" stroke="#1D4ED8" stroke-width="1" />
+    <text x="480" y="46" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif" font-size="14px" font-weight="700" fill="#FFFFFF" text-anchor="middle">HTTP 请求进入系统网关</text>
+  </g>
+
+  <!-- 连接线 1 -->
+  <line x1="480" y1="62" x2="480" y2="88" stroke="#64748B" stroke-width="2" marker-end="url(#arrow-down)" />
+
+  <!-- 第一道拦截器：SaInterceptor -->
+  <g>
+    <!-- 卡片外框 -->
+    <rect x="50" y="90" width="860" height="135" rx="8" fill="#FFFFFF" stroke="#E2E8F0" stroke-width="1" />
+    <!-- 头部标签 -->
+    <path d="M 50 98 Q 50 90 58 90 L 902 90 Q 910 90 910 98 L 910 120 L 50 120 Z" fill="url(#interceptor1Grad)" />
+    <text x="70" y="111" class="panel-title">第一道防线 · SaInterceptor（登录状态与调度特征校验）</text>
+
+    <!-- 内部子分支 1: SSE 异步分发 -->
+    <rect x="70" y="132" width="240" height="78" rx="6" fill="#F8FAFC" stroke="#E2E8F0" stroke-width="1" />
+    <text x="85" y="152" class="step-text">调度类型 == ASYNC ?</text>
+    <text x="85" y="172" class="detail-text">针对 SSE 流式对话二次分发</text>
+    <rect x="85" y="182" width="60" height="18" rx="4" fill="#ECFDF5" stroke="#A7F3D0" stroke-width="1" />
+    <text x="115" y="195" class="badge-green" text-anchor="middle">直接放行</text>
+
+    <!-- 内部子分支 2: OPTIONS 预检 -->
+    <rect x="360" y="132" width="240" height="78" rx="6" fill="#F8FAFC" stroke="#E2E8F0" stroke-width="1" />
+    <text x="375" y="152" class="step-text">请求方法 == OPTIONS ?</text>
+    <text x="375" y="172" class="detail-text">浏览器 CORS 跨域探活预检</text>
+    <rect x="375" y="182" width="60" height="18" rx="4" fill="#ECFDF5" stroke="#A7F3D0" stroke-width="1" />
+    <text x="405" y="195" class="badge-green" text-anchor="middle">直接放行</text>
+
+    <!-- 内部子分支 3: 常规 Token 校验 -->
+    <rect x="650" y="132" width="240" height="78" rx="6" fill="#F8FAFC" stroke="#E2E8F0" stroke-width="1" />
+    <text x="665" y="152" class="step-text">StpUtil.checkLogin()</text>
+    <text x="665" y="172" class="detail-text">向 Redis 校验 Token 是否有效</text>
+    <rect x="665" y="182" width="105" height="18" rx="4" fill="#FEF2F2" stroke="#FECACA" stroke-width="1" />
+    <text x="717" y="195" class="badge-red" text-anchor="middle">无效 401 拦截</text>
+  </g>
+
+  <!-- 连接线 2 -->
+  <line x1="480" y1="225" x2="480" y2="251" stroke="#64748B" stroke-width="2" marker-end="url(#arrow-down)" />
+
+  <!-- 第二道拦截器：UserContextInterceptor -->
+  <g>
+    <!-- 卡片外框 -->
+    <rect x="50" y="253" width="860" height="105" rx="8" fill="#FFFFFF" stroke="#E2E8F0" stroke-width="1" />
+    <!-- 头部标签 -->
+    <path d="M 50 261 Q 50 253 58 253 L 902 253 Q 910 253 910 261 L 910 283 L 50 283 Z" fill="url(#interceptor2Grad)" />
+    <text x="70" y="274" class="panel-title">第二道防线 · UserContextInterceptor（用户信息装配与线程上下文注入）</text>
+
+    <!-- 步骤 1: 提取 -->
+    <rect x="70" y="295" width="240" height="50" rx="6" fill="#F8FAFC" stroke="#E2E8F0" stroke-width="1" />
+    <text x="85" y="315" class="step-text">1. 提取有效用户 ID</text>
+    <text x="85" y="333" class="detail-text">StpUtil.getLoginIdAsString()</text>
+
+    <!-- 步骤 2: 查库 -->
+    <rect x="360" y="295" width="240" height="50" rx="6" fill="#F8FAFC" stroke="#E2E8F0" stroke-width="1" />
+    <text x="375" y="315" class="step-text">2. 查库复核用户状态</text>
+    <text x="375" y="333" class="detail-text">userMapper.selectById (异常则注销)</text>
+
+    <!-- 步骤 3: 注入 TTL -->
+    <rect x="650" y="295" width="240" height="50" rx="6" fill="#F8FAFC" stroke="#E2E8F0" stroke-width="1" />
+    <text x="665" y="315" class="step-text">3. 注入线程上下文</text>
+    <text x="665" y="333" class="detail-text">UserContext.set(LoginUser)</text>
+  </g>
+
+  <!-- 连接线 3 -->
+  <line x1="480" y1="358" x2="480" y2="384" stroke="#64748B" stroke-width="2" marker-end="url(#arrow-down)" />
+
+  <!-- 业务执行阶段 -->
+  <g>
+    <rect x="180" y="386" width="600" height="48" rx="8" fill="url(#bizGrad)" stroke="#D97706" stroke-width="1" />
+    <text x="480" y="406" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif" font-size="13px" font-weight="700" fill="#FFFFFF" text-anchor="middle">执行 Controller / Service 业务逻辑</text>
+    <text x="480" y="423" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif" font-size="11px" fill="rgba(255,255,255,0.9)" text-anchor="middle">业务代码零参数传递直接调用 UserContext.getUserId() 读取操作者身份</text>
+  </g>
+
+  <!-- 连接线 4 -->
+  <line x1="480" y1="434" x2="480" y2="458" stroke="#64748B" stroke-width="2" marker-end="url(#arrow-down)" />
+
+  <!-- 收尾清理阶段 (afterCompletion) -->
+  <g>
+    <rect x="220" y="460" width="520" height="42" rx="8" fill="#FEE2E2" stroke="#FCA5A5" stroke-width="1" />
+    <text x="480" y="478" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif" font-size="12px" font-weight="700" fill="#991B1B" text-anchor="middle">afterCompletion 生命周期彻底清理</text>
+    <text x="480" y="493" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif" font-size="11px" fill="#B91C1C" text-anchor="middle">强制调用 UserContext.clear()，移除 TTL 引用，杜绝线程复用时数据串号与内存泄漏</text>
+  </g>
+
+</svg>

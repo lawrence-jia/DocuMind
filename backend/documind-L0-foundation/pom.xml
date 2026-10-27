@@ -71,6 +71,12 @@
             <artifactId>rocketmq-spring-boot-starter</artifactId>
         </dependency>
 
+        <!-- PostgreSQL 驱动：提供 PGobject 等类型支持 -->
+        <dependency>
+            <groupId>org.postgresql</groupId>
+            <artifactId>postgresql</artifactId>
+        </dependency>
+
         <!-- OkHttp3 HTTP 客户端 -->
         <dependency>
             <groupId>com.squareup.okhttp3</groupId>

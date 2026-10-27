@@ -1,6 +1,6 @@
 package com.documind.repository.storage.fetcher;
 
-import cn.hutool.core.io.unit.DataSize;
+import org.springframework.util.unit.DataSize;
 import com.documind.foundation.exceptions.ClientException;
 import com.documind.foundation.exceptions.ServiceException;
 import com.documind.foundation.http.HttpClientHelper;

@@ -1,0 +1,194 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1100 680" width="1100" height="680" style="background:#F8FAFC; border-radius:12px;" shape-rendering="geometricPrecision" text-rendering="geometricPrecision">
+  <defs>
+    <!-- 渐变定义 -->
+    <linearGradient id="jwtGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#F59E0B" />
+      <stop offset="100%" stop-color="#D97706" />
+    </linearGradient>
+    <linearGradient id="satokenGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#3B82F6" />
+      <stop offset="100%" stop-color="#1D4ED8" />
+    </linearGradient>
+    <linearGradient id="redisGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#EF4444" />
+      <stop offset="100%" stop-color="#B91C1C" />
+    </linearGradient>
+
+    <!-- 箭头标记 -->
+    <marker id="arr-orange" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+      <path d="M 0 1.5 L 8 5 L 0 8.5 z" fill="#D97706" />
+    </marker>
+    <marker id="arr-blue" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+      <path d="M 0 1.5 L 8 5 L 0 8.5 z" fill="#2563EB" />
+    </marker>
+    <marker id="arr-red" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+      <path d="M 0 1.5 L 8 5 L 0 8.5 z" fill="#DC2626" />
+    </marker>
+  </defs>
+
+  <style>
+    text {
+      -webkit-font-smoothing: antialiased;
+      -moz-osx-font-smoothing: grayscale;
+    }
+    .main-title { font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", sans-serif; font-size: 15px; font-weight: 700; fill: #0F172A; }
+    .scheme-title { font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", sans-serif; font-size: 14px; font-weight: 700; fill: #FFFFFF; text-anchor: middle; }
+    .scheme-sub { font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", sans-serif; font-size: 10.5px; fill: rgba(255,255,255,0.9); text-anchor: middle; }
+    .box-header { font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", sans-serif; font-size: 12px; font-weight: 700; }
+    .box-item { font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", sans-serif; font-size: 11px; fill: #334155; }
+    .box-item-bold { font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", sans-serif; font-size: 11px; font-weight: 600; }
+    .arrow-text { font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", sans-serif; font-size: 10.5px; font-weight: 600; }
+  </style>
+
+  <!-- 总体背景外框 -->
+  <rect x="0.5" y="0.5" width="1099" height="679" rx="12" fill="#F8FAFC" stroke="#E2E8F0" stroke-width="1" />
+
+  <!-- 顶部主标题栏 -->
+  <g>
+    <rect x="25" y="16" width="1050" height="46" rx="8" fill="#FFFFFF" stroke="#E2E8F0" stroke-width="1" />
+    <circle cx="48" cy="39" r="6" fill="#2563EB" />
+    <text x="64" y="44" class="main-title">权限认证架构演进：纯 JWT (无状态规范) vs Sa-Token + Redis (分布式有状态框架)</text>
+    <rect x="850" y="25" width="210" height="28" rx="5" fill="#EFF6FF" stroke="#BFDBFE" stroke-width="1" />
+    <text x="955" y="43" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif" font-size="11.5px" font-weight="600" fill="#1D4ED8" text-anchor="middle">技术选型与底层运行机理对比</text>
+  </g>
+
+  <!-- ================= 左侧区域：传统纯 JWT 方案 ================= -->
+  <g>
+    <!-- 左大容器 -->
+    <rect x="25" y="75" width="510" height="420" rx="10" fill="#FFFFFF" stroke="#FDE68A" stroke-width="1.5" />
+    <!-- 标题头 -->
+    <path d="M 25 83 Q 25 75 33 75 L 527 75 Q 535 75 535 83 L 535 115 L 25 115 Z" fill="url(#jwtGrad)" />
+    <text x="280" y="95" class="scheme-title">纯 JWT 方案 (Json Web Token 标准规范)</text>
+    <text x="280" y="109" class="scheme-sub">无状态自包含凭据 · 服务端不存任何 Session</text>
+
+    <!-- 客户端卡片 -->
+    <rect x="45" y="135" width="130" height="180" rx="6" fill="#FFFBEB" stroke="#FCD34D" stroke-width="1" />
+    <text x="110" y="157" class="box-header" fill="#B45309" text-anchor="middle">客户端 (Client)</text>
+    <text x="55" y="180" class="box-item">• 本地保存庞大 JWT</text>
+    <text x="55" y="196" class="box-item">• 包含 3 段 Base64:</text>
+    <text x="60" y="212" class="box-item-bold" fill="#B45309">Header (算法)</text>
+    <text x="60" y="228" class="box-item-bold" fill="#B45309">Payload (用户信息)</text>
+    <text x="60" y="244" class="box-item-bold" fill="#B45309">Signature (防篡改)</text>
+    <text x="55" y="265" class="box-item">• 请求头携带体积大</text>
+    <text x="55" y="281" class="box-item">• 约 500B ~ 2KB 宽带消耗</text>
+
+    <!-- 服务端卡片 -->
+    <rect x="365" y="135" width="150" height="180" rx="6" fill="#FFFBEB" stroke="#FCD34D" stroke-width="1" />
+    <text x="440" y="157" class="box-header" fill="#B45309" text-anchor="middle">后端服务集群</text>
+    <text x="375" y="180" class="box-item">• 仅校验密钥签名</text>
+    <text x="375" y="196" class="box-item">• 零数据库 / 缓存交互</text>
+    <text x="375" y="212" class="box-item">• 性能高但极不灵活</text>
+    <text x="375" y="235" class="box-item-bold" fill="#DC2626">【致命痛点】</text>
+    <text x="375" y="252" class="box-item" fill="#B91C1C">签发后在到期前</text>
+    <text x="375" y="268" class="box-item" fill="#B91C1C">无法主动废弃与强制下线！</text>
+    <text x="375" y="284" class="box-item" fill="#B91C1C">改密/封禁无法实时生效</text>
+
+    <!-- 数据流动箭头线 -->
+    <line x1="175" y1="180" x2="355" y2="180" stroke="#D97706" stroke-width="2" marker-end="url(#arr-orange)" />
+    <text x="265" y="172" fill="#D97706" class="arrow-text" text-anchor="middle">携带大体积 Token</text>
+
+    <line x1="355" y1="230" x2="185" y2="230" stroke="#D97706" stroke-width="2" stroke-dasharray="4 3" marker-end="url(#arr-orange)" />
+    <text x="265" y="222" fill="#D97706" class="arrow-text" text-anchor="middle">验签成功直接放行</text>
+
+    <!-- 底部妥协方案说明 -->
+    <rect x="45" y="335" width="470" height="140" rx="6" fill="#FEF3C7" stroke="#FDE68A" stroke-width="1" />
+    <text x="60" y="357" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif" font-size="12px" font-weight="700" fill="#92400E">真实工业级妥协：黑名单机制的终极悖论</text>
+    <text x="60" y="380" class="box-item">若业务必须支持“踢人下线”或“登出废弃”，纯 JWT 必须在服务端引入 Redis 存储被拉黑的 Token：</text>
+    <text x="60" y="402" class="box-item-bold" fill="#B45309">每次请求仍需查 Redis 黑名单 ──> “无状态”优势彻底丧失！</text>
+    <text x="60" y="424" class="box-item">既然都要查 Redis，为什么还要忍受 JWT 庞大的体积、复杂的续期与明文泄露风险？</text>
+    <text x="60" y="446" class="box-item" fill="#92400E">这就是很多微服务系统从“盲目迷信纯 JWT”回归理性架构的根源。</text>
+  </g>
+
+  <!-- ================= 右侧区域：Sa-Token + Redis 方案 ================= -->
+  <g>
+    <!-- 右大容器 -->
+    <rect x="565" y="75" width="510" height="420" rx="10" fill="#FFFFFF" stroke="#93C5FD" stroke-width="2" />
+    <!-- 标题头 -->
+    <path d="M 565 83 Q 565 75 573 75 L 1067 75 Q 1075 75 1075 83 L 1075 115 L 565 115 Z" fill="url(#satokenGrad)" />
+    <text x="820" y="95" class="scheme-title">Sa-Token + Redis 方案 (DocuMind 生产级选择)</text>
+    <text x="820" y="109" class="scheme-sub">轻量凭证 + 分布式有状态会话 · 毫秒级精准控制</text>
+
+    <!-- 客户端卡片 -->
+    <rect x="585" y="135" width="130" height="180" rx="6" fill="#EFF6FF" stroke="#BFDBFE" stroke-width="1" />
+    <text x="650" y="157" class="box-header" fill="#1D4ED8" text-anchor="middle">客户端 (Client)</text>
+    <text x="595" y="180" class="box-item">• 仅保存精简 UUID</text>
+    <text x="595" y="196" class="box-item">• 32 字符超轻凭证</text>
+    <text x="600" y="215" class="box-item-bold" fill="#1D4ED8">UUID 随机字符串</text>
+    <text x="595" y="238" class="box-item">• 不含任何用户隐私</text>
+    <text x="595" y="254" class="box-item">• 无论怎么看都无泄密</text>
+    <text x="595" y="273" class="box-item">• 网络开销极低 (~32B)</text>
+    <text x="595" y="289" class="box-item">• 请求头极其干净清晰</text>
+
+    <!-- 后端服务集群 -->
+    <rect x="740" y="135" width="140" height="180" rx="6" fill="#EFF6FF" stroke="#BFDBFE" stroke-width="1" />
+    <text x="810" y="157" class="box-header" fill="#1D4ED8" text-anchor="middle">后端服务集群</text>
+    <text x="750" y="180" class="box-item">• Sa-Token 门面框架</text>
+    <text x="750" y="196" class="box-item">• StpUtil.login(userId)</text>
+    <text x="750" y="212" class="box-item">• 自动维护拦截链</text>
+    <text x="750" y="228" class="box-item">• 路由拦截 / 注解鉴权</text>
+    <text x="750" y="250" class="box-item-bold" fill="#047857">【核心优势】</text>
+    <text x="750" y="268" class="box-item" fill="#065F46">毫秒级强踢下线！</text>
+    <text x="750" y="284" class="box-item" fill="#065F46">权限热更新即时生效</text>
+
+    <!-- Redis 集中会话中心 -->
+    <rect x="910" y="135" width="145" height="180" rx="6" fill="#FEF2F2" stroke="#FECACA" stroke-width="1.2" />
+    <text x="982" y="157" class="box-header" fill="#B91C1C" text-anchor="middle">Redis 会话中心</text>
+    <text x="920" y="180" class="box-item-bold" fill="#991B1B">存储 Token 映射：</text>
+    <text x="920" y="196" class="box-item">token -> userId / role</text>
+    <text x="920" y="218" class="box-item-bold" fill="#991B1B">滑动续期 (Timeout)：</text>
+    <text x="920" y="234" class="box-item">活动用户自动续签有效</text>
+    <text x="920" y="255" class="box-item-bold" fill="#991B1B">精准踢人 (Logout)：</text>
+    <text x="920" y="271" class="box-item">直接 DEL 键即时断网</text>
+
+    <!-- 数据流动箭头线 -->
+    <line x1="715" y1="180" x2="732" y2="180" stroke="#2563EB" stroke-width="2" marker-end="url(#arr-blue)" />
+    <line x1="880" y1="180" x2="902" y2="180" stroke="#DC2626" stroke-width="2" marker-end="url(#arr-red)" />
+    <text x="893" y="172" fill="#DC2626" class="arrow-text" text-anchor="middle">查会话</text>
+
+    <line x1="902" y1="230" x2="880" y2="230" stroke="#DC2626" stroke-width="2" stroke-dasharray="4 3" marker-end="url(#arr-red)" />
+    <line x1="732" y1="230" x2="715" y2="230" stroke="#2563EB" stroke-width="2" stroke-dasharray="4 3" marker-end="url(#arr-blue)" />
+    <text x="810" y="222" fill="#2563EB" class="arrow-text" text-anchor="middle">验证成功并注入 TTL</text>
+
+    <!-- 底部成熟架构说明 -->
+    <rect x="585" y="335" width="470" height="140" rx="6" fill="#F0FDF4" stroke="#BBF7D0" stroke-width="1" />
+    <text x="600" y="357" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif" font-size="12px" font-weight="700" fill="#065F46">DocuMind 的生产级设计权衡</text>
+    <text x="600" y="380" class="box-item">1. **绝对安全性**：Token 只是纯随机 UUID 指针，所有权限、角色全在受保护的 Redis 内部，杜绝客户端任何篡改伪造可能；</text>
+    <text x="600" y="402" class="box-item">2. **权限实时生效**：管理员在后台将用户降权或封号，后端执行 `StpUtil.kickout(userId)`，目标用户下一秒立刻被强制登出；</text>
+    <text x="600" y="424" class="box-item">3. **开箱即用生态**：原生集成了 RBAC 注解鉴权、会话滑动延期、多账号认证体系，开发效率极高。</text>
+  </g>
+
+  <!-- ================= 底部：核心维度精准全景对比表格 ================= -->
+  <g>
+    <rect x="25" y="510" width="1050" height="150" rx="8" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.2" />
+
+    <!-- 表头 -->
+    <rect x="25" y="510" width="1050" height="30" rx="8" fill="#F1F5F9" />
+    <text x="100" y="530" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif" font-size="12px" font-weight="700" fill="#1E293B" text-anchor="middle">对比维度</text>
+    <text x="350" y="530" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif" font-size="12px" font-weight="700" fill="#D97706" text-anchor="middle">纯 JWT 方案 (无状态标准规范)</text>
+    <text x="750" y="530" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif" font-size="12px" font-weight="700" fill="#1D4ED8" text-anchor="middle">Sa-Token + Redis (有状态分布式安全框架)</text>
+
+    <!-- 行 1 -->
+    <line x1="25" y1="565" x2="1075" y2="565" stroke="#E2E8F0" stroke-width="1" />
+    <text x="100" y="555" class="box-item-bold" fill="#0F172A" text-anchor="middle">主动注销 / 踢人下线</text>
+    <text x="350" y="555" class="box-item" fill="#B91C1C" text-anchor="middle">❌ 极难实现（需额外在 Redis 搭建黑名单，失去无状态意义）</text>
+    <text x="750" y="555" class="box-item" fill="#047857" text-anchor="middle">✔ 原生支持（毫秒级 StpUtil.logout / kickout 删除 Redis 键即生效）</text>
+
+    <!-- 行 2 -->
+    <line x1="25" y1="595" x2="1075" y2="595" stroke="#E2E8F0" stroke-width="1" />
+    <text x="100" y="585" class="box-item-bold" fill="#0F172A" text-anchor="middle">会话自动续期 (Keep-alive)</text>
+    <text x="350" y="585" class="box-item" fill="#B91C1C" text-anchor="middle">❌ 复杂（必须设计 AccessToken + RefreshToken 双 Token 机制）</text>
+    <text x="750" y="585" class="box-item" fill="#047857" text-anchor="middle">✔ 原生支持（Redis 自动滑动续期，活动用户无感延长生命周期）</text>
+
+    <!-- 行 3 -->
+    <line x1="25" y1="625" x2="1075" y2="625" stroke="#E2E8F0" stroke-width="1" />
+    <text x="100" y="615" class="box-item-bold" fill="#0F172A" text-anchor="middle">权限角色动态变更</text>
+    <text x="350" y="615" class="box-item" fill="#B91C1C" text-anchor="middle">❌ 滞后（角色固化在 Payload，必须等旧 Token 过期重登）</text>
+    <text x="750" y="615" class="box-item" fill="#047857" text-anchor="middle">✔ 实时生效（角色从 Redis / 数据库实时读取或推送更新）</text>
+
+    <!-- 行 4 -->
+    <text x="100" y="645" class="box-item-bold" fill="#0F172A" text-anchor="middle">网络开销与传输体积</text>
+    <text x="350" y="645" class="box-item" text-anchor="middle">较重（Payload 携带 Claims，Base64 膨胀后常超 1KB）</text>
+    <text x="750" y="645" class="box-item" fill="#047857" text-anchor="middle">极轻（仅传输一个 32 位的纯随机 UUID 字符串）</text>
+  </g>
+
+</svg>

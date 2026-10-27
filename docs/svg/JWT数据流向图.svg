@@ -1,0 +1,133 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 980 620" width="980" height="620" style="background:#F8FAFC; border-radius:12px;" shape-rendering="geometricPrecision" text-rendering="geometricPrecision">
+  <defs>
+    <!-- 渐变定义 -->
+    <linearGradient id="clientGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#F59E0B" />
+      <stop offset="100%" stop-color="#D97706" />
+    </linearGradient>
+    <linearGradient id="serverGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#6366F1" />
+      <stop offset="100%" stop-color="#4F46E5" />
+    </linearGradient>
+    <linearGradient id="dbGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0EA5E9" />
+      <stop offset="100%" stop-color="#0284C7" />
+    </linearGradient>
+
+    <!-- 箭头标记 -->
+    <marker id="arr-orange" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 8 5 L 0 8.5 z" fill="#D97706" />
+    </marker>
+    <marker id="arr-purple" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 8 5 L 0 8.5 z" fill="#4F46E5" />
+    </marker>
+    <marker id="arr-green" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 8 5 L 0 8.5 z" fill="#059669" />
+    </marker>
+  </defs>
+
+  <style>
+    text {
+      -webkit-font-smoothing: antialiased;
+      -moz-osx-font-smoothing: grayscale;
+    }
+    .title { font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", sans-serif; font-weight: 700; font-size: 15px; fill: #FFFFFF; text-anchor: middle; }
+    .subtitle { font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", sans-serif; font-size: 11px; fill: rgba(255,255,255,0.9); text-anchor: middle; }
+    .node-line { stroke: #CBD5E1; stroke-width: 1.5; stroke-dasharray: 4 4; }
+    .msg-text { font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", sans-serif; font-size: 12px; font-weight: 600; }
+    .tag { font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", sans-serif; font-size: 11px; font-weight: 700; }
+    .note-text { font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", sans-serif; font-size: 11px; }
+  </style>
+
+  <!-- 背景外框 -->
+  <rect x="0.5" y="0.5" width="979" height="619" fill="#F8FAFC" stroke="#E2E8F0" stroke-width="1" rx="12" />
+
+  <!-- 阶段 1：登录卡片背景 -->
+  <rect x="25" y="95" width="930" height="235" rx="8" fill="#FFFFFF" stroke="#E2E8F0" stroke-width="1" />
+  <rect x="35" y="105" width="120" height="22" rx="4" fill="#FEF3C7" stroke="#FDE68A" stroke-width="1" />
+  <text x="95" y="120" fill="#B45309" class="tag" text-anchor="middle">阶段一 · 登录与签发</text>
+
+  <!-- 阶段 2：鉴权卡片背景 -->
+  <rect x="25" y="345" width="930" height="250" rx="8" fill="#FFFFFF" stroke="#E2E8F0" stroke-width="1" />
+  <rect x="35" y="355" width="120" height="22" rx="4" fill="#EEF2FF" stroke="#C7D2FE" stroke-width="1" />
+  <text x="95" y="370" fill="#4338CA" class="tag" text-anchor="middle">阶段二 · 请求与验签</text>
+
+  <!-- 3大实体垂直生命线 -->
+  <line x1="160" y1="75" x2="160" y2="590" class="node-line" />
+  <line x1="500" y1="75" x2="500" y2="590" class="node-line" />
+  <line x1="820" y1="75" x2="820" y2="590" class="node-line" />
+
+  <!-- 头部实体 1: 前端客户端 -->
+  <g>
+    <rect x="75" y="20" width="170" height="52" rx="8" fill="url(#clientGrad)" stroke="#D97706" stroke-width="1" />
+    <text x="160" y="42" class="title">前端客户端</text>
+    <text x="160" y="59" class="subtitle">浏览器 / App (保存完整 Token)</text>
+  </g>
+
+  <!-- 头部实体 2: 后端服务 (无状态) -->
+  <g>
+    <rect x="415" y="20" width="170" height="52" rx="8" fill="url(#serverGrad)" stroke="#4338CA" stroke-width="1" />
+    <text x="500" y="42" class="title">后端服务集群</text>
+    <text x="500" y="59" class="subtitle">无状态验签 (不存 Session)</text>
+  </g>
+
+  <!-- 头部实体 3: 数据库 -->
+  <g>
+    <rect x="735" y="20" width="170" height="52" rx="8" fill="url(#dbGrad)" stroke="#0284C7" stroke-width="1" />
+    <text x="820" y="42" class="title">数据库 (Postgres/MySQL)</text>
+    <text x="820" y="59" class="subtitle">用户表 / 业务数据表</text>
+  </g>
+
+  <!-- ================= 阶段一：登录与自包含签发 ================= -->
+
+  <!-- 步骤 1: 提交凭据 -->
+  <line x1="160" y1="140" x2="492" y2="140" stroke="#D97706" stroke-width="1.8" marker-end="url(#arr-orange)" />
+  <text x="325" y="132" fill="#B45309" class="msg-text" text-anchor="middle">1. 提交：用户名与登录密码</text>
+
+  <!-- 步骤 2: 查库比对 -->
+  <line x1="500" y1="165" x2="812" y2="165" stroke="#4F46E5" stroke-width="1.8" marker-end="url(#arr-purple)" />
+  <text x="660" y="157" fill="#4338CA" class="msg-text" text-anchor="middle">2. 查询：校验账号密码与角色信息</text>
+
+  <!-- 步骤 3: 返回用户信息 -->
+  <line x1="820" y1="190" x2="508" y2="190" stroke="#4F46E5" stroke-dasharray="5 4" stroke-width="1.6" marker-end="url(#arr-purple)" />
+  <text x="660" y="182" fill="#4F46E5" class="msg-text" text-anchor="middle">3. 返回：用户信息 (userId, role)</text>
+
+  <!-- 后端自身逻辑卡片：JWT 签发 -->
+  <rect x="375" y="210" width="250" height="48" rx="6" fill="#FFFBEB" stroke="#FDE68A" stroke-width="1" />
+  <text x="500" y="228" fill="#92400E" class="note-text" font-weight="700" text-anchor="middle">4. 使用 Secret 密钥生成 JWT 字符串</text>
+  <text x="500" y="244" fill="#B45309" class="note-text" text-anchor="middle">Payload 自包含: {userId, role, exp 等} (服务端不落盘)</text>
+
+  <!-- 步骤 5: 响应 JWT -->
+  <line x1="500" y1="280" x2="168" y2="280" stroke="#059669" stroke-width="1.8" marker-end="url(#arr-green)" />
+  <text x="325" y="272" fill="#047857" class="msg-text" text-anchor="middle">5. 返回：大体积三段式 JWT 字符串 (Header.Payload.Sig)</text>
+  <circle cx="160" cy="296" r="3" fill="#D97706" />
+  <text x="175" y="300" fill="#B45309" class="note-text">客户端保存完整 Token；服务端此时已无会话记忆</text>
+
+  <!-- ================= 阶段二：受保护请求与无状态自验签 ================= -->
+
+  <!-- 步骤 6: 携带 JWT 请求 -->
+  <line x1="160" y1="390" x2="492" y2="390" stroke="#D97706" stroke-width="1.8" marker-end="url(#arr-orange)" />
+  <text x="325" y="382" fill="#B45309" class="msg-text" text-anchor="middle">6. 请求：业务操作 + Header 携带完整 JWT (约 1KB)</text>
+
+  <!-- 后端自身逻辑卡片：独立验签 -->
+  <rect x="370" y="410" width="260" height="50" rx="6" fill="#EEF2FF" stroke="#C7D2FE" stroke-width="1" />
+  <text x="500" y="428" fill="#312E81" class="note-text" font-weight="700" text-anchor="middle">7. 服务端无需查缓存/查库，纯数学验签！</text>
+  <text x="500" y="446" fill="#4338CA" class="note-text" text-anchor="middle">① 校验 Signature 防篡改  ② 检查 exp 是否超时</text>
+
+  <!-- 步骤 8: 读写业务数据 -->
+  <line x1="500" y1="485" x2="812" y2="485" stroke="#4F46E5" stroke-width="1.8" marker-end="url(#arr-purple)" />
+  <text x="660" y="477" fill="#4338CA" class="msg-text" text-anchor="middle">8. 读写：从 Payload 直接提取 userId 执行业务</text>
+
+  <!-- 步骤 9: 数据库返回 -->
+  <line x1="820" y1="515" x2="508" y2="515" stroke="#4F46E5" stroke-dasharray="5 4" stroke-width="1.6" marker-end="url(#arr-purple)" />
+  <text x="660" y="507" fill="#4F46E5" class="msg-text" text-anchor="middle">9. 返回：业务数据读写结果</text>
+
+  <!-- 步骤 10: 响应客户端 -->
+  <line x1="500" y1="545" x2="168" y2="545" stroke="#059669" stroke-width="1.8" marker-end="url(#arr-green)" />
+  <text x="325" y="537" fill="#047857" class="msg-text" text-anchor="middle">10. 响应：返回业务结果 JSON</text>
+
+  <!-- 底部警示横幅 -->
+  <rect x="50" y="565" width="880" height="24" rx="4" fill="#FEF2F2" stroke="#FECACA" stroke-width="1" />
+  <text x="490" y="581" fill="#B91C1C" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif" font-size="11px" font-weight="600" text-anchor="middle">⚠️ 方案特性：全程无需 Redis，易横向扩展；但 Token 一旦签发无法提前撤回，改密、封号无法实时踢人下线！</text>
+
+</svg>

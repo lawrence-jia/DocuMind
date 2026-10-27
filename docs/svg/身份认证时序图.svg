@@ -1,0 +1,162 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 980 640" width="980" height="640" style="background:#F8FAFC; border-radius:12px;" shape-rendering="geometricPrecision" text-rendering="geometricPrecision">
+  <defs>
+    <!-- 纯色与轻微微渐变（不依赖滤镜，保障高分屏绝对锐利） -->
+    <linearGradient id="clientGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#2563EB" />
+      <stop offset="100%" stop-color="#1D4ED8" />
+    </linearGradient>
+    <linearGradient id="backendGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#059669" />
+      <stop offset="100%" stop-color="#047857" />
+    </linearGradient>
+    <linearGradient id="redisGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#DC2626" />
+      <stop offset="100%" stop-color="#B91C1C" />
+    </linearGradient>
+    <linearGradient id="pgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#4F46E5" />
+      <stop offset="100%" stop-color="#4338CA" />
+    </linearGradient>
+
+    <!-- 矢量箭头标记 -->
+    <marker id="arrow-blue" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 8 5 L 0 8.5 z" fill="#2563EB" />
+    </marker>
+    <marker id="arrow-green" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 8 5 L 0 8.5 z" fill="#059669" />
+    </marker>
+    <marker id="arrow-purple" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 8 5 L 0 8.5 z" fill="#4F46E5" />
+    </marker>
+    <marker id="arrow-red" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 8 5 L 0 8.5 z" fill="#DC2626" />
+    </marker>
+  </defs>
+
+  <style>
+    text {
+      -webkit-font-smoothing: antialiased;
+      -moz-osx-font-smoothing: grayscale;
+    }
+    .title { font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", Roboto, sans-serif; font-weight: 700; font-size: 15px; fill: #FFFFFF; text-anchor: middle; }
+    .subtitle { font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", Roboto, sans-serif; font-size: 11px; fill: rgba(255,255,255,0.88); text-anchor: middle; }
+    .node-line { stroke: #CBD5E1; stroke-width: 1.5; stroke-dasharray: 4 4; }
+    .msg-text { font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", Roboto, sans-serif; font-size: 12px; font-weight: 600; }
+    .tag { font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", Roboto, sans-serif; font-size: 11px; font-weight: 700; }
+    .note-text { font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", Roboto, sans-serif; font-size: 11px; }
+  </style>
+
+  <!-- 背景边框与底色 -->
+  <rect x="0.5" y="0.5" width="979" height="639" fill="#F8FAFC" stroke="#E2E8F0" stroke-width="1" rx="12" />
+
+  <!-- 阶段 1：用户登录卡片背景（纯矢量双边框，替代会引发模糊的滤镜） -->
+  <rect x="25" y="105" width="930" height="245" rx="8" fill="#FFFFFF" stroke="#E2E8F0" stroke-width="1" />
+  <rect x="24" y="104" width="932" height="247" rx="9" fill="none" stroke="#F1F5F9" stroke-width="1" />
+  <rect x="35" y="115" width="96" height="22" rx="4" fill="#EFF6FF" stroke="#DBEAFE" stroke-width="1" />
+  <text x="83" y="130" fill="#1D4ED8" class="tag" text-anchor="middle">阶段一 · 用户登录</text>
+
+  <!-- 阶段 2：业务访问卡片背景 -->
+  <rect x="25" y="365" width="930" height="250" rx="8" fill="#FFFFFF" stroke="#E2E8F0" stroke-width="1" />
+  <rect x="24" y="364" width="932" height="252" rx="9" fill="none" stroke="#F1F5F9" stroke-width="1" />
+  <rect x="35" y="375" width="96" height="22" rx="4" fill="#ECFDF5" stroke="#D1FAE5" stroke-width="1" />
+  <text x="83" y="390" fill="#047857" class="tag" text-anchor="middle">阶段二 · 业务访问</text>
+
+  <!-- 4大节点垂直生命线 -->
+  <line x1="120" y1="80" x2="120" y2="615" class="node-line" />
+  <line x1="380" y1="80" x2="380" y2="615" class="node-line" />
+  <line x1="640" y1="80" x2="640" y2="615" class="node-line" />
+  <line x1="860" y1="80" x2="860" y2="615" class="node-line" />
+
+  <!-- 节点 1: 前端页面 -->
+  <g>
+    <rect x="45" y="25" width="150" height="52" rx="8" fill="url(#clientGrad)" stroke="#1D4ED8" stroke-width="1" />
+    <text x="120" y="47" class="title">前端界面</text>
+    <text x="120" y="64" class="subtitle">用户浏览器 / 客户端</text>
+  </g>
+
+  <!-- 节点 2: 后端服务 -->
+  <g>
+    <rect x="305" y="25" width="150" height="52" rx="8" fill="url(#backendGrad)" stroke="#047857" stroke-width="1" />
+    <text x="380" y="47" class="title">后端服务</text>
+    <text x="380" y="64" class="subtitle">DocuMind 业务核心</text>
+  </g>
+
+  <!-- 节点 3: 缓存中心 -->
+  <g>
+    <rect x="565" y="25" width="150" height="52" rx="8" fill="url(#redisGrad)" stroke="#B91C1C" stroke-width="1" />
+    <text x="640" y="47" class="title">缓存中心</text>
+    <text x="640" y="64" class="subtitle">Redis 会话状态</text>
+  </g>
+
+  <!-- 节点 4: 数据库 -->
+  <g>
+    <rect x="785" y="25" width="150" height="52" rx="8" fill="url(#pgGrad)" stroke="#4338CA" stroke-width="1" />
+    <text x="860" y="47" class="title">持久化数据库</text>
+    <text x="860" y="64" class="subtitle">PostgreSQL 用户表</text>
+  </g>
+
+  <!-- ================= 阶段一：用户登录流 ================= -->
+
+  <!-- 步骤 1 -->
+  <line x1="120" y1="150" x2="372" y2="150" stroke="#2563EB" stroke-width="1.8" marker-end="url(#arrow-blue)" />
+  <text x="245" y="142" fill="#1E40AF" class="msg-text" text-anchor="middle">1. 提交：用户名与登录密码</text>
+
+  <!-- 步骤 2 -->
+  <line x1="380" y1="178" x2="852" y2="178" stroke="#4F46E5" stroke-width="1.8" marker-end="url(#arrow-purple)" />
+  <text x="620" y="170" fill="#3730A3" class="msg-text" text-anchor="middle">2. 查询：按用户名读取账号及密码哈希</text>
+
+  <!-- 步骤 3 -->
+  <line x1="860" y1="205" x2="388" y2="205" stroke="#4F46E5" stroke-dasharray="5 4" stroke-width="1.6" marker-end="url(#arrow-purple)" />
+  <text x="620" y="197" fill="#4F46E5" class="msg-text" text-anchor="middle">3. 返回：用户信息及加密凭据</text>
+
+  <!-- 后端自身逻辑卡片（纯矢量无模糊） -->
+  <rect x="315" y="222" width="190" height="36" rx="6" fill="#F0FDF4" stroke="#86EFAC" stroke-width="1" />
+  <text x="410" y="237" fill="#166534" class="note-text" font-weight="700" text-anchor="middle">校验密码一致性</text>
+  <text x="410" y="251" fill="#15803D" class="note-text" text-anchor="middle">生成专属登录凭证 (Token)</text>
+
+  <!-- 步骤 4 -->
+  <line x1="380" y1="275" x2="632" y2="275" stroke="#DC2626" stroke-width="1.8" marker-end="url(#arrow-red)" />
+  <text x="505" y="267" fill="#991B1B" class="msg-text" text-anchor="middle">4. 存储：登录凭证与其对应的用户身份</text>
+
+  <!-- 步骤 5 -->
+  <line x1="640" y1="298" x2="388" y2="298" stroke="#DC2626" stroke-dasharray="5 4" stroke-width="1.6" marker-end="url(#arrow-red)" />
+  <text x="505" y="290" fill="#B91C1C" class="msg-text" text-anchor="middle">5. 确认：登录凭证存入成功，设置有效期</text>
+
+  <!-- 步骤 6 -->
+  <line x1="380" y1="326" x2="128" y2="326" stroke="#059669" stroke-width="1.8" marker-end="url(#arrow-green)" />
+  <text x="245" y="318" fill="#047857" class="msg-text" text-anchor="middle">6. 返回：登录凭证与用户基本信息</text>
+  <circle cx="120" cy="336" r="3" fill="#2563EB" />
+  <text x="132" y="340" fill="#1D4ED8" class="note-text">本地保存凭证，后续请求自动附带</text>
+
+  <!-- ================= 阶段二：受保护业务访问流 ================= -->
+
+  <!-- 步骤 7 -->
+  <line x1="120" y1="412" x2="372" y2="412" stroke="#2563EB" stroke-width="1.8" marker-end="url(#arrow-blue)" />
+  <text x="245" y="404" fill="#1E40AF" class="msg-text" text-anchor="middle">7. 请求：业务操作内容 + 携带登录凭证</text>
+
+  <!-- 步骤 8 -->
+  <line x1="380" y1="440" x2="632" y2="440" stroke="#DC2626" stroke-width="1.8" marker-end="url(#arrow-red)" />
+  <text x="505" y="432" fill="#991B1B" class="msg-text" text-anchor="middle">8. 查验：根据凭证索取该用户有效身份</text>
+
+  <!-- 步骤 9 -->
+  <line x1="640" y1="466" x2="388" y2="466" stroke="#DC2626" stroke-dasharray="5 4" stroke-width="1.6" marker-end="url(#arrow-red)" />
+  <text x="505" y="458" fill="#B91C1C" class="msg-text" text-anchor="middle">9. 返回：确认为有效用户，返回其角色权限</text>
+
+  <!-- 后端自身业务执行卡片（纯矢量无模糊） -->
+  <rect x="310" y="485" width="200" height="48" rx="6" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1" />
+  <text x="410" y="503" fill="#0F172A" class="note-text" font-weight="700" text-anchor="middle">绑定当前请求线程身份</text>
+  <text x="410" y="518" fill="#475569" class="note-text" text-anchor="middle">校验接口角色权限并执行业务</text>
+
+  <!-- 步骤 10 -->
+  <line x1="380" y1="556" x2="852" y2="556" stroke="#4F46E5" stroke-width="1.8" marker-end="url(#arrow-purple)" />
+  <text x="620" y="548" fill="#3730A3" class="msg-text" text-anchor="middle">10. 读写：执行业务所需的数据查询或变更</text>
+
+  <!-- 步骤 11 -->
+  <line x1="860" y1="580" x2="388" y2="580" stroke="#4F46E5" stroke-dasharray="5 4" stroke-width="1.6" marker-end="url(#arrow-purple)" />
+  <text x="620" y="572" fill="#4F46E5" class="msg-text" text-anchor="middle">11. 返回：业务数据读写结果</text>
+
+  <!-- 步骤 12 -->
+  <line x1="380" y1="602" x2="128" y2="602" stroke="#059669" stroke-width="1.8" marker-end="url(#arrow-green)" />
+  <text x="245" y="594" fill="#047857" class="msg-text" text-anchor="middle">12. 返回：业务处理结果数据</text>
+
+</svg>

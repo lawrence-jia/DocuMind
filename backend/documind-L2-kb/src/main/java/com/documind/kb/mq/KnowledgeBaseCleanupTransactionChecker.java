@@ -24,7 +24,7 @@ public class KnowledgeBaseCleanupTransactionChecker implements TransactionChecke
     private final KnowledgeBaseMapper knowledgeBaseMapper;
     private final DelegatingTransactionListener transactionListener;
 
-    @Value("knowledge-Base-cleanup_topic${unique-name:}")
+    @Value("knowledge-base-cleanup_topic${unique-name:}")
     private String cleanupTopic;
 
     // 标记一个方法，让其在被 bean 初始化完成之后自动被容器调用一次。
