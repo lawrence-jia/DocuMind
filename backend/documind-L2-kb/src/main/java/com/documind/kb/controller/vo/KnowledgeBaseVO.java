@@ -6,6 +6,9 @@ import java.util.Date;
 
 @Data
 public class KnowledgeBaseVO {
+    /** 资源状态及最近初始化失败原因。 */
+    private String initStatus;
+    private String initError;
 
     /**
      * 知识库ID

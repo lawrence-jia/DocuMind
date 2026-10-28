@@ -2,6 +2,37 @@
 
 > 基于 `docs/database/schema_pg.sql` 生成，PostgreSQL 16 + pgvector。
 
+## KB-05 / KB-06 任务协议变更
+
+- 文档新增 `chunk_task_id`、`chunk_version`；分块日志主键同时作为任务 ID。
+- 分块日志新增 `task_version`、`deadline`、`schedule_id`、`schedule_token`，状态支持 `pending/running/success/failed`。
+- 日志新增有效任务截止时间索引。旧库执行 [迁移脚本](migrations/20261028_kb_task_versions.sql)，任务状态与升级步骤见 [任务流程](../knowledge-task-lifecycle.md)。
+
+## KB-07 / KB-08 配置一致性变更
+
+- `t_knowledge_base` 新增有效名称唯一索引 `uk_kb_active_name`，名称规范化后保存；原 Collection 全局唯一约束保持。
+- 调度表没有新增字段；上传、编辑、启停在同一事务中同步已有调度字段，修改来源时清除旧基线并使旧租约失效。
+- 已有库执行 [名称迁移](migrations/20261028_kb_names.sql)，先解决空白/重名；详细规则见 [配置与调度](../knowledge-config-and-schedule.md)。
+
+## KB-10 / KB-11 刷新与文件回收变更
+
+- 执行表新增 `lock_token`、`deadline`、`next_run_time`、`old_file_url`、`candidate_url`；下载前创建记录，覆盖整个刷新生命周期。
+- 新增 `t_knowledge_file_cleanup` 保存上传前候选键、旧文件回收与失败重试信息；文件引用、索引、成功摘要和回收记录同事务发布。
+- 已有库执行 [刷新迁移](migrations/20261028_kb_refresh_cleanup.sql)，流程、配置和边界见 [刷新与文件回收](../knowledge-refresh-and-cleanup.md)。
+
+## KB-12 / KB-13 / KB-14 资源生命周期变更
+
+- 知识库新增 `init_status`（ready/initializing/failed）、`init_error`、`next_init_time`，保留初始化失败的资源归属并允许幂等恢复。已有库默认 ready。
+- 文件回收记录新增 `deadline`，用于首次上传尚在执行时暂缓清理；过期后可回收未被引用的对象。
+- 文档日志按审计保留并结束在途状态；删除源文件复用持久清理记录。
+- 执行 [资源生命周期迁移](migrations/20261028_kb_resource_lifecycle.sql)，详细流程见 [实现说明](../knowledge-resource-lifecycle.md)。
+
+## KB-22 / KB-23 / KB-24 上传、权限与诊断
+
+- 分块日志新增 `stage`（validate/extract/chunk/embed/persist），保存失败发生阶段；阶段检查点和失败诊断在短事务中写入。
+- 诊断默认保留 90 天，只回收过期终态日志；资源归属记录和运行任务不随诊断清理删除。
+- 执行 [阶段迁移](migrations/20261028_kb_diagnostic_stage.sql)，详细权限及配置见 [实现说明](../knowledge-upload-access-preview.md)。上传限流和权限不新增业务表。
+
 ---
 
 ## 目录
@@ -230,6 +261,24 @@ t_knowledge_document ──┬── t_knowledge_chunk            (1:N)
 | start_time / end_time | TIMESTAMP | 起止时间 |
 | file_name / file_size / content_hash |  | 本次文件信息 |
 | etag / last_modified | VARCHAR | HTTP 缓存头 |
+| lock_token | VARCHAR(128) | 本次执行的租约令牌 |
+| deadline / next_run_time | TIMESTAMP | 全过程截止时间 / 执行开始时推算的下次时间 |
+| old_file_url / candidate_url | VARCHAR(1024) | 旧对象键 / 上传前登记的候选对象键 |
+| create_time / update_time | TIMESTAMP | 创建/更新时间 |
+
+### t_knowledge_file_cleanup — 文件回收持久记录
+
+| 字段 | 类型 | 说明 |
+|------|------|------|
+| id | VARCHAR(20) PK | 回收记录 ID |
+| doc_id | VARCHAR(20) | 所属文档 |
+| file_url | VARCHAR(1024) UNIQUE | 对象键 |
+| exec_id | VARCHAR(20) | 刷新候选关联执行；首次上传候选复用预分配 docId；旧文件为空 |
+| deadline | TIMESTAMP | 首次上传截止时间；刷新候选沿用执行记录的截止时间 |
+| state | VARCHAR(16) | staged / pending / deleting / deleted |
+| attempts | INTEGER | 已领取清理次数 |
+| next_attempt_time | TIMESTAMP | 下次执行时间；旧文件删除完成后为空 |
+| last_error | TEXT | 最近删除异常或仍被引用原因 |
 | create_time / update_time | TIMESTAMP | 创建/更新时间 |
 
 ### t_knowledge_vector — 向量存储（pgvector）

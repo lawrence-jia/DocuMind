@@ -49,6 +49,16 @@ public class KnowledgeDocumentScheduleExecDO {
      * 执行信息
      */
     private String message;
+    /** 执行时取得的租约令牌，迟到线程不能使用其他轮次的租约发布。 */
+    private String lockToken;
+    /** 从下载前开始计时；用于恢复尚未创建分块任务的卡死执行。 */
+    private Date deadline;
+    /** 本次开始时推算的下次执行时间，最终摘要按结束时的有效 Cron 推进。 */
+    private Date nextRunTime;
+    /** 发布前保留旧文件；只有发布事务提交后才安排回收。 */
+    private String oldFileUrl;
+    /** 上传前登记的确定对象键，上传异常或进程退出后仍可定位并清理。 */
+    private String candidateUrl;
 
     /**
      * 开始时间

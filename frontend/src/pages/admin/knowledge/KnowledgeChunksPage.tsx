@@ -187,6 +187,9 @@ export function KnowledgeChunksPage() {
           <p className="admin-page-subtitle">
             {doc?.docName || docId} {kbName ? `（知识库: ${kbName}）` : ""}
           </p>
+          <p className="text-xs text-muted-foreground">
+            分块启停保留已有索引；所属文档禁用时，所有分块均不参与检索，个人启停选择仍会保留。
+          </p>
         </div>
         <div className="admin-page-actions">
           <Button variant="outline" onClick={() => navigate(-1)}>

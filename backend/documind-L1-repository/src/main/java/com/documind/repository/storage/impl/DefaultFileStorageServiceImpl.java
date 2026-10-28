@@ -100,13 +100,17 @@ public class DefaultFileStorageServiceImpl implements FileStorageService {
     }
 
     @Override
-    @SneakyThrows
     public StoredFileDTO upload(String namespace, InputStream content, long size, String originalFilename, String contentType) {
         validateNamespace(namespace);
+        return uploadAtKey(documentKey(namespace, originalFilename), content, size, originalFilename, contentType);
+    }
+
+    @Override
+    public StoredFileDTO uploadAtKey(String key, InputStream content, long size, String originalFilename, String contentType) {
+        Assert.notBlank(key, "对象键不能为空");
         Assert.notNull(content, "上传内容不能为空");
         Assert.isTrue(size >= 0, "上传内容大小不能小于 0");
         String detected = resolveContentType(originalFilename, contentType);
-        String key = documentKey(namespace, originalFilename);
         objectStorageClient.streamPut(kbBucket, key, content, size, detected);
         return buildStoredFileDTO(key, originalFilename, detected, size);
     }

@@ -30,7 +30,7 @@ public class OllamaEmbeddingClient implements EmbeddingClient {
     private final OkHttpClient httpClient;
 
     public OllamaEmbeddingClient(@Qualifier("syncHttpClient") OkHttpClient httpClient) {
-        this.httpClient = httpClient;
+        this.httpClient = httpClient.newBuilder().retryOnConnectionFailure(false).build();
     }
 
     @Override
@@ -71,9 +71,8 @@ public class OllamaEmbeddingClient implements EmbeddingClient {
         try (Response response = httpClient.newCall(request).execute()) {
             long duration = System.currentTimeMillis() - startTime;
             if (!response.isSuccessful()) {
-                String errorBody = response.body() != null ? response.body().string() : "";
-                log.error("Ollama embedding 请求失败 - 模型: {}, 条数: {}, 耗时: {}ms, code: {}, body: {}",
-                        candidate.getModel(), texts.size(), duration, response.code(), errorBody);
+                log.error("Ollama embedding 请求失败 - 模型: {}, 条数: {}, 耗时: {}ms, code: {}",
+                        candidate.getModel(), texts.size(), duration, response.code());
                 throw new ServiceException("Ollama 向量化请求失败: HTTP " + response.code());
             }
 
@@ -81,7 +80,7 @@ public class OllamaEmbeddingClient implements EmbeddingClient {
             JsonObject json = JsonParser.parseString(respBody).getAsJsonObject();
 
             if (json.has("error")) {
-                throw new ServiceException("Ollama 返回错误: " + json.get("error").toString());
+                throw new ServiceException("Ollama 返回错误响应，未保存服务端原文");
             }
 
             JsonArray data = json.getAsJsonArray("data");
@@ -89,25 +88,27 @@ public class OllamaEmbeddingClient implements EmbeddingClient {
                 throw new ServiceException("Ollama 响应中缺少 data 向量数组");
             }
 
-            List<List<Float>> results = new ArrayList<>(data.size());
-            int targetDim = candidate.getDimension() != null ? candidate.getDimension() : 1536;
+            if (data.size() != texts.size()) throw new ServiceException("模型返回向量条数与输入不符");
+            List<List<Float>> results = new ArrayList<>(Collections.nCopies(texts.size(), null));
+            int targetDim = candidate.getDimension();
             for (JsonElement el : data) {
                 JsonObject obj = el.getAsJsonObject();
+                if (!obj.has("index") || !obj.get("index").isJsonPrimitive()
+                        || !obj.getAsJsonPrimitive("index").isNumber()) throw new ServiceException("模型响应缺少有效 index");
+                int index;
+                try { index = obj.get("index").getAsBigDecimal().intValueExact(); }
+                catch (ArithmeticException e) { throw new ServiceException("模型响应 index 必须为整数"); }
+                if (index < 0 || index >= results.size() || results.get(index) != null) throw new ServiceException("模型响应 index 越界或重复");
                 JsonArray emb = obj.getAsJsonArray("embedding");
-                if (emb == null) {
-                    throw new ServiceException("Ollama 响应中缺少 embedding 字段");
+                if (emb == null || emb.size() != targetDim) throw new ServiceException("模型实际输出维度与配置不符，禁止补零");
+                List<Float> vector = new ArrayList<>(targetDim);
+                for (JsonElement value : emb) {
+                    if (!value.isJsonPrimitive() || !value.getAsJsonPrimitive().isNumber()) throw new ServiceException("向量元素必须为有限数值");
+                    float number = value.getAsFloat();
+                    if (!Float.isFinite(number)) throw new ServiceException("向量元素必须为有限数值");
+                    vector.add(number);
                 }
-                List<Float> vector = new ArrayList<>(Math.max(emb.size(), targetDim));
-                for (JsonElement v : emb) {
-                    vector.add(v.getAsFloat());
-                }
-                // 维度对齐保护：若底层模型原生输出 768 维，而数据库物理要求 1536 维，自动补零对齐
-                if (vector.size() < targetDim) {
-                    while (vector.size() < targetDim) {
-                        vector.add(0.0f);
-                    }
-                }
-                results.add(vector);
+                results.set(index, vector);
             }
 
             log.info("Ollama embedding 成功 - 模型: {}, 批次大小: {}, 输出维度: {}, 耗时: {}ms",

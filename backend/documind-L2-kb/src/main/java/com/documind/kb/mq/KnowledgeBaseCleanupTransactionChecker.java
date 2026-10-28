@@ -1,7 +1,6 @@
 package com.documind.kb.mq;
 
 import cn.hutool.json.JSONUtil;
-import com.documind.foundation.mq.MessageWrapper;
 import com.documind.foundation.mq.producer.DelegatingTransactionListener;
 import com.documind.foundation.mq.producer.TransactionChecker;
 import com.documind.kb.dao.entity.KnowledgeBaseDO;
@@ -19,7 +18,7 @@ import org.springframework.stereotype.Component;
 @Slf4j
 @Component
 @RequiredArgsConstructor
-public class KnowledgeBaseCleanupTransactionChecker implements TransactionChecker {
+public class KnowledgeBaseCleanupTransactionChecker implements TransactionChecker<KnowledgeBaseCleanupEvent> {
 
     private final KnowledgeBaseMapper knowledgeBaseMapper;
     private final DelegatingTransactionListener transactionListener;
@@ -33,12 +32,15 @@ public class KnowledgeBaseCleanupTransactionChecker implements TransactionChecke
         transactionListener.registerChecker(cleanupTopic, this);
     }
 
-    public boolean check(MessageWrapper<?> message){
-        log.info("[事务回查] 知识库删除清理，消息体：{}", JSONUtil.toJsonStr(message));
+    @Override
+    public Class<KnowledgeBaseCleanupEvent> bodyType() { return KnowledgeBaseCleanupEvent.class; }
 
-        KnowledgeBaseCleanupEvent event = (KnowledgeBaseCleanupEvent) message.getBody();
-        KnowledgeBaseDO kbDO = knowledgeBaseMapper.selectById(event.getKbId());
-        return kbDO == null;
+    public boolean check(KnowledgeBaseCleanupEvent event){
+        log.info("[事务回查] 知识库删除清理，消息体：{}", JSONUtil.toJsonStr(event));
+
+        KnowledgeBaseDO kbDO = knowledgeBaseMapper.selectIncludingDeleted(event.getKbId());
+        return kbDO != null && Integer.valueOf(1).equals(kbDO.getDeleted())
+                && java.util.Objects.equals(kbDO.getCollectionName(), event.getCollectionName());
     }
 
 }

@@ -9,6 +9,8 @@ import com.documind.kb.controller.vo.KnowledgeDocumentChunkLogVO;
 import com.documind.kb.controller.vo.KnowledgeDocumentSearchVO;
 import com.documind.kb.controller.vo.KnowledgeDocumentVO;
 import org.springframework.web.multipart.MultipartFile;
+import com.documind.kb.mq.event.KnowledgeDocumentChunkEvent;
+import com.documind.repository.storage.dto.StoredFileDTO;
 
 import java.util.List;
 
@@ -30,7 +32,11 @@ public interface KnowledgeDocumentService {
     /**
      * 执行分块任务（MQ 消费者调用）
      */
-    void executeChunk(String docId);
+    boolean executeChunk(KnowledgeDocumentChunkEvent event);
+
+    /** 定时刷新使用相同任务协议，候选文件仅在成功发布时切换。 */
+    boolean executeRefresh(KnowledgeDocumentChunkEvent event,
+                           StoredFileDTO stored);
 
     /**
      * 删除文档
@@ -53,7 +59,7 @@ public interface KnowledgeDocumentService {
     IPage<KnowledgeDocumentVO> page(String kbId, KnowledgeDocumentPageRequest requestParam);
 
     /**
-     * 启用 / 禁用文档
+     * 启用 / 禁用文档的检索总开关；保留向量，不改变各 Chunk 的个人启停选择。
      */
     void enable(String docId, boolean enabled);
 

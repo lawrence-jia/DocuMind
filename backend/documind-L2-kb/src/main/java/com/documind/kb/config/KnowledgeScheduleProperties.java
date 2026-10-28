@@ -31,7 +31,18 @@ public class KnowledgeScheduleProperties {
     private Long minIntervalSeconds = 60L;
 
     /**
-     * RUNNING 状态超时阈值（分钟），超过此时间未完成的文档重置为 FAILED
+     * 单次分块任务从提交起的最大时长（分钟），超时直接失败，不自动重试
      */
     private Long runningTimeoutMinutes = 30L;
+    /** 专用刷新工作线程与有界等待队列。 */
+    private Integer refreshWorkers = 4;
+    private Integer refreshQueueCapacity = 20;
+    private Integer shutdownWaitSeconds = 30;
+    /** 文件回收只重试删除，不重跑分块。 */
+    private Integer cleanupBatchSize = 50;
+    private Integer cleanupRetrySeconds = 60;
+    private Integer cleanupClaimSeconds = 120;
+    /** 失败上传保留删除墓碑，定期再清一次，覆盖迟到的 PUT。 */
+    private Integer cleanupRescanSeconds = 3600;
+
 }

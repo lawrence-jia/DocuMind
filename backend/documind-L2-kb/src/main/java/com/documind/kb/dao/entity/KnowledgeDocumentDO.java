@@ -110,6 +110,10 @@ public class KnowledgeDocumentDO {
      */
     private String status;
 
+    /** 当前分块任务及其单调递增版本；旧任务不得发布到新版本。 */
+    private String chunkTaskId;
+    private Long chunkVersion;
+
     /**
      * 创建人
      */

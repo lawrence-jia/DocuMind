@@ -36,9 +36,44 @@ public class KnowledgeDocumentController {
 
     private final KnowledgeDocumentService documentService;
     private final FileStorageService fileStorageService;
+    private final com.documind.doc.parser.TikaDocumentParser documentParser;
+    private final com.documind.kb.dao.mapper.KnowledgeDocumentScheduleExecMapper scheduleExecutions;
+
+    /** 仅返回管理诊断字段，不暴露租约令牌和文件对象键。 */
+    @GetMapping("/knowledge-base/docs/{docId}/schedule-executions")
+    public Result<IPage<ScheduleExecutionView>> scheduleExecutions(@PathVariable String docId,
+            @RequestParam(defaultValue="1") long current,@RequestParam(defaultValue="20") long size) {
+        documentService.get(docId);
+        var page = scheduleExecutions.selectPage(new Page<>(Math.max(1,current),Math.max(1,Math.min(size,100))),
+                new com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper<com.documind.kb.dao.entity.KnowledgeDocumentScheduleExecDO>()
+                    .eq(com.documind.kb.dao.entity.KnowledgeDocumentScheduleExecDO::getDocId,docId)
+                    .orderByDesc(com.documind.kb.dao.entity.KnowledgeDocumentScheduleExecDO::getStartTime));
+        return Results.success(page.convert(row -> new ScheduleExecutionView(row.getId(),row.getStatus(),
+                com.documind.kb.schedule.KnowledgeLogSanitizer.sanitize(row.getMessage()),row.getStartTime(),row.getEndTime())));
+    }
+    public record ScheduleExecutionView(String id,String status,String message,java.util.Date startTime,java.util.Date endTime) { }
+
+
+    @GetMapping("/knowledge-base/docs/parsing-capabilities")
+    public Result<Map<String, Object>> parsingCapabilities() {
+        return Results.success(documentParser.capabilities());
+    }
+
+
+    /** 仅允许已知被动格式内联；HTML/SVG 和未知格式默认下载。 */
+    private static final java.util.Set<String> INLINE_FILE_TYPES = java.util.Set.of("pdf", "png", "jpg", "jpeg", "gif", "webp");
 
     private static final Map<String, String> CONTENT_TYPE_MAP = Map.ofEntries(
             Map.entry("pdf", "application/pdf"),
+            Map.entry("doc", "application/msword"),
+            Map.entry("docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"),
+            Map.entry("ppt", "application/vnd.ms-powerpoint"),
+            Map.entry("pptx", "application/vnd.openxmlformats-officedocument.presentationml.presentation"),
+            Map.entry("html", "text/html;charset=utf-8"),
+            Map.entry("rtf", "application/rtf"),
+            Map.entry("odt", "application/vnd.oasis.opendocument.text"),
+            Map.entry("ods", "application/vnd.oasis.opendocument.spreadsheet"),
+            Map.entry("odp", "application/vnd.oasis.opendocument.presentation"),
             Map.entry("markdown", "text/markdown"),
             Map.entry("md", "text/markdown"),
             Map.entry("txt", "text/plain"),
@@ -151,7 +186,12 @@ public class KnowledgeDocumentController {
         String fileType = doc.getFileType() != null ? doc.getFileType().toLowerCase() : "";
         String contentType = CONTENT_TYPE_MAP.getOrDefault(fileType, "application/octet-stream");
         response.setContentType(contentType);
-        response.setHeader("Content-Disposition", ContentDisposition.inline()
+        response.setHeader("X-Content-Type-Options", "nosniff");
+        // 即使客户端尝试渲染附件，也不得让主动内容获得应用源权限或执行脚本。
+        response.setHeader("Content-Security-Policy", "sandbox; default-src 'none'; base-uri 'none'; form-action 'none'");
+        response.setHeader("Cache-Control", "private, no-store");
+        var disposition = INLINE_FILE_TYPES.contains(fileType) ? ContentDisposition.inline() : ContentDisposition.attachment();
+        response.setHeader("Content-Disposition", disposition
                 .filename(doc.getDocName(), StandardCharsets.UTF_8)
                 .build()
                 .toString());

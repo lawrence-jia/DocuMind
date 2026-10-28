@@ -16,7 +16,7 @@ public interface VectorStoreAdmin {
     void ensureVectorSpace(VectorSpaceSpec spec);
 
     /**
-     * 判断向量空间是否存在
+     * 判断后端物理存储是否就绪；PG 使用共享表，不代表逻辑知识库已初始化，也不要求存在向量行。
      *
      * @param spaceId 空间标识
      * @return true 存在 / false 不存在

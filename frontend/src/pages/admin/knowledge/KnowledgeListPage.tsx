@@ -328,6 +328,11 @@ export function KnowledgeListPage() {
                       >
                         {kb.name}
                       </button>
+                      {kb.initStatus && kb.initStatus !== "ready" && (
+                        <p className="mt-1 text-xs text-muted-foreground" title={kb.initError ?? undefined}>
+                          {kb.initStatus === "failed" ? "初始化失败，稍后自动重试" : "资源初始化中"}
+                        </p>
+                      )}
                     </TableCell>
                     <TableCell>
                       {renderEmbeddingModel(kb.embeddingModel)}
@@ -389,7 +394,7 @@ export function KnowledgeListPage() {
           <AlertDialogHeader>
             <AlertDialogTitle>确认删除</AlertDialogTitle>
             <AlertDialogDescription>
-              知识库删除后当前不提供恢复入口。确定要继续吗？
+              请先删除库内所有文档。知识库删除后当前不提供恢复入口，Collection 名称也不能复用。确定要继续吗？
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>

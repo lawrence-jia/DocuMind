@@ -66,15 +66,6 @@ public interface KnowledgeChunkService {
     void batchToggleEnabled(String docId, KnowledgeChunkBatchRequest requestParam, boolean enabled);
 
     /**
-     * 根据文档 ID 更新其下所有 Chunk 启用状态
-     *
-     * @param docId   文档 ID
-     * @param kbId    知识库 ID
-     * @param enabled 目标状态
-     */
-    void updateEnabledByDocId(String docId, String kbId, boolean enabled);
-
-    /**
      * 根据文档 ID 删除其下所有 Chunk
      *
      * @param docId 文档 ID

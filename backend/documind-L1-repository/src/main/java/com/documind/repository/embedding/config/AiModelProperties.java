@@ -15,6 +15,11 @@ import java.util.List;
 @ConfigurationProperties(prefix = "ai")
 public class AiModelProperties {
 
+    /** 每批按条数和 Unicode 字符总量限流；失败不自动重试。 */
+    private int embeddingMaxConcurrent = 4;
+    private int embeddingBatchSize = 32;
+    private int embeddingBatchMaxChars = 32_000;
+
     private ModelGroup embedding = new ModelGroup();
     private ModelGroup chat = new ModelGroup();
     private ModelGroup rerank = new ModelGroup();

@@ -18,10 +18,9 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicLong;
 
 /**
- * 文档调度锁管理器（严格对齐 Ragent ScheduleLockManager）
+ * 文档调度租约管理：按执行令牌取得、续期和释放。
  * 基于数据库乐观锁字段与心跳续期机制，保证分布式环境下同一时刻只有一个节点调度同一文档
  */
 @Slf4j
@@ -47,6 +46,8 @@ public class ScheduleLockManager {
                         .set(KnowledgeDocumentScheduleDO::getLockOwner, lease.lockToken())
                         .set(KnowledgeDocumentScheduleDO::getLockUntil, computeLockUntil())
                         .eq(KnowledgeDocumentScheduleDO::getId, scheduleId)
+                        .eq(KnowledgeDocumentScheduleDO::getEnabled, 1)
+                        .and(w -> w.isNull(KnowledgeDocumentScheduleDO::getNextRunTime).or().le(KnowledgeDocumentScheduleDO::getNextRunTime, now))
                         .and(w -> w.isNull(KnowledgeDocumentScheduleDO::getLockUntil)
                                 .or()
                                 .lt(KnowledgeDocumentScheduleDO::getLockUntil, now))
@@ -63,6 +64,7 @@ public class ScheduleLockManager {
                         .set(KnowledgeDocumentScheduleDO::getLockUntil, computeLockUntil())
                         .eq(KnowledgeDocumentScheduleDO::getId, lease.scheduleId())
                         .eq(KnowledgeDocumentScheduleDO::getLockOwner, lease.lockToken())
+                        .gt(KnowledgeDocumentScheduleDO::getLockUntil, new Date())
         ) > 0;
     }
 
@@ -93,11 +95,15 @@ public class ScheduleLockManager {
     }
 
     public ScheduleLockHeartbeat startHeartbeat(ScheduleLockLease lease) {
+        return startHeartbeat(lease, new Date(System.currentTimeMillis() + scheduleProperties.getRunningTimeoutMinutes()*60_000L));
+    }
+
+    public ScheduleLockHeartbeat startHeartbeat(ScheduleLockLease lease, Date deadline) {
         long intervalSeconds = Math.max(1, scheduleProperties.getLockSeconds() / 3);
         AtomicBoolean owned = new AtomicBoolean(true);
         ScheduledFuture<?> future = heartbeatExecutor.scheduleWithFixedDelay(() -> {
             try {
-                if (!renew(lease)) {
+                if (!deadline.after(new Date()) || !renew(lease)) {
                     owned.set(false);
                     log.warn("调度任务锁续期失败，可能已被其他实例接管: scheduleId={}, token={}",
                             lease.scheduleId(), lease.lockToken());

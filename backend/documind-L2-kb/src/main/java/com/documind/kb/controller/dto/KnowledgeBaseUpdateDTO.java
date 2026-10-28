@@ -30,7 +30,7 @@ public class KnowledgeBaseUpdateDTO {
     private String name;
 
     /**
-     * 嵌入模型（有文档分块后禁止修改）
+     * 嵌入模型（已有分块/向量或任务运行时禁止修改；省略表示保留）
      */
     private String embeddingModel;
 }

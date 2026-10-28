@@ -58,7 +58,9 @@ public class ChunkEmbeddingService {
 
             float[] embeddingArray = new float[row.size()];
             for (int j = 0; j < row.size(); j++) {
-                embeddingArray[j] = row.get(j);
+                Float value = row.get(j);
+                if (value == null || !Float.isFinite(value)) throw new ServiceException("切片向量包含非法数值，分块序号: " + i + "，元素: " + j);
+                embeddingArray[j] = value;
             }
 
             result.add(VectorChunk.builder()

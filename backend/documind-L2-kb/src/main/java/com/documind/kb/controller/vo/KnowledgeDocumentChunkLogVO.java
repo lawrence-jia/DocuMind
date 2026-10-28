@@ -13,11 +13,15 @@ public class KnowledgeDocumentChunkLogVO {
     private String id;
 
     private String docId;
+    private Long taskVersion;
+    private Date deadline;
 
     /**
-     * 执行状态：running / success / failed
+     * 执行状态：pending / running / success / failed
      */
     private String status;
+    /** validate / extract / chunk / embed / persist。 */
+    private String stage;
 
     /**
      * 处理模式：chunk / pipeline

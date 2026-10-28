@@ -26,6 +26,7 @@ import org.springframework.stereotype.Component;
 public class KnowledgeBaseCleanupConsumer implements RocketMQListener<MessageWrapper<KnowledgeBaseCleanupEvent>> {
 
     private final FileStorageService fileStorageService;
+    private final com.documind.kb.dao.mapper.KnowledgeBaseMapper knowledgeBaseMapper;
 
     @Autowired(required = false)
     private VectorStoreAdmin vectorStoreAdmin;
@@ -38,6 +39,11 @@ public class KnowledgeBaseCleanupConsumer implements RocketMQListener<MessageWra
         }
 
         String collectionName = event.getCollectionName();
+        var owner = knowledgeBaseMapper.selectIncludingDeleted(event.getKbId());
+        if (owner == null || !Integer.valueOf(1).equals(owner.getDeleted())
+                || !java.util.Objects.equals(owner.getCollectionName(), collectionName)) {
+            throw new ServiceException("清理消息与已删除知识库的资源归属不匹配");
+        }
         log.info("[消费者] 开始清理知识库物理资源，kbId={}, collectionName={}", event.getKbId(), collectionName);
 
         boolean allSucceeded = true;

@@ -17,6 +17,9 @@ import java.io.InputStream;
  */
 public interface FileStorageService {
 
+    /** 业务预先登记对象键后上传；供定时刷新在进程退出后可靠回收候选文件。 */
+    StoredFileDTO uploadAtKey(String key, InputStream content, long size, String originalFilename, String contentType);
+
     /**
      * 上传知识库文档（流式，低内存）
      * <p>

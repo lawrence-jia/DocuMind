@@ -51,7 +51,7 @@ import java.util.Map;
 @Component
 @RequiredArgsConstructor
 public class RemoteFileFetcher {
-    private final HttpClientHelper httpClientHelper;
+    private final com.documind.foundation.http.PublicFileHttpClient httpClientHelper;
     private final FileStorageService fileStorageService;
 
     @Value("${spring.servlet.multipart.max-file-size:50MB}")
@@ -130,7 +130,7 @@ public class RemoteFileFetcher {
         try {
             return httpClientHelper.head(url, Map.of());
         } catch (Exception e) {
-            log.debug("HEAD 获取失败，改为直接下载: {}", url, e);
+            log.debug("HEAD 获取失败，改为直接下载，异常类型: {}", e.getClass().getSimpleName());
             return null;
         }
     }

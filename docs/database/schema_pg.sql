@@ -160,6 +160,9 @@ COMMENT ON COLUMN t_biz_change_log.create_time IS '创建时间';
 -- ============================================
 
 CREATE TABLE t_knowledge_base (
+    init_status VARCHAR(16) NOT NULL DEFAULT 'ready',
+    init_error TEXT,
+    next_init_time TIMESTAMP,
     id              VARCHAR(20)       NOT NULL PRIMARY KEY,
     name            VARCHAR(128) NOT NULL,
     embedding_model VARCHAR(64)  NOT NULL,
@@ -171,6 +174,8 @@ CREATE TABLE t_knowledge_base (
     deleted         SMALLINT     NOT NULL DEFAULT 0,
     CONSTRAINT uk_collection_name UNIQUE (collection_name)
 );
+CREATE INDEX idx_kb_init_due ON t_knowledge_base(next_init_time) WHERE deleted=0 AND init_status IN ('initializing','failed');
+CREATE UNIQUE INDEX uk_kb_active_name ON t_knowledge_base ((btrim(regexp_replace(name, '[[:space:]]+', ' ', 'g')))) WHERE deleted = 0;
 CREATE INDEX idx_kb_name ON t_knowledge_base (name);
 COMMENT ON TABLE t_knowledge_base IS '知识库表';
 
@@ -180,6 +185,8 @@ CREATE TABLE t_knowledge_document (
     doc_name         VARCHAR(256)  NOT NULL,
     enabled          SMALLINT      NOT NULL DEFAULT 1,
     chunk_count      INTEGER       DEFAULT 0,
+    chunk_task_id    VARCHAR(20),
+    chunk_version    BIGINT        NOT NULL DEFAULT 0,
     file_url         VARCHAR(1024) NOT NULL,
     file_type        VARCHAR(64)   NOT NULL,
     file_size        BIGINT,
@@ -221,6 +228,11 @@ CREATE INDEX idx_doc_id ON t_knowledge_chunk (doc_id);
 COMMENT ON TABLE t_knowledge_chunk IS '知识库文档分块表';
 
 CREATE TABLE t_knowledge_document_chunk_log (
+    stage VARCHAR(16),
+    task_version BIGINT,
+    deadline TIMESTAMP,
+    schedule_id VARCHAR(20),
+    schedule_token VARCHAR(128),
     id                 VARCHAR(20)      NOT NULL PRIMARY KEY,
     doc_id             VARCHAR(20)      NOT NULL,
     status             VARCHAR(16)      NOT NULL,
@@ -239,6 +251,7 @@ CREATE TABLE t_knowledge_document_chunk_log (
     create_time        TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     update_time        TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
+CREATE INDEX idx_chunk_task_deadline ON t_knowledge_document_chunk_log(deadline) WHERE status IN ('pending','running');
 CREATE INDEX idx_doc_id_log ON t_knowledge_document_chunk_log (doc_id);
 COMMENT ON TABLE t_knowledge_document_chunk_log IS '知识库文档分块日志表';
 
@@ -267,6 +280,11 @@ CREATE INDEX idx_lock_until ON t_knowledge_document_schedule (lock_until);
 COMMENT ON TABLE t_knowledge_document_schedule IS '知识库文档定时刷新任务表';
 
 CREATE TABLE t_knowledge_document_schedule_exec (
+    lock_token VARCHAR(128),
+    deadline TIMESTAMP,
+    next_run_time TIMESTAMP,
+    old_file_url VARCHAR(1024),
+    candidate_url VARCHAR(1024),
     id            VARCHAR(20)       NOT NULL PRIMARY KEY,
     schedule_id   VARCHAR(20)       NOT NULL,
     doc_id        VARCHAR(20)       NOT NULL,
@@ -283,6 +301,24 @@ CREATE TABLE t_knowledge_document_schedule_exec (
     create_time   TIMESTAMP  NOT NULL DEFAULT CURRENT_TIMESTAMP,
     update_time   TIMESTAMP  NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
+CREATE INDEX idx_kb_refresh_deadline ON t_knowledge_document_schedule_exec(deadline) WHERE status='running';
+
+-- 刷新对象的持久清理记录。staged 在上传前写入，published 时移除；旧文件同事务加入 pending。
+CREATE TABLE t_knowledge_file_cleanup (
+    deadline TIMESTAMP,
+    id VARCHAR(20) PRIMARY KEY,
+    doc_id VARCHAR(20) NOT NULL,
+    file_url VARCHAR(1024) NOT NULL UNIQUE,
+    exec_id VARCHAR(20),
+    state VARCHAR(16) NOT NULL DEFAULT 'staged',
+    attempts INTEGER NOT NULL DEFAULT 0,
+    next_attempt_time TIMESTAMP,
+    last_error TEXT,
+    create_time TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    update_time TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX idx_kb_file_cleanup_due ON t_knowledge_file_cleanup(next_attempt_time);
+
 CREATE INDEX idx_schedule_time ON t_knowledge_document_schedule_exec (schedule_id, start_time);
 CREATE INDEX idx_doc_id_exec ON t_knowledge_document_schedule_exec (doc_id);
 COMMENT ON TABLE t_knowledge_document_schedule_exec IS '知识库文档定时刷新执行记录';

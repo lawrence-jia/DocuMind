@@ -1,6 +1,9 @@
 package com.documind.foundation.mq.producer;
 
 import cn.hutool.core.util.StrUtil;
+import com.documind.foundation.exceptions.ServiceException;
+import org.apache.rocketmq.client.producer.LocalTransactionState;
+import org.apache.rocketmq.client.producer.SendStatus;
 import com.documind.foundation.mq.MessageWrapper;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -64,9 +67,20 @@ public class RocketMQProducerAdapter implements MessageQueueProducer {
         }catch (Throwable ex){
             log.error("[生产者] {} - 事务消息发送失败，topic: {}, keys: {}", bizDesc, topic, keys, ex);
             throw ex;
+        } finally {
+            // 包括发送失败、回调未执行的路径，避免内存闭包残留。
+            transactionListener.removeLocalTransaction(txId);
         }
 
         log.info("[生产者] {} - 事务消息发送结果: {}, 本地事务状态: {}, 消息ID: {}, Keys: {}",
                 bizDesc, sendResult.getSendStatus(), sendResult.getLocalTransactionState(), sendResult.getMsgId(), keys);
+        if (sendResult.getLocalTransactionState() == LocalTransactionState.ROLLBACK_MESSAGE) {
+            throw new ServiceException("任务提交失败，本地事务已回滚，请刷新后重试");
+        }
+        if (sendResult.getSendStatus() != SendStatus.SEND_OK
+                || sendResult.getLocalTransactionState() != LocalTransactionState.COMMIT_MESSAGE) {
+            throw new ServiceException("任务提交结果未确认，请刷新文档状态后确认，请勿重复点击");
+        }
+
     }
 }

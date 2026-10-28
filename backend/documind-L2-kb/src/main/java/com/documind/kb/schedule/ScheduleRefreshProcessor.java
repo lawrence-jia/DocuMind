@@ -3,187 +3,102 @@ package com.documind.kb.schedule;
 import com.documind.foundation.context.LoginUser;
 import com.documind.foundation.context.UserContext;
 import com.documind.foundation.exceptions.ClientException;
-import com.documind.kb.dao.entity.KnowledgeBaseDO;
-import com.documind.kb.dao.entity.KnowledgeDocumentDO;
-import com.documind.kb.dao.entity.KnowledgeDocumentScheduleDO;
-import com.documind.kb.dao.entity.KnowledgeDocumentScheduleExecDO;
 import com.documind.kb.dao.mapper.KnowledgeBaseMapper;
-import com.documind.kb.dao.mapper.KnowledgeDocumentMapper;
-import com.documind.kb.dao.mapper.KnowledgeDocumentScheduleExecMapper;
-import com.documind.kb.dao.mapper.KnowledgeDocumentScheduleMapper;
-import com.documind.kb.enums.DocumentStatus;
-import com.documind.kb.enums.ScheduleRunStatus;
-import com.documind.kb.enums.SourceType;
-import com.documind.kb.service.impl.KnowledgeDocumentServiceImpl;
+import com.documind.kb.mq.event.KnowledgeDocumentChunkEvent;
+import com.documind.kb.service.KnowledgeDocumentService;
+import com.documind.kb.service.impl.KnowledgeDocumentTaskService;
 import com.documind.repository.storage.FileStorageService;
-import com.documind.repository.storage.dto.StoredFileDTO;
 import com.documind.repository.storage.fetcher.RemoteFileFetcher;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
-import org.springframework.util.StringUtils;
-
-import java.io.InputStream;
 import java.nio.file.Files;
 import java.util.Date;
+import java.util.concurrent.ConcurrentHashMap;
 
-/**
- * 远程文档定时刷新执行器（严格对齐 Ragent ScheduleRefreshProcessor）
- * 包含三级渐进式比对（ETag -> SHA-256）与无感知重分块落库
- */
+/** 刷新只编排 I/O；状态、发布和回收分别由持久服务负责。 */
 @Slf4j
 @Component
 @RequiredArgsConstructor
 public class ScheduleRefreshProcessor {
-
-    private static final String SYSTEM_USER = "system";
-
-    private final KnowledgeDocumentScheduleMapper scheduleMapper;
-    private final KnowledgeDocumentScheduleExecMapper execMapper;
-    private final KnowledgeDocumentMapper documentMapper;
     private final KnowledgeBaseMapper kbMapper;
-    private final KnowledgeDocumentServiceImpl documentService;
+    private final KnowledgeDocumentService documentService;
     private final FileStorageService fileStorageService;
     private final RemoteFileFetcher remoteFileFetcher;
     private final ScheduleLockManager lockManager;
     private final ScheduleStateManager stateManager;
-    private final DocumentStatusHelper documentStatusHelper;
+    private final KnowledgeDocumentTaskService taskService;
+    private final KnowledgeFileCleanupJob cleanup;
+    private final com.documind.doc.parser.TikaDocumentParser documentParser;
+    private final ConcurrentHashMap<String, Running> running = new ConcurrentHashMap<>();
 
     public void process(ScheduleLockLease lease) {
-        if (lease == null) {
-            return;
-        }
-        String scheduleId = lease.scheduleId();
-        Date startTime = new Date();
-
-        ScheduleLockManager.ScheduleLockHeartbeat heartbeat;
+        ScheduleStateManager.Started started = null;
+        ScheduleLockManager.ScheduleLockHeartbeat heartbeat = null;
+        KnowledgeDocumentChunkEvent task = null;
+        Running execution = null;
         try {
-            heartbeat = lockManager.startHeartbeat(lease);
-        } catch (Exception e) {
-            log.error("定时刷新启动锁心跳失败: scheduleId={}", lease.scheduleId(), e);
-            lockManager.release(lease);
-            return;
-        }
-
-        KnowledgeDocumentDO document = null;
-        StoredFileDTO newStored = null;
-        String oldFileUrl = null;
-
-        try {
-            KnowledgeDocumentScheduleDO schedule = scheduleMapper.selectById(scheduleId);
-            if (schedule == null) {
-                return;
-            }
-
-            document = documentMapper.selectById(schedule.getDocId());
-            if (document == null || (document.getDeleted() != null && document.getDeleted() == 1)) {
-                log.info("文档不存在或已删除，停止本次调度: docId={}", schedule.getDocId());
-                return;
-            }
-            if (document.getEnabled() != null && document.getEnabled() == 0) {
-                log.info("文档已禁用，跳过本次调度: docId={}", schedule.getDocId());
-                return;
-            }
-
-            String cron = document.getScheduleCron();
-            boolean enabled = document.getScheduleEnabled() != null && document.getScheduleEnabled() == 1;
-            if (!StringUtils.hasText(cron) || !SourceType.URL.getValue().equalsIgnoreCase(document.getSourceType())) {
-                enabled = false;
-            }
-
-            Date nextRunTime;
-            if (enabled) {
-                nextRunTime = CronScheduleHelper.nextRunTime(cron, startTime);
-                if (nextRunTime == null) {
-                    log.warn("无法计算下次执行时间: cron={}", cron);
+            started = stateManager.begin(lease);
+            if (started == null) return;
+            var document = started.document();
+            execution = new Running(Thread.currentThread(), started.execution().getDeadline());
+            running.put(started.execution().getId(), execution);
+            heartbeat = lockManager.startHeartbeat(lease, started.execution().getDeadline());
+            try (var fetched = remoteFileFetcher.fetchIfChanged(document.getSourceLocation(), started.schedule().getLastEtag(),
+                    started.schedule().getLastModified(), started.schedule().getLastContentHash(), document.getDocName())) {
+                if (!fetched.changed()) {
+                    boolean saved = stateManager.markSkippedIfOwned(lease, started.context(), fetched);
+                    log.info("刷新未变更, docId={}, 状态已确认={}", document.getId(), saved);
                     return;
                 }
-            } else {
-                return;
-            }
-
-            KnowledgeDocumentScheduleExecDO exec = KnowledgeDocumentScheduleExecDO.builder()
-                    .scheduleId(scheduleId)
-                    .docId(document.getId())
-                    .kbId(document.getKbId())
-                    .status(ScheduleRunStatus.RUNNING.getCode())
-                    .startTime(startTime)
-                    .build();
-            execMapper.insert(exec);
-
-            ScheduleStateContext ctx = ScheduleStateContext.builder()
-                    .execId(exec.getId())
-                    .docId(document.getId())
-                    .kbId(document.getKbId())
-                    .cronExpr(cron)
-                    .startTime(startTime)
-                    .nextRunTime(nextRunTime)
-                    .build();
-
-            // 1. 三级增量检测：比对 ETag、Last-Modified 与内容 SHA-256
-            try (RemoteFileFetcher.RemoteFetchResult fetchResult = remoteFileFetcher.fetchIfChanged(
-                    document.getSourceLocation(),
-                    schedule.getLastEtag(),
-                    schedule.getLastModified(),
-                    schedule.getLastContentHash(),
-                    document.getDocName()
-            )) {
-                if (!fetchResult.changed()) {
-                    log.info("远程文档未发生变更，跳过更新: docId={}", document.getId());
-                    stateManager.markSkippedIfOwned(lease, ctx, fetchResult);
-                    return;
+                var kb = kbMapper.selectById(document.getKbId());
+                if (kb == null) throw new ClientException("知识库不存在");
+                String key = stateManager.stage(lease, started.execution().getId(), kb.getCollectionName(), fetched);
+                com.documind.repository.storage.dto.StoredFileDTO stored;
+                try (var stream = org.apache.tika.io.TikaInputStream.get(fetched.tempFile())) {
+                    String mime = documentParser.detectSupportedType(stream);
+                    stored = fileStorageService.uploadAtKey(key, stream, fetched.size(), fetched.fileName(), mime);
                 }
-
-                if (DocumentStatus.RUNNING.getCode().equals(document.getStatus())) {
-                    log.info("文档正在分块处理中，跳过本次调度: docId={}", document.getId());
-                    stateManager.markSkippedIfOwned(lease, ctx, "文档正在分块中，跳过本次调度");
-                    return;
-                }
-
-                if (!documentStatusHelper.tryMarkRunning(document.getId())) {
-                    stateManager.markSkippedIfOwned(lease, ctx, "抢占文档运行权失败");
-                    return;
-                }
-
-                KnowledgeBaseDO kbDO = kbMapper.selectById(document.getKbId());
-                if (kbDO == null) {
-                    throw new ClientException("知识库不存在");
-                }
-
-                oldFileUrl = document.getFileUrl();
-                // 2. 将新的远程临时文件上传到 RustFS
-                try (InputStream tempIn = Files.newInputStream(fetchResult.tempFile())) {
-                    newStored = fileStorageService.upload(
-                            kbDO.getCollectionName(),
-                            tempIn,
-                            fetchResult.size(),
-                            fetchResult.fileName(),
-                            fetchResult.contentType()
-                    );
-                }
-
-                // 3. 切换文档元数据并执行重新分块与向量化
-                documentStatusHelper.applyRefreshedFileMetadata(document.getId(), newStored);
-
-                UserContext.set(LoginUser.builder().username(SYSTEM_USER).build());
-                try {
-                    documentService.executeChunk(document.getId());
-                } finally {
-                    UserContext.clear();
-                }
-
-                // 4. 写回调度成功状态
-                stateManager.markSuccessIfOwned(lease, ctx, fetchResult, newStored);
-                log.info("定时增量刷新文档成功完成: docId={}", document.getId());
+                task = taskService.prepare(document, "system");
+                task.setTaskId(started.execution().getId());
+                taskService.accept(task, lease);
+                UserContext.set(LoginUser.builder().username("system").build());
+                boolean published;
+                try { published = documentService.executeRefresh(task, stored); }
+                finally { UserContext.clear(); }
+                if (!published) stateManager.markFailedIfOwned(lease, started.context(), "分块失败或任务已失效，未重新执行");
+                // 成功摘要已在发布事务内提交，这里不再另写一次“成功”。
+                log.info("刷新结束, docId={}, execId={}, 已发布={}", document.getId(), started.execution().getId(), published);
             }
         } catch (Exception e) {
-            log.error("定时刷新执行异常: scheduleId={}", scheduleId, e);
-            if (document != null) {
-                documentStatusHelper.markFailedIfRunning(document.getId());
-            }
+            log.error("刷新失败，不重新执行: scheduleId={}, reason={}", lease.scheduleId(), KnowledgeLogSanitizer.sanitize(e.getMessage()));
+            boolean committed = task != null && taskService.fail(task, e.getMessage());
+            if (!committed && started != null) stateManager.markFailedIfOwned(lease, started.context(), e.getMessage());
         } finally {
-            heartbeat.close();
-            lockManager.release(lease);
+            if (execution != null) execution.close();
+            if (started != null) running.remove(started.execution().getId());
+            if (heartbeat != null) heartbeat.close();
+            try { lockManager.release(lease); }
+            finally {
+                if (started != null) {
+                    try { cleanup.request(started.document().getId()); }
+                    catch (Exception e) { log.warn("文件回收未完成，持久记录保留给清理任务", e); }
+                }
+            }
         }
+    }
+
+    /** 超时恢复同时打断本进程中的下载/模型 I/O；未响应中断的线程仍被发布版本与截止时间拦截。 */
+    public void interruptExpired() { running.values().forEach(Running::interruptIfExpired); }
+    private static final class Running {
+        private final Thread thread;
+        private final Date deadline;
+        private boolean closed;
+        private boolean interrupted;
+        private Running(Thread thread, Date deadline) { this.thread=thread; this.deadline=deadline; }
+        private synchronized void interruptIfExpired() {
+            if (!closed && !interrupted && !deadline.after(new Date())) { interrupted=true; thread.interrupt(); }
+        }
+        private synchronized void close() { closed=true; }
     }
 }

@@ -30,10 +30,18 @@ public class KnowledgeDocumentChunkLogDO {
      */
     private String docId;
 
+    /** 日志 ID 同时作为持久任务 ID；一行记录对应一次提交，终态不会再次执行。 */
+    private Long taskVersion;
+    private Date deadline;
+    private String scheduleId;
+    private String scheduleToken;
+
     /**
-     * 执行状态：running / success / failed
+     * 执行状态：pending / running / success / failed
      */
     private String status;
+    /** validate / extract / chunk / embed / persist。 */
+    private String stage;
 
     /**
      * 处理模式：chunk / pipeline

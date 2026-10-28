@@ -36,13 +36,13 @@ import { getSystemSettings, type ModelCandidate } from "@/services/settingsServi
 import { getErrorMessage } from "@/utils/error";
 
 const formSchema = z.object({
-  name: z.string().min(1, "请输入知识库名称").max(50, "名称不能超过50个字符"),
+  name: z.string().trim().min(1, "请输入知识库名称").max(128, "名称不能超过128个字符"),
   embeddingModel: z.string().min(1, "请选择Embedding模型"),
   collectionName: z
-    .string()
+    .string().trim()
     .min(1, "请输入Collection名称")
-    .max(50, "名称不能超过50个字符")
-    .regex(/^[a-z0-9]+$/, "只能包含小写英文字母和数字"),
+    .max(64, "名称不能超过64个字符")
+    .regex(/^[a-z0-9][a-z0-9_]{0,63}$/, "只能包含小写字母、数字、下划线，首位不能是下划线"),
 });
 
 type FormValues = z.infer<typeof formSchema>;
@@ -79,7 +79,7 @@ export function CreateKnowledgeBaseDialog({
       .then((settings) => {
         if (!active) return;
         const candidates = settings.ai?.embedding?.candidates || [];
-        const enabledModels = candidates.filter((item) => item.enabled !== false);
+        const enabledModels = candidates.filter((item) => item.enabled === true && item.dimension === settings.rag.default.dimension);
         setEmbeddingModels(enabledModels);
       })
       .catch(() => {
@@ -220,7 +220,7 @@ export function CreateKnowledgeBaseDialog({
                     <Input placeholder="例如：productdocs" {...field} />
                   </FormControl>
                   <FormDescription>
-                    只能包含小写英文字母和数字
+                    支持小写字母、数字和下划线，首位不能是下划线；删除后不可复用
                   </FormDescription>
                   <FormMessage />
                 </FormItem>

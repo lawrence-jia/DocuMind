@@ -15,7 +15,7 @@ public class KnowledgeBaseCreateDTO {
     private String embeddingModel;
 
     /**
-     * Milvus Collection 名称
+     * 向量/文件空间名称，删除后不复用
      */
     private String collectionName;
 }

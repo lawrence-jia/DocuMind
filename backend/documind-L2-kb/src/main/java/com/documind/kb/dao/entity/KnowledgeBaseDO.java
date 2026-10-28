@@ -32,6 +32,12 @@ public class KnowledgeBaseDO {
      */
     private String collectionName;
 
+    /** ready / initializing / failed；失败记录保留资源归属，可幂等重试初始化。 */
+    @Builder.Default
+    private String initStatus = "ready";
+    private String initError;
+    private Date nextInitTime;
+
     /**
      * 创建人
      */

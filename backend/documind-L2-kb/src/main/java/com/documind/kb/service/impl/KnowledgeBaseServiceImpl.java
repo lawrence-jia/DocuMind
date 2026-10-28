@@ -8,7 +8,8 @@ import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.documind.foundation.context.UserContext;
 import com.documind.foundation.exceptions.ClientException;
-import com.documind.foundation.exceptions.ServiceException;
+import com.documind.repository.embedding.EmbeddingModelRegistry;
+import org.springframework.dao.DuplicateKeyException;
 import com.documind.foundation.mq.producer.MessageQueueProducer;
 import com.documind.kb.controller.dto.KnowledgeBaseCreateDTO;
 import com.documind.kb.controller.dto.KnowledgeBasePageDTO;
@@ -20,16 +21,14 @@ import com.documind.kb.dao.mapper.KnowledgeBaseMapper;
 import com.documind.kb.dao.mapper.KnowledgeDocumentMapper;
 import com.documind.kb.mq.event.KnowledgeBaseCleanupEvent;
 import com.documind.kb.service.KnowledgeBaseService;
-import com.documind.repository.storage.FileStorageService;
-import com.documind.repository.vector.VectorStoreAdmin;
-import com.documind.repository.vector.model.VectorSpaceId;
-import com.documind.repository.vector.model.VectorSpaceSpec;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.util.StringUtils;
 
 import java.util.HashMap;
@@ -46,91 +45,93 @@ public class KnowledgeBaseServiceImpl implements KnowledgeBaseService {
     private final KnowledgeBaseMapper knowledgeBaseMapper;
     private final KnowledgeDocumentMapper knowledgeDocumentMapper;
     private final MessageQueueProducer messageQueueProducer;
-    private final FileStorageService fileStorageService;
 
-    @Autowired(required = false)
-    private VectorStoreAdmin vectorStoreAdmin;
+    private final EmbeddingModelRegistry models;
+    private final KnowledgeBaseInitializer initializer;
+    private final PlatformTransactionManager transactions;
 
     @Value("knowledge-base-cleanup_topic${unique-name:}")
     private String cleanupTopic;
 
     @Override
-    @Transactional
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
     public String create(KnowledgeBaseCreateDTO requestParam) {
-        // replaceAll第一个参数是正则表达式：\s+表示连续的多个空白字符
-        String name = requestParam.getName().replaceAll("\\s+", "");
-        Long count = knowledgeBaseMapper.selectCount(
-                new LambdaQueryWrapper<KnowledgeBaseDO>()
-                        .eq(KnowledgeBaseDO::getName, name)
-                        .eq(KnowledgeBaseDO::getDeleted, 0)
-        );
-        if(count > 0){
-            throw new ServiceException("知识库名称已经存在" + requestParam.getName());
+        String name = normalizeName(requestParam.getName());
+        String collection = requestParam.getCollectionName() == null ? "" : requestParam.getCollectionName().trim();
+        if (!collection.matches("[a-z0-9][a-z0-9_]{0,63}")) {
+            throw new ClientException("Collection 须为 1～64 位小写字母、数字或下划线，首位不能是下划线");
         }
-        Long collectionCount = knowledgeBaseMapper.selectCount(
-                new LambdaQueryWrapper<KnowledgeBaseDO>()
-                        .eq(KnowledgeBaseDO::getCollectionName, requestParam.getCollectionName())
-                        .eq(KnowledgeBaseDO::getDeleted, 0)
-        );
-        if (collectionCount > 0) {
-            throw new ServiceException("Collection 名称已存在：" + requestParam.getCollectionName());
+        var model = resolveModel(requestParam.getEmbeddingModel());
+        requireUniqueName(name, null);
+        if (knowledgeBaseMapper.countReservedCollection(collection) > 0) {
+            throw new ClientException("Collection 已使用，删除后也不可复用，请使用新名称");
         }
-
-        KnowledgeBaseDO kbDO = KnowledgeBaseDO.builder()
-                .name(requestParam.getName())
-                .embeddingModel(requestParam.getEmbeddingModel())
-                .collectionName(requestParam.getCollectionName())
-                .createdBy(UserContext.getUsername())
-                .updatedBy(UserContext.getUsername())
-                .deleted(0)
-                .build();
-
-        knowledgeBaseMapper.insert(kbDO);
-
-        // 在全局知识库桶下建立该知识库的虚拟目录（以 collectionName 命名，写入 0 字节标记占位符）
-        fileStorageService.createKnowledgeSpace(requestParam.getCollectionName());
-
-        // 若配置了向量库管理能力，同步初始化该知识库对应的向量空间与 HNSW 索引
-        if (vectorStoreAdmin != null) {
-            VectorSpaceSpec spaceSpec = VectorSpaceSpec.builder()
-                    .spaceId(VectorSpaceId.builder()
-                            .logicalName(requestParam.getCollectionName())
-                            .build())
-                    .remark(requestParam.getName())
-                    .build();
-            vectorStoreAdmin.ensureVectorSpace(spaceSpec);
+        KnowledgeBaseDO kb = KnowledgeBaseDO.builder().name(name).collectionName(collection)
+                .embeddingModel(model.candidate().getId()).createdBy(UserContext.getUsername())
+                .updatedBy(UserContext.getUsername()).deleted(0).initStatus("initializing").nextInitTime(new java.util.Date()).build();
+        try {
+            // 预检查给出友好提示，数据库唯一约束负责并发竞争的最终判定。
+            new TransactionTemplate(transactions)
+                    .executeWithoutResult(status -> knowledgeBaseMapper.insert(kb));
+        } catch (DuplicateKeyException e) {
+            throw new ClientException("知识库名称或 Collection 已存在，Collection 删除后不可复用");
         }
-
-        return String.valueOf(kbDO.getId());
+        // 元数据先提交，失败也不会失去外部资源归属；定时扫描会重试初始化。
+        initializer.initialize(kb.getId());
+        return kb.getId();
     }
 
     @Override
+    @Transactional(rollbackFor = Exception.class)
     public void rename(String kbId, KnowledgeBaseUpdateDTO requestParam) {
-        KnowledgeBaseDO kb = knowledgeBaseMapper.selectById(kbId);
-        if(kb == null || kb.getDeleted() != null && kb.getDeleted() == 1){
-            throw new ClientException("知识库不存在");
+        KnowledgeBaseDO kb = lockKnowledgeBase(kbId);
+        if ("initializing".equals(kb.getInitStatus())) throw new ClientException("知识库正在初始化，请稍后重试");
+        if (requestParam.getName() == null && requestParam.getEmbeddingModel() == null) {
+            throw new ClientException("请提供需要修改的名称或 Embedding 模型");
         }
-        KnowledgeBaseDO before = BeanUtil.copyProperties(kb, KnowledgeBaseDO.class);
-
-        if (!StringUtils.hasText(requestParam.getName())) {
-            throw new ClientException("知识库名称不能为空");
+        String name = requestParam.getName() == null ? kb.getName() : normalizeName(requestParam.getName());
+        requireUniqueName(name, kbId);
+        if (requestParam.getEmbeddingModel() != null) {
+            var selected = resolveModel(requestParam.getEmbeddingModel());
+            if (!models.matches(kb.getEmbeddingModel(), selected.candidate())) {
+                long running = knowledgeDocumentMapper.selectCount(Wrappers.lambdaQuery(KnowledgeDocumentDO.class)
+                        .eq(KnowledgeDocumentDO::getKbId, kbId).eq(KnowledgeDocumentDO::getStatus, "running"));
+                if (running > 0 || knowledgeBaseMapper.hasIndexedData(kbId, kb.getCollectionName())) {
+                    throw new ClientException("知识库已有分块/向量或正在处理文档，不能更换 Embedding 模型");
+                }
+            }
+            kb.setEmbeddingModel(selected.candidate().getId());
         }
-        // 名称重复校验（排除当前知识库）
-        String name = requestParam.getName().replaceAll("\\s+", "");
-        Long count = knowledgeBaseMapper.selectCount(
-                Wrappers.lambdaQuery(KnowledgeBaseDO.class)
-                        .eq(KnowledgeBaseDO::getName, name)
-                        .ne(KnowledgeBaseDO::getId, kbId)
-                        .eq(KnowledgeBaseDO::getDeleted, 0)
-        );
-        if (count > 0) {
-            throw new ServiceException("知识库名称已存在：" + requestParam.getName());
-        }
-
-        kb.setName(requestParam.getName());
+        kb.setName(name);
         kb.setUpdatedBy(UserContext.getUsername());
-        knowledgeBaseMapper.updateById(kb);
-        log.info("成功重命名知识库, kbId={}, newName={}", kbId, requestParam.getName());
+        try { knowledgeBaseMapper.updateById(kb); }
+        catch (DuplicateKeyException e) { throw new ClientException("知识库名称已存在"); }
+    }
+
+    private KnowledgeBaseDO lockKnowledgeBase(String kbId) {
+        var kb = knowledgeBaseMapper.selectOne(Wrappers.lambdaQuery(KnowledgeBaseDO.class)
+                .eq(KnowledgeBaseDO::getId, kbId).last("FOR UPDATE"));
+        if (kb == null) throw new ClientException("知识库不存在");
+        return kb;
+    }
+
+    private String normalizeName(String value) {
+        String name = value == null ? "" : value.trim().replaceAll("\\s+", " ");
+        if (name.isEmpty() || name.codePointCount(0, name.length()) > 128) {
+            throw new ClientException("知识库名称须为 1～128 个字符");
+        }
+        return name;
+    }
+
+    private EmbeddingModelRegistry.ResolvedModel resolveModel(String value) {
+        if (!StringUtils.hasText(value)) throw new ClientException("请选择 Embedding 模型");
+        return models.resolve(value);
+    }
+
+    private void requireUniqueName(String name, String excludingId) {
+        long count = knowledgeBaseMapper.selectCount(Wrappers.lambdaQuery(KnowledgeBaseDO.class)
+                .eq(KnowledgeBaseDO::getName, name).ne(excludingId != null, KnowledgeBaseDO::getId, excludingId));
+        if (count > 0) throw new ClientException("知识库名称已存在");
     }
 
     @Override
@@ -139,7 +140,6 @@ public class KnowledgeBaseServiceImpl implements KnowledgeBaseService {
         if (kbDO == null || kbDO.getDeleted() != null && kbDO.getDeleted() == 1) {
             throw new ClientException("知识库不存在");
         }
-        KnowledgeBaseDO before = BeanUtil.copyProperties(kbDO, KnowledgeBaseDO.class);
 
         Long docCount = knowledgeDocumentMapper.selectCount(
                 Wrappers.lambdaQuery(KnowledgeDocumentDO.class)
@@ -163,8 +163,14 @@ public class KnowledgeBaseServiceImpl implements KnowledgeBaseService {
                 "知识库删除清理",
                 event,
                 arg ->{
-                    kbDO.setUpdatedBy(operator);
-                    int rows  = knowledgeBaseMapper.deleteById(kbDO);
+                    KnowledgeBaseDO current = lockKnowledgeBase(kbId);
+                    if ("initializing".equals(current.getInitStatus())) throw new ClientException("知识库正在初始化，请稍后重试");
+                    if (knowledgeDocumentMapper.selectCount(Wrappers.lambdaQuery(KnowledgeDocumentDO.class)
+                            .eq(KnowledgeDocumentDO::getKbId, kbId)) > 0) {
+                        throw new ClientException("当前知识库下还有文档，请删除文档");
+                    }
+                    current.setUpdatedBy(operator);
+                    int rows = knowledgeBaseMapper.deleteById(current);
                     if(rows == 0){
                         throw new ClientException("知识库不存在或已删除");
                     }

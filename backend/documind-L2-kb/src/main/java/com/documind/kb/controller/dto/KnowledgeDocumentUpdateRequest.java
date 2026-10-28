@@ -48,7 +48,7 @@ public class KnowledgeDocumentUpdateRequest {
     private String pipelineId;
 
     /**
-     * 来源位置（URL）
+     * 来源位置（URL 必填；省略/null 保留，空字符串会被拒绝）
      */
     private String sourceLocation;
 
@@ -58,7 +58,7 @@ public class KnowledgeDocumentUpdateRequest {
     private Integer scheduleEnabled;
 
     /**
-     * 定时表达式（cron）
+     * 定时表达式（省略/null 保留，空字符串在关闭同步时清空）
      */
     private String scheduleCron;
 }

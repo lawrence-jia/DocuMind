@@ -5,6 +5,8 @@ export interface KnowledgeBase {
   name: string;
   embeddingModel: string;
   collectionName: string;
+  initStatus?: "ready" | "initializing" | "failed";
+  initError?: string | null;
   createdBy?: string | null;
   documentCount?: number;
   createTime?: string;
@@ -58,7 +60,10 @@ export interface KnowledgeDocumentSearchItem {
 }
 
 export interface KnowledgeDocumentChunkLog {
+  stage?: string | null;
   id: string;
+  taskVersion?: number | null;
+  deadline?: string | null;
   docId: string;
   status: string;
   processMode?: string | null;
@@ -329,13 +334,14 @@ export const batchToggleChunks = async (
   );
 };
 
-export const previewDocument = async (docId: string): Promise<string> => {
-  return api.get<unknown, string>(`/knowledge-base/docs/${docId}/preview`);
+export const previewDocument = async (docId: string, signal?: AbortSignal): Promise<string> => {
+  return api.get<unknown, string>(`/knowledge-base/docs/${docId}/preview`, { signal });
 };
 
 // 拉取文档源文件二进制(带鉴权)，用于 xlsx 在线预览 / csv 解码
-export const fetchDocumentFile = async (docId: string): Promise<ArrayBuffer> => {
+export const fetchDocumentFile = async (docId: string, signal?: AbortSignal): Promise<ArrayBuffer> => {
   return api.get<unknown, ArrayBuffer>(`/knowledge-base/docs/${docId}/file`, {
+    signal,
     responseType: "arraybuffer"
   });
 };
@@ -356,3 +362,12 @@ export const getChunkLogsPage = async (
     }
   );
 };
+
+export interface DocumentParsingCapabilities {
+  mimeTypes: string[];
+  ocr: boolean;
+  maxChars: number;
+  timeoutSeconds: number;
+}
+export const getDocumentParsingCapabilities = async (): Promise<DocumentParsingCapabilities> =>
+  api.get<unknown, DocumentParsingCapabilities>("/knowledge-base/docs/parsing-capabilities");

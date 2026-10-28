@@ -24,10 +24,12 @@ public class PgVectorStoreAdmin implements VectorStoreAdmin {
 
     @Override
     public void ensureVectorSpace(VectorSpaceSpec spec) {
+        int expected = spec != null && spec.getDimension() > 0 ? spec.getDimension() : ragVectorProperties.getDimension();
+        requirePhysicalDimension(expected);
         String indexName = "idx_kv_embedding_hnsw";
 
         Integer count = jdbcTemplate.queryForObject(
-                "SELECT COUNT(*) FROM pg_indexes WHERE indexname = ?", Integer.class, indexName);
+                "SELECT COUNT(*) FROM pg_indexes WHERE schemaname = (SELECT n.nspname FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE c.oid='t_knowledge_vector'::regclass) AND tablename='t_knowledge_vector' AND indexname = ?", Integer.class, indexName);
 
         if (count != null && count > 0) {
             log.debug("HNSW 索引已存在: {}", indexName);
@@ -41,13 +43,26 @@ public class PgVectorStoreAdmin implements VectorStoreAdmin {
                 indexName));
     }
 
+    /** PG 没有独立 Collection 实体；这里只检查共享物理存储就绪，业务归属由知识库状态管理。 */
     @Override
     public boolean vectorSpaceExists(VectorSpaceId spaceId) {
+        if (spaceId == null || spaceId.getLogicalName() == null || spaceId.getLogicalName().isBlank()) return false;
         try {
-            jdbcTemplate.queryForObject("SELECT COUNT(*) FROM t_knowledge_vector LIMIT 1", Integer.class);
-            return true;
-        } catch (Exception e) {
-            return false;
+            requirePhysicalDimension(ragVectorProperties.getDimension());
+            return Boolean.TRUE.equals(jdbcTemplate.queryForObject("""
+                    SELECT EXISTS(SELECT 1 FROM pg_index i JOIN pg_class idx ON idx.oid=i.indexrelid
+                    WHERE i.indrelid='t_knowledge_vector'::regclass AND idx.relname='idx_kv_embedding_hnsw' AND i.indisvalid)
+                    """, Boolean.class));
+        } catch (org.springframework.dao.DataAccessException | com.documind.foundation.exceptions.ServiceException e) { return false; }
+    }
+
+    private void requirePhysicalDimension(int expected) {
+        var types = jdbcTemplate.queryForList("""
+                SELECT format_type(atttypid,atttypmod) FROM pg_attribute
+                WHERE attrelid='t_knowledge_vector'::regclass AND attname='embedding' AND NOT attisdropped
+                """, String.class);
+        if (expected != ragVectorProperties.getDimension() || types.size() != 1 || !types.get(0).equals("vector(" + expected + ")")) {
+            throw new com.documind.foundation.exceptions.ServiceException("实际 embedding 列维度与模型/配置不一致，期望 vector(" + expected + ")，实际 " + types);
         }
     }
 

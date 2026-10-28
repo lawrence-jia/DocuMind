@@ -27,7 +27,7 @@ public enum ChunkingMode {
         }
     },
 
-    STRUCTURE_AWARE("structure_aware", "语义感知(MarkDown友好)", true){
+    STRUCTURE_AWARE("structure_aware", "文本边界（Markdown 友好）", true){
         @Override
         public ChunkingOptions createOptions(Map<String, Object> config) {
             return new TextBoundaryOptions(

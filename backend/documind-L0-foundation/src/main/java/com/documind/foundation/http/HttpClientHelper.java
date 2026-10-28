@@ -33,6 +33,7 @@ import java.util.Map;
  *
  */
 @Component
+@org.springframework.context.annotation.Primary
 @RequiredArgsConstructor
 public class HttpClientHelper {
 
@@ -40,6 +41,10 @@ public class HttpClientHelper {
     @Qualifier("syncHttpClient")
     private final OkHttpClient client;
 
+
+    protected Response execute(Request request) throws IOException {
+        return client.newCall(request).execute();
+    }
 
     public HttpFetchResponse get(String url, Map<String, String> headers) {
         return doGet(url, headers, -1);
@@ -55,27 +60,29 @@ public class HttpClientHelper {
             headers.forEach(builder::addHeader);
         }
         try {
-            Response response = client.newCall(builder.get().build()).execute();
-            if (!response.isSuccessful()) {
-                String body = response.body() != null ? response.body().string() : "";
-                response.close();
-                throw new ServiceException("网络请求失败: " + response.code() + " " + body);
-            }
-            ResponseBody responseBody = response.body();
-            String contentType = response.header("Content-Type");
-            String disposition = response.header("Content-Disposition");
-            String fileName = resolveFileName(disposition, url);
-            String etag = response.header("ETag");
-            String lastModified = response.header("Last-Modified");
-            Long contentLength = parseContentLength(response.header("Content-Length"));
-            if (maxBytes > 0 && contentLength != null && contentLength > maxBytes) {
-                response.close();
-                throw new ServiceException("文件大小超过限制: " + maxBytes + " bytes");
-            }
-            InputStream bodyStream = responseBody == null
-                    ? InputStream.nullInputStream()
-                    : wrapWithLimit(responseBody.byteStream(), maxBytes);
-            return new HttpFetchStream(response, bodyStream, contentType, fileName, etag, lastModified, contentLength);
+            Response response = execute(builder.get().build());
+            try {
+                if (!response.isSuccessful()) {
+                    String body = response.body() != null ? response.body().string() : "";
+                    response.close();
+                    throw new ServiceException("网络请求失败: " + response.code() + " " + body);
+                }
+                ResponseBody responseBody = response.body();
+                String contentType = response.header("Content-Type");
+                String disposition = response.header("Content-Disposition");
+                String fileName = resolveFileName(disposition, url);
+                String etag = response.header("ETag");
+                String lastModified = response.header("Last-Modified");
+                Long contentLength = parseContentLength(response.header("Content-Length"));
+                if (maxBytes > 0 && contentLength != null && contentLength > maxBytes) {
+                    response.close();
+                    throw new ServiceException("文件大小超过限制: " + maxBytes + " bytes");
+                }
+                InputStream bodyStream = responseBody == null
+                        ? InputStream.nullInputStream()
+                        : wrapWithLimit(responseBody.byteStream(), maxBytes);
+                return new HttpFetchStream(response, bodyStream, contentType, fileName, etag, lastModified, contentLength);
+            } catch (RuntimeException | IOException e) { response.close(); throw e; }
         } catch (IOException e) {
             throw new ServiceException("网络请求失败: " + e.getMessage());
         }
@@ -86,7 +93,7 @@ public class HttpClientHelper {
         if (headers != null) {
             headers.forEach(builder::addHeader);
         }
-        try (Response response = client.newCall(builder.get().build()).execute()) {
+        try (Response response = execute(builder.get().build())) {
             if (!response.isSuccessful()) {
                 String body = response.body() != null ? response.body().string() : "";
                 throw new ServiceException("网络请求失败: " + response.code() + " " + body);
@@ -120,7 +127,7 @@ public class HttpClientHelper {
         if (headers != null) {
             headers.forEach(builder::addHeader);
         }
-        try (Response response = client.newCall(builder.head().build()).execute()) {
+        try (Response response = execute(builder.head().build())) {
             if (!response.isSuccessful()) {
                 throw new ServiceException("网络请求失败: " + response.code());
             }

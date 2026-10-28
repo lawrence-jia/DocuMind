@@ -16,7 +16,7 @@ import java.util.Date;
  * 日	[1,31]
  * 月	[1,12]（或 JAN~DEC）
  * 周	[0,7]（0 和 7 都是周日）
- * 年	[1970,2099]，可选
+ * Spring CronExpression 使用上述六个字段，不支持年份字段。
  *
  *
  *
@@ -56,11 +56,12 @@ public final class CronScheduleHelper {
         if (first == null) {
             return true;
         }
-        LocalDateTime second = expression.next(first);
-        if (second == null) {
-            return true;
+        // 多检查相邻的几个触发点，避免当前时间刚好跨过短间隔而漏判，例如每小时第 0、1 秒。
+        for (int i = 0; i < 3; i++) {
+            LocalDateTime second = expression.next(first);
+            if (second == null || Duration.between(first, second).getSeconds() < minSeconds) return true;
+            first = second;
         }
-        long diffSeconds = Duration.between(first, second).getSeconds();
-        return diffSeconds < minSeconds;
+        return false;
     }
 }
