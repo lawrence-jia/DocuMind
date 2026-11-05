@@ -1,6 +1,6 @@
 # DocuMind 与 Ragent 功能对比
 
-核查日期：2026-10-28。对照本机 `/Users/lawrence/Desktop/ragent` 的当前源码，该版本已经包含 Agent V2；DocuMind 为 develop 工作区代码，包含本轮尚未提交的修改。
+核查日期：2026-10-28；2026-10-29 补充 RAG 框架进度，2026-11-03 补充会话/任务持久化进度，2026-11-04 补充配置驱动 ChatClient。对照本机 `/Users/lawrence/Desktop/ragent` 的当前源码，该版本已经包含 Agent V2；DocuMind 为 develop 工作区代码，包含本轮尚未提交的修改。
 
 “已实现”表示业务代码已具备，不表示已部署或经过完整生产验收。“仅界面”表示前端页面/API 调用存在，但缺少 DocuMind 对应后端；不计为完整功能。本次没有运行 Ragent，也没有给两项目做全量回归，因此不做整体完成百分比或稳定性排名。
 
@@ -20,8 +20,8 @@
 | 结构分块及向量文本 | 结构 chunker、ChunkBudget、embeddingText | 部分：按字符窗口或文本边界分块，直接向量化 content | 表格/代码拆分、章节上下文、展示/向量文本分离 |
 | Embedding 与向量存储 | 多 Provider、PG/Milvus 等实现 | 已有可用基础：Ollama、pgvector、分批、并发、响应契约校验 | 多 Provider 可按需扩展；Milvus 是可选后端，不是必须迁移项 |
 | 基础知识库检索 | 检索器并接入问答流程 | 部分：带业务启停和归属过滤的 pgvector TopK 服务 | 没有接入真实聊天链路，目前无问答闭环 |
-| RAG 问答、SSE、停止生成 | RAGChatService、StreamChatPipeline、任务取消 | 仅界面：聊天页和前端请求已有 | 缺后端 ChatClient、问答 API、SSE 事件及任务管理 |
-| 会话、消息、引用、反馈 | 会话/消息持久化、证据组装、反馈 | 仅界面及部分表结构 | 缺会话消息服务、引用返回与反馈落库 |
+| RAG 问答、SSE、停止生成 | RAGChatService、StreamChatPipeline、任务取消 | 已有 L3 检索/Prompt 与持久化、L1 可配置 OpenAI 兼容流式适配；POST chat 暂返回 501 | 实际供应商联调、L3 生成/SSE 与前端对接 |
+| 会话、消息、引用、反馈 | 会话/消息持久化、证据组装、反馈 | 已有会话管理接口、消息/引用快照、任务幂等与终态收尾 | 真实生成接入、反馈写入及浏览器联调待做 |
 | 多轮记忆、摘要、查询改写 | ConversationMemory、摘要及 QueryRewrite | 未实现业务链路；部分设置值只是默认展示 | 历史上下文、摘要与改写需真正参与请求 |
 | 意图树、术语映射、多路召回、Rerank | 有管理服务和召回编排、后处理代码 | 管理页面部分存在，后端核心未实现 | 意图路由、关键词通道、召回合并及排序 |
 | 知识图谱/GraphRAG | 有 Graph API、LightRAG 客户端，需配置外部通道 | 仅图谱界面与调用代码 | 缺图谱查询、同步及图谱召回服务 |
@@ -36,7 +36,7 @@
 
 DocuMind：
 
-- `backend/pom.xml`：实际装配 identity、repository、doc、kb、console 等模块，目前没有 RAG/Agent 业务模块。
+- `backend/pom.xml`：实际装配 identity、repository、doc、kb、console 等模块，现已装配 L3-rag 基础模块，真实问答与 Agent 仍未完成。
 - `backend/documind-L2-kb/src/main/java/com/documind/kb/service/impl/KnowledgeDocumentServiceImpl.java`：上传、分块、人工操作入口与诊断。
 - `backend/documind-L2-kb/src/main/java/com/documind/kb/service/impl/PgKnowledgeVectorSearchService.java`：现有基础向量召回。
 - `backend/documind-L4-console/src/main/java/com/documind/console/controller/ConsoleSettingsController.java`：设置接口，其中部分 RAG 能力仅输出默认值。
@@ -56,3 +56,5 @@ Ragent：
 KB-27 已修复：主动格式默认 attachment；所有源文件带 nosniff、沙箱 CSP 和禁止缓存响应头；原文件字节不修改。源文件响应与管理权限定向测试共 10 项通过；前端解码和安全预览白名单 11 项检查通过，历史 SVG 不再生成应用同源预览 Blob。未做真实浏览器脚本执行演练，未跑全量测试。
 
 根目录 ToDO.md 已按用户最新要求写入本对比表，用于跟踪当前功能状态和后续差距；本文件保留更完整的源码核查说明。代码未暂存/提交，未部署；此前数据库迁移仍需按已有文档安排。
+
+2026-10-29 RAG 基础框架及验证说明见 [源码阅读文档](rag-framework.md)。框架不等于已完成聊天闭环。

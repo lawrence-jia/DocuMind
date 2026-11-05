@@ -40,7 +40,7 @@ PgVectorStoreAdmin 初始化先读取实际 embedding 列类型，要求它与�
 
 索引查找限定实际 t_knowledge_vector 表所属 schema，其他 schema 中的同名索引不能跳过本表初始化。PG 的 vectorSpaceExists 表示共享物理存储的维度及索引就绪，不代表某个知识库已完成初始化；业务归属仍由知识库 init_status 管理。空知识库可以没有向量行。
 
-本轮没有新增数据库字段或迁移。已有跨 Collection 删除和 upsert 归属保护保持。
+新环境默认使用 768 维；已有环境在停止写入和分块任务后，可执行 `docs/database/migrations/20261104_embedding_768.sql`。脚本对已是 768 的列幂等，对非空旧维度表或未完成分块任务中止，不补零、不截断。需重新生成旧向量时，应先删除测试向量并重新分块。旧模型 ID 若确实对应 `snowflake-arctic-embed:m-long`，且列已为 768，可执行 `docs/database/migrations/20261104_embedding_model_id.sql` 更新知识库引用，并同步将配置 ID 改为 `snowflake-arctic-embed-768`。启动时检查模型配置及数据库物理维度；实际模型输出仍在调用时检查。
 
 ## 定向验证
 
