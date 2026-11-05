@@ -1,3 +1,4 @@
+import { EmptyState } from "@/components/common/EmptyState";
 import { useEffect, useMemo, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { CircleHelp, PenSquare, Plus, RefreshCw, ShieldCheck, ShieldX, Trash2 } from "lucide-react";
@@ -251,7 +252,7 @@ export function KnowledgeChunksPage() {
           {loading ? (
             <div className="py-8 text-center text-muted-foreground">加载中...</div>
           ) : chunks.length === 0 ? (
-            <div className="py-8 text-center text-muted-foreground">暂无分块</div>
+            <EmptyState title="还没有分块" description="文档处理完成后，分块会显示在这里；也可以手动新建。" />
           ) : (
             <Table className="min-w-[960px]">
               <TableHeader>

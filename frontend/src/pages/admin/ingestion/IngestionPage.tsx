@@ -1,3 +1,4 @@
+import { EmptyState } from "@/components/common/EmptyState";
 import { useEffect, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import {
@@ -381,7 +382,7 @@ export function IngestionPage() {
                 <CardTitle>通道流水线</CardTitle>
                 <CardDescription>配置节点顺序与处理逻辑</CardDescription>
               </div>
-              <div className="flex flex-1 items-center justify-end gap-2">
+              <div className="flex flex-1 flex-wrap items-center justify-end gap-2">
                 <Input
                   value={pipelineSearch}
                   onChange={(event) => setPipelineSearch(event.target.value)}
@@ -409,7 +410,7 @@ export function IngestionPage() {
             {pipelineLoading ? (
               <div className="py-10 text-center text-muted-foreground">加载中...</div>
             ) : pipelines.length === 0 ? (
-              <div className="py-10 text-center text-muted-foreground">暂无流水线</div>
+              <EmptyState title="还没有流水线" description="新建一条流水线，配置文档解析、分块和索引步骤。" />
             ) : (
               <Table className="min-w-[920px]">
                 <TableHeader>
@@ -520,7 +521,7 @@ export function IngestionPage() {
             {taskLoading ? (
               <div className="py-10 text-center text-muted-foreground">加载中...</div>
             ) : tasks.length === 0 ? (
-              <div className="py-10 text-center text-muted-foreground">暂无任务</div>
+              <EmptyState title="还没有任务" description="上传文件或新建任务，开始处理知识文档。" />
             ) : (
               <Table className="min-w-[980px]">
                 <TableHeader>

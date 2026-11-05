@@ -8,12 +8,14 @@ import {
   type MouseEvent as ReactMouseEvent
 } from "react";
 
+import { ChartDataTable } from "@/components/admin/ChartDataTable";
+
 export type TrendPoint = {
   ts: number;
-  value: number;
+  value: number | null;
 };
 
-export type ChartTone = "primary" | "success" | "warning" | "danger" | "info" | "neutral";
+export type ChartTone = "brand" | "primary" | "success" | "warning" | "danger" | "info" | "neutral";
 
 export type TrendSeries = {
   name: string;
@@ -42,18 +44,20 @@ interface SimpleLineChartProps {
   yAxisTickCount?: number;
 }
 
-const FALLBACK_TONES: ChartTone[] = ["primary", "success", "warning", "danger", "info", "neutral"];
+const FALLBACK_TONES: ChartTone[] = ["primary", "warning", "success"];
 
 const CHART_COLOR_VARS: CSSProperties = {
-  ["--chart-primary" as string]: "#8b5cf6",
-  ["--chart-success" as string]: "#22c55e",
-  ["--chart-warning" as string]: "#f59e0b",
-  ["--chart-danger" as string]: "#ef4444",
-  ["--chart-info" as string]: "#06b6d4",
-  ["--chart-neutral" as string]: "#64748b"
+  ["--chart-brand" as string]: "#356052",
+  ["--chart-primary" as string]: "#2a78d6",
+  ["--chart-success" as string]: "#1baf7a",
+  ["--chart-warning" as string]: "#eb6834",
+  ["--chart-danger" as string]: "#d03b3b",
+  ["--chart-info" as string]: "#2a78d6",
+  ["--chart-neutral" as string]: "#74776c"
 };
 
 const TONE_STROKE: Record<ChartTone, string> = {
+  brand: "var(--chart-brand)",
   primary: "var(--chart-primary)",
   success: "var(--chart-success)",
   warning: "var(--chart-warning)",
@@ -64,10 +68,10 @@ const TONE_STROKE: Record<ChartTone, string> = {
 
 const CHART_THEME = {
   light: {
-    grid: "#f1f5f9",
-    axis: "#94a3b8",
-    label: "#64748b",
-    legend: "#475569",
+    grid: "#eeeee7",
+    axis: "#d0d3c7",
+    label: "#74776c",
+    legend: "#5d6257",
     hoverLine: "#94a3b8",
     pointStroke: "#ffffff",
     tooltipBg: "rgba(255,255,255,0.95)",
@@ -78,7 +82,7 @@ const CHART_THEME = {
   dark: {
     grid: "rgba(148,163,184,0.12)",
     axis: "rgba(148,163,184,0.35)",
-    label: "#64748b",
+    label: "#74776c",
     legend: "#94a3b8",
     hoverLine: "rgba(148,163,184,0.45)",
     pointStroke: "#0f172a",
@@ -289,6 +293,24 @@ export function SimpleLineChart({
   const [hoverIndex, setHoverIndex] = useState<number | null>(null);
   const [hoverPosition, setHoverPosition] = useState<{ x: number; y: number } | null>(null);
 
+
+  const normalizedSeries = useMemo(() => {
+    return series.map((item, index) => ({
+      ...item,
+      tone: item.tone || FALLBACK_TONES[index] || "neutral"
+    }));
+  }, [series]);
+
+  const xValues = useMemo(() => {
+    const values = new Set<number>();
+    normalizedSeries.forEach((item) => {
+      item.data.forEach((point) => values.add(point.ts));
+    });
+    return Array.from(values).sort((a, b) => a - b);
+  }, [normalizedSeries]);
+
+  const hasData = xValues.length > 0;
+
   useEffect(() => {
     const element = containerRef.current;
     if (!element) return;
@@ -304,35 +326,19 @@ export function SimpleLineChart({
     const observer = new ResizeObserver(() => update());
     observer.observe(element);
     return () => observer.disconnect();
-  }, []);
+  }, [hasData]);
 
-  const normalizedSeries = useMemo(() => {
-    return series.map((item, index) => ({
-      ...item,
-      tone: item.tone || FALLBACK_TONES[index % FALLBACK_TONES.length]
-    }));
-  }, [series]);
-
-  const xValues = useMemo(() => {
-    const values = new Set<number>();
-    normalizedSeries.forEach((item) => {
-      item.data.forEach((point) => values.add(point.ts));
-    });
-    return Array.from(values).sort((a, b) => a - b);
-  }, [normalizedSeries]);
-
-  const hasData = xValues.length > 0;
 
   const pointMaps = useMemo(() => {
     return normalizedSeries.map((item) => {
-      const map = new Map<number, number>();
+      const map = new Map<number, number | null>();
       item.data.forEach((point) => map.set(point.ts, point.value));
       return map;
     });
   }, [normalizedSeries]);
 
   const values = useMemo(() => {
-    const lineValues = pointMaps.flatMap((map) => Array.from(map.values())).filter((value) => Number.isFinite(value));
+    const lineValues = pointMaps.flatMap((map) => Array.from(map.values())).filter((value): value is number => value !== null && Number.isFinite(value));
     const thresholdValues = thresholds.map((item) => item.value).filter((value) => Number.isFinite(value));
     return [...lineValues, ...thresholdValues];
   }, [pointMaps, thresholds]);
@@ -379,13 +385,13 @@ export function SimpleLineChart({
 
   if (!hasData) {
     return (
-      <div className="flex h-[180px] items-center justify-center text-sm" style={{ color: noDataColor }}>
+      <div ref={containerRef} className="flex h-[180px] items-center justify-center text-sm" style={{ color: noDataColor }}>
         暂无数据
       </div>
     );
   }
 
-  const outerWidth = Math.max(width, 320);
+  const outerWidth = Math.max(width, 240);
   const margin = { top: 12, right: 16, bottom: 34, left: 56 };
   const innerWidth = Math.max(outerWidth - margin.left - margin.right, 1);
   const innerHeight = Math.max(height - margin.top - margin.bottom, 1);
@@ -406,7 +412,7 @@ export function SimpleLineChart({
     return margin.top + (1 - ratio) * innerHeight;
   };
 
-  const xTickCount = Math.min(showDateOnHourAxis ? 4 : 6, xValues.length);
+  const xTickCount = Math.min(showDateOnHourAxis ? 4 : 6, Math.max(2, Math.floor(innerWidth / 80)), xValues.length);
   const xTickIndexes = Array.from({ length: xTickCount }, (_, index) => {
     if (xTickCount <= 1) return 0;
     return Math.round((index * (xValues.length - 1)) / (xTickCount - 1));
@@ -418,7 +424,7 @@ export function SimpleLineChart({
     const svgRect = event.currentTarget.ownerSVGElement?.getBoundingClientRect();
     if (!svgRect) return;
 
-    const x = event.clientX - svgRect.left;
+    const x = (event.clientX - svgRect.left) * (outerWidth / svgRect.width);
     const clampedX = Math.min(Math.max(x, margin.left), margin.left + innerWidth);
     const ratio = innerWidth <= 1 ? 0 : (clampedX - margin.left) / innerWidth;
     const index = Math.round(ratio * (xValues.length - 1));
@@ -472,24 +478,28 @@ export function SimpleLineChart({
     const lastSegment = segments[segments.length - 1];
     const endpoint = lastSegment ? lastSegment[lastSegment.length - 1] : null;
 
-    return { linePath, areaPath, endpoint };
+    const isolatedPoints = segments.filter((segment) => segment.length === 1).map((segment) => segment[0]);
+    return { linePath, areaPath, endpoint, isolatedPoints };
   });
 
   return (
-    <div ref={containerRef} className="relative w-full" style={CHART_COLOR_VARS}>
+    <div ref={containerRef} className="dashboard-line-chart relative w-full" style={CHART_COLOR_VARS}>
       <div className="mb-2 flex flex-wrap items-center gap-3 text-xs" style={{ color: palette.legend }}>
         {normalizedSeries.map((item) => (
-          <div key={item.name} className="inline-flex items-center gap-1.5">
+          <div key={item.name} className="inline-flex min-w-0 max-w-full items-start gap-1.5">
             <span
-              className="h-2.5 w-2.5 rounded-full"
-              style={{ backgroundColor: TONE_STROKE[item.tone || "primary"] }}
+              aria-hidden="true" className="mt-1.5 h-0 w-4 shrink-0 border-t-2"
+              style={{ borderColor: TONE_STROKE[item.tone || "primary"], borderStyle: item.lineStyle === "dashed" ? "dashed" : "solid" }}
             />
-            <span>{item.name}</span>
+            <span className="min-w-0 break-words">{item.name}</span>
+            <span className="shrink-0 text-[11px] font-medium text-foreground">{item.data.length && item.data[item.data.length - 1].value != null ? formatYAxisValue(item.data[item.data.length - 1].value!, yAxisType) : "—"}</span>
           </div>
         ))}
       </div>
 
-      <svg width={outerWidth} height={height} className="w-full overflow-visible">
+      <svg width={outerWidth} height={height} viewBox={`0 0 ${outerWidth} ${height}`} className="w-full overflow-visible" role="group"
+        aria-label={normalizedSeries.map((item) => item.name).join("、") + "趋势图"}>
+        <title>{normalizedSeries.map((item) => item.name).join("、")}趋势图</title>
         <defs>
           {normalizedSeries.map((item, index) => {
             const toneColor = TONE_STROKE[item.tone || "primary"];
@@ -503,7 +513,7 @@ export function SimpleLineChart({
                 y2={margin.top + innerHeight}
                 gradientUnits="userSpaceOnUse"
               >
-                <stop offset="0%" stopColor={toneColor} stopOpacity={0.16} />
+                <stop offset="0%" stopColor={toneColor} stopOpacity={normalizedSeries.length === 1 ? 0.10 : 0.03} />
                 <stop offset="72%" stopColor={toneColor} stopOpacity={0.05} />
                 <stop offset="100%" stopColor={toneColor} stopOpacity={0} />
               </linearGradient>
@@ -540,7 +550,6 @@ export function SimpleLineChart({
                 x2={margin.left + innerWidth}
                 y2={y}
                 stroke={palette.grid}
-                strokeDasharray="4 4"
               />
               <text
                 x={margin.left - 8}
@@ -638,29 +647,21 @@ export function SimpleLineChart({
 
         {normalizedSeries.map((item, index) => (
           <path
-            key={`${item.name}-glow`}
-            d={seriesGeometry[index].linePath}
-            fill="none"
-            stroke={TONE_STROKE[item.tone || "primary"]}
-            strokeWidth={2.2}
-            strokeOpacity={0.1}
-            strokeLinejoin="round"
-            strokeLinecap="round"
-          />
-        ))}
-
-        {normalizedSeries.map((item, index) => (
-          <path
             key={item.name}
             d={seriesGeometry[index].linePath}
             fill="none"
             stroke={TONE_STROKE[item.tone || "primary"]}
-            strokeWidth={2.2}
+            strokeWidth={2}
             strokeDasharray={item.lineStyle === "dashed" ? "6 4" : undefined}
             strokeLinejoin="round"
             strokeLinecap="round"
           />
         ))}
+
+        {normalizedSeries.flatMap((item, index) => seriesGeometry[index].isolatedPoints.map((point) => (
+          <circle key={`${item.name}-isolated-${point.ts}`} cx={point.x} cy={point.y} r={4}
+            fill={TONE_STROKE[item.tone || "primary"]} stroke={palette.pointStroke} strokeWidth={2} />
+        )))}
 
         {normalizedSeries.map((item, index) => {
           const endpoint = seriesGeometry[index].endpoint;
@@ -677,10 +678,10 @@ export function SimpleLineChart({
               <circle
                 cx={endpoint.x}
                 cy={endpoint.y}
-                r={3}
+                r={4}
                 fill={TONE_STROKE[item.tone || "primary"]}
                 stroke={palette.pointStroke}
-                strokeWidth={1.5}
+                strokeWidth={2}
               />
             </g>
           );
@@ -704,10 +705,10 @@ export function SimpleLineChart({
                   key={item.name}
                   cx={xAt(hoverIndex || 0)}
                   cy={yAt(value)}
-                  r={3.5}
+                  r={4}
                   fill={TONE_STROKE[item.tone || "primary"]}
                   stroke={palette.pointStroke}
-                  strokeWidth={1.5}
+                  strokeWidth={2}
                 />
               );
             })}
@@ -722,6 +723,23 @@ export function SimpleLineChart({
           fill="transparent"
           onMouseMove={onMouseMove}
           onMouseLeave={onMouseLeave}
+          tabIndex={0}
+          role="slider"
+          aria-label="图表时间点，使用左右方向键浏览"
+          aria-valuemin={0}
+          aria-valuemax={xValues.length - 1}
+          aria-valuenow={hoverIndex ?? 0}
+          aria-valuetext={formatTooltipTime(xValues[hoverIndex ?? 0], xAxisMode)}
+          onFocus={() => { setHoverIndex(0); setHoverPosition({ x: margin.left, y: 40 }); }}
+          onBlur={onMouseLeave}
+          onKeyDown={(event) => {
+            if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+            event.preventDefault();
+            const next = event.key === "Home" ? 0 : event.key === "End" ? xValues.length - 1 :
+              Math.max(0, Math.min(xValues.length - 1, (hoverIndex ?? 0) + (event.key === "ArrowRight" ? 1 : -1)));
+            setHoverIndex(next);
+            setHoverPosition({ x: xAt(next), y: 40 });
+          }}
         />
       </svg>
 
@@ -744,12 +762,12 @@ export function SimpleLineChart({
               const value = pointMaps[index].get(activeTs);
               return (
                 <div key={item.name} className="flex items-center justify-between gap-3">
-                  <div className="flex items-center gap-1.5" style={{ color: palette.tooltipSecondary }}>
+                  <div className="flex min-w-0 items-center gap-1.5" style={{ color: palette.tooltipSecondary }}>
                     <span
                       className="h-2 w-2 rounded-full"
                       style={{ backgroundColor: TONE_STROKE[item.tone || "primary"] }}
                     />
-                    <span>{item.name}</span>
+                    <span className="truncate" title={item.name}>{item.name}</span>
                   </div>
                   <span className="font-medium" style={{ color: palette.tooltipText }}>
                     {value === undefined || value === null ? "-" : formatYAxisValue(value, yAxisType)}
@@ -760,6 +778,7 @@ export function SimpleLineChart({
           </div>
         </div>
       ) : null}
+      <ChartDataTable series={normalizedSeries} formatValue={(value) => formatYAxisValue(value, yAxisType)} />
     </div>
   );
 }

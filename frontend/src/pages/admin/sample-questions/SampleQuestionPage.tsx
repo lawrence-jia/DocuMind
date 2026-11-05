@@ -1,3 +1,4 @@
+import { EmptyState } from "@/components/common/EmptyState";
 import { useEffect, useState } from "react";
 import { Pencil, Plus, RefreshCw, Trash2 } from "lucide-react";
 import { toast } from "sonner";
@@ -190,9 +191,7 @@ export function SampleQuestionPage() {
           {loading ? (
             <div className="text-center py-8 text-muted-foreground">加载中...</div>
           ) : records.length === 0 ? (
-            <div className="text-center py-8 text-muted-foreground">
-              暂无示例问题，点击上方按钮新增
-            </div>
+            <EmptyState title="还没有示例问题" description="添加常见问题，为每一次新对话提供一个好的起点。" />
           ) : (
             <Table className="min-w-[860px]">
               <TableHeader>

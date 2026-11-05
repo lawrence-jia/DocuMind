@@ -1,30 +1,86 @@
-import type { ReactNode } from "react";
-import { useEffect, useState } from "react";
-import { toast } from "sonner";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { FileUp, LockKeyhole, RefreshCw, Server, SlidersHorizontal } from "lucide-react";
 
-import { Badge } from "@/components/ui/badge";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow
-} from "@/components/ui/table";
-import type { SystemSettings } from "@/services/settingsService";
+import { Button } from "@/components/ui/button";
+import type { ChatModelCandidate, ModelCandidate, SystemSettings } from "@/services/settingsService";
 import { getSystemSettings } from "@/services/settingsService";
 import { getErrorMessage } from "@/utils/error";
 
-const BoolBadge = ({ value }: { value: boolean }) => (
-  <Badge variant={value ? "default" : "outline"}>{value ? "启用" : "禁用"}</Badge>
-);
+function display(value: string | number | null | undefined): string {
+  return value === null || value === undefined || value === "" ? "未配置" : String(value);
+}
 
-function InfoItem({ label, value }: { label: string; value: ReactNode }) {
+function fileSize(bytes: number): string {
+  if (bytes < 0) return "不限制";
+  if (bytes >= 1024 * 1024) return `${Number((bytes / (1024 * 1024)).toFixed(2))} MB`;
+  if (bytes >= 1024) return `${Number((bytes / 1024).toFixed(2))} KB`;
+  return `${bytes} B`;
+}
+
+function Enabled({ value }: { value: boolean | null | undefined }) {
+  const active = value === true;
+  return <span className={active ? "text-[#356052]" : "text-muted-foreground"}>{active ? "已启用" : value === false ? "已停用" : "未配置"}</span>;
+}
+
+function Setting({ label, value, note }: { label: string; value: ReactNode; note?: string }) {
   return (
-    <div className="flex flex-col gap-1 rounded-lg border border-slate-200/70 bg-white px-4 py-3">
-      <span className="text-xs text-slate-500">{label}</span>
-      <div className="text-sm font-medium text-slate-800">{value}</div>
+    <div className="min-w-0 py-3">
+      <dt className="text-xs text-muted-foreground">{label}</dt>
+      <dd className="mt-1.5 break-words text-sm font-medium text-foreground">{value}</dd>
+      {note ? <dd className="mt-1 text-xs leading-5 text-muted-foreground">{note}</dd> : null}
+    </div>
+  );
+}
+
+function Section({ icon, title, description, children }: { icon: ReactNode; title: string; description: string; children: ReactNode }) {
+  return (
+    <section className="overflow-hidden rounded-xl border border-border bg-white">
+      <div className="flex items-start gap-3 border-b border-border/70 px-5 py-4 sm:px-6">
+        <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-[#e4ede3] text-[#356052]" aria-hidden="true">{icon}</span>
+        <div className="min-w-0">
+          <h2 className="text-base font-semibold text-foreground">{title}</h2>
+          <p className="mt-1 text-xs leading-5 text-muted-foreground">{description}</p>
+        </div>
+      </div>
+      <div className="px-5 py-2 sm:px-6">{children}</div>
+    </section>
+  );
+}
+
+function ModelHeader({ title, id, defaultId, enabled }: { title: string; id: string; defaultId: string | null; enabled: boolean | null | undefined }) {
+  return (
+    <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+      <h3 className="break-all text-sm font-semibold text-foreground">{title || "未命名模型"}</h3>
+      {id && id === defaultId ? <span className="text-xs font-medium text-[#356052]">默认模型</span> : null}
+      <span className="text-xs"><Enabled value={enabled} /></span>
+    </div>
+  );
+}
+
+function ChatModel({ candidate, defaultId }: { candidate: ChatModelCandidate; defaultId: string | null }) {
+  return (
+    <div className="py-4">
+      <ModelHeader title={candidate.id} id={candidate.id} defaultId={defaultId} enabled={candidate.enabled} />
+      <dl className="mt-1 grid gap-x-6 sm:grid-cols-2 xl:grid-cols-4">
+        <Setting label="模型名称" value={display(candidate.model)} />
+        <Setting label="接入协议" value={display(candidate.protocol)} />
+        <Setting label="服务主机" value={display(candidate.serviceOrigin)} />
+        <Setting label="API Key" value={candidate.apiKeyConfigured ? "已配置" : "未配置"} />
+      </dl>
+    </div>
+  );
+}
+
+function EmbeddingModel({ candidate, defaultId }: { candidate: ModelCandidate; defaultId: string | null }) {
+  return (
+    <div className="py-4">
+      <ModelHeader title={candidate.id} id={candidate.id} defaultId={defaultId} enabled={candidate.enabled} />
+      <dl className="mt-1 grid gap-x-6 sm:grid-cols-2 xl:grid-cols-4">
+        <Setting label="模型名称" value={display(candidate.model)} />
+        <Setting label="提供方" value={display(candidate.provider)} />
+        <Setting label="服务主机" value={display(candidate.serviceOrigin)} />
+        <Setting label="向量维度" value={display(candidate.dimension)} />
+      </dl>
     </div>
   );
 }
@@ -32,263 +88,103 @@ function InfoItem({ label, value }: { label: string; value: ReactNode }) {
 export function SystemSettingsPage() {
   const [settings, setSettings] = useState<SystemSettings | null>(null);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const sequence = useRef(0);
 
-  const loadSettings = async () => {
+  const loadSettings = useCallback(async () => {
+    const current = ++sequence.current;
+    setLoading(true);
+    setError("");
     try {
-      setLoading(true);
       const data = await getSystemSettings();
-      setSettings(data);
-    } catch (error) {
-      toast.error(getErrorMessage(error, "加载系统配置失败"));
-      console.error(error);
+      if (current === sequence.current) setSettings(data);
+    } catch (failure) {
+      if (current === sequence.current) {
+        setSettings(null);
+        setError(getErrorMessage(failure, "无法读取当前配置"));
+      }
     } finally {
-      setLoading(false);
+      if (current === sequence.current) setLoading(false);
     }
-  };
-
-  useEffect(() => {
-    loadSettings();
   }, []);
 
-  if (loading) {
-    return (
-      <div className="admin-page">
-        <div className="text-sm text-muted-foreground">加载中...</div>
-      </div>
-    );
-  }
-
-  if (!settings) {
-    return (
-      <div className="admin-page">
-        <div className="text-sm text-muted-foreground">暂无可展示的配置</div>
-      </div>
-    );
-  }
-
-  const { rag, ai } = settings;
-  const providers = Object.entries(ai.providers || {});
+  useEffect(() => {
+    void loadSettings();
+    return () => { sequence.current++; };
+  }, [loadSettings]);
 
   return (
-    <div className="admin-page">
+    <div className="admin-page max-w-[1280px]">
       <div className="admin-page-header">
         <div>
           <h1 className="admin-page-title">系统配置</h1>
-          <p className="admin-page-subtitle">只读展示当前 application 配置</p>
+          <p className="admin-page-subtitle">查看当前后端进程使用的配置。页面为只读，修改部署配置后需重启后端。</p>
         </div>
+        <Button variant="outline" onClick={() => void loadSettings()} disabled={loading} className="self-start">
+          <RefreshCw className={`mr-2 h-4 w-4 ${loading ? "animate-spin" : ""}`} aria-hidden="true" />刷新配置
+        </Button>
       </div>
 
-      <Card>
-        <CardHeader>
-          <CardTitle>RAG 默认配置</CardTitle>
-          <CardDescription>向量空间与检索基础参数</CardDescription>
-        </CardHeader>
-        <CardContent className="grid gap-4 md:grid-cols-3">
-          <InfoItem label="Collection" value={rag.default.collectionName} />
-          <InfoItem label="Dimension" value={rag.default.dimension} />
-          <InfoItem label="Metric Type" value={rag.default.metricType} />
-        </CardContent>
-      </Card>
-
-      <Card>
-        <CardHeader>
-          <CardTitle>查询改写</CardTitle>
-          <CardDescription>历史上下文压缩与改写策略</CardDescription>
-        </CardHeader>
-        <CardContent className="grid gap-4 md:grid-cols-3">
-          <InfoItem label="Enabled" value={<BoolBadge value={rag.queryRewrite.enabled} />} />
-        </CardContent>
-      </Card>
-
-      <Card>
-        <CardHeader>
-          <CardTitle>全局限流</CardTitle>
-          <CardDescription>并发与租约控制</CardDescription>
-        </CardHeader>
-        <CardContent className="grid gap-4 md:grid-cols-3">
-          <InfoItem label="Enabled" value={<BoolBadge value={rag.rateLimit.global.enabled} />} />
-          <InfoItem label="Max Concurrent" value={rag.rateLimit.global.maxConcurrent} />
-          <InfoItem label="Max Wait Seconds" value={rag.rateLimit.global.maxWaitSeconds} />
-          <InfoItem label="Lease Seconds" value={rag.rateLimit.global.leaseSeconds} />
-          <InfoItem label="Poll Interval (ms)" value={rag.rateLimit.global.pollIntervalMs} />
-        </CardContent>
-      </Card>
-
-      <Card>
-        <CardHeader>
-          <CardTitle>记忆管理</CardTitle>
-          <CardDescription>摘要与上下文保留策略</CardDescription>
-        </CardHeader>
-        <CardContent className="grid gap-4 md:grid-cols-3">
-          <InfoItem label="History Keep Turns" value={rag.memory.historyKeepTurns} />
-          <InfoItem label="Summary Start Turns" value={rag.memory.summaryStartTurns} />
-          <InfoItem
-            label="Summary Enabled"
-            value={<BoolBadge value={rag.memory.summaryEnabled} />}
-          />
-          <InfoItem label="Summary Max Chars" value={rag.memory.summaryMaxChars} />
-          <InfoItem label="Title Max Length" value={rag.memory.titleMaxLength} />
-        </CardContent>
-      </Card>
-
-      <Card>
-        <CardHeader>
-          <CardTitle>模型服务提供方</CardTitle>
-          <CardDescription>接入地址与端点配置</CardDescription>
-        </CardHeader>
-        <CardContent>
-          <Table className="min-w-[760px]">
-            <TableHeader>
-              <TableRow>
-                <TableHead className="w-[140px]">Provider</TableHead>
-                <TableHead className="w-[240px]">URL</TableHead>
-                <TableHead className="w-[200px]">API Key</TableHead>
-                <TableHead>Endpoints</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {providers.map(([name, provider]) => (
-                <TableRow key={name}>
-                  <TableCell className="font-medium">{name}</TableCell>
-                  <TableCell>{provider.url}</TableCell>
-                  <TableCell>{provider.apiKey ? provider.apiKey : "-"}</TableCell>
-                  <TableCell>
-                    <div className="space-y-1 text-xs text-muted-foreground">
-                      {Object.entries(provider.endpoints).map(([key, value]) => (
-                        <div key={key}>
-                          {key}: {value}
-                        </div>
-                      ))}
-                    </div>
-                  </TableCell>
-                </TableRow>
-              ))}
-            </TableBody>
-          </Table>
-        </CardContent>
-      </Card>
-
-      <Card>
-        <CardHeader>
-          <CardTitle>模型选择策略</CardTitle>
-          <CardDescription>熔断与选择阈值</CardDescription>
-        </CardHeader>
-        <CardContent className="grid gap-4 md:grid-cols-2">
-          <InfoItem label="Failure Threshold" value={ai.selection.failureThreshold} />
-          <InfoItem label="Open Duration (ms)" value={ai.selection.openDurationMs} />
-        </CardContent>
-      </Card>
-
-      <Card>
-        <CardHeader>
-          <CardTitle>流式响应</CardTitle>
-          <CardDescription>输出分片大小</CardDescription>
-        </CardHeader>
-        <CardContent className="grid gap-4 md:grid-cols-2">
-          <InfoItem label="Message Chunk Size" value={ai.stream.messageChunkSize} />
-        </CardContent>
-      </Card>
-
-      <Card>
-        <CardHeader>
-          <CardTitle>Chat 模型配置</CardTitle>
-          <CardDescription>默认模型与候选列表</CardDescription>
-        </CardHeader>
-        <CardContent className="space-y-4">
-          <div className="grid gap-4 md:grid-cols-2">
-            <InfoItem label="Default Model" value={ai.chat.defaultModel} />
-            <InfoItem label="Deep Thinking Model" value={ai.chat.deepThinkingModel} />
+      {loading && !settings ? <p className="text-sm text-muted-foreground" role="status">正在读取系统配置…</p> : null}
+      {error ? (
+        <div role="alert" className="rounded-xl border border-[#e8c5bf] bg-[#fff8f6] p-5">
+          <p className="text-sm font-semibold text-[#973f35]">配置读取失败</p>
+          <p className="mt-1 text-sm text-[#795a55]">{error}</p>
+          <Button variant="outline" className="mt-3" onClick={() => void loadSettings()} disabled={loading}>重试</Button>
+        </div>
+      ) : null}
+      {settings ? (
+        <>
+          <div className="flex items-start gap-3 rounded-xl border border-[#c4d5c6] bg-[#eef3ed] px-4 py-3 text-sm text-[#294d41]">
+            <LockKeyhole className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+            <p className="leading-6">API Key 只显示是否配置；服务地址仅显示主机。“已配置”不代表连接成功或密钥有效。</p>
           </div>
-          <Table className="min-w-[720px]">
-            <TableHeader>
-              <TableRow>
-                <TableHead className="w-[220px]">ID</TableHead>
-                <TableHead className="w-[120px]">Provider</TableHead>
-                <TableHead className="w-[200px]">Model</TableHead>
-                <TableHead className="w-[100px]">Thinking</TableHead>
-                <TableHead className="w-[90px]">Priority</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {ai.chat.candidates.map((item) => (
-                <TableRow key={item.id}>
-                  <TableCell className="font-medium">{item.id}</TableCell>
-                  <TableCell>{item.provider}</TableCell>
-                  <TableCell>{item.model}</TableCell>
-                  <TableCell>{item.supportsThinking ? "支持" : "-"}</TableCell>
-                  <TableCell>{item.priority}</TableCell>
-                </TableRow>
-              ))}
-            </TableBody>
-          </Table>
-        </CardContent>
-      </Card>
 
-      <Card>
-        <CardHeader>
-          <CardTitle>Embedding 模型配置</CardTitle>
-          <CardDescription>向量化模型列表</CardDescription>
-        </CardHeader>
-        <CardContent className="space-y-4">
-          <div className="grid gap-4 md:grid-cols-2">
-            <InfoItem label="Default Model" value={ai.embedding.defaultModel} />
-          </div>
-          <Table className="min-w-[720px]">
-            <TableHeader>
-              <TableRow>
-                <TableHead className="w-[220px]">ID</TableHead>
-                <TableHead className="w-[120px]">Provider</TableHead>
-                <TableHead className="w-[200px]">Model</TableHead>
-                <TableHead className="w-[110px]">Dimension</TableHead>
-                <TableHead className="w-[90px]">Priority</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {ai.embedding.candidates.map((item) => (
-                <TableRow key={item.id}>
-                  <TableCell className="font-medium">{item.id}</TableCell>
-                  <TableCell>{item.provider}</TableCell>
-                  <TableCell>{item.model}</TableCell>
-                  <TableCell>{item.dimension}</TableCell>
-                  <TableCell>{item.priority}</TableCell>
-                </TableRow>
-              ))}
-            </TableBody>
-          </Table>
-        </CardContent>
-      </Card>
+          <Section icon={<Server className="h-[18px] w-[18px]" />} title="模型与连接" description="以下是当前进程读取的模型候选项，不会在此页面发起连接测试。">
+            <div className="py-3"><h3 className="text-xs font-medium text-muted-foreground">对话模型</h3>
+              {settings.ai.chat.candidates.length ? (
+                <div className="divide-y divide-border/70">{settings.ai.chat.candidates.map((candidate, index) => <ChatModel key={`${candidate.id}-${index}`} candidate={candidate} defaultId={settings.ai.chat.defaultModel} />)}</div>
+              ) : <p className="py-4 text-sm text-muted-foreground">尚未配置对话模型。</p>}
+              <p className="pb-1 text-xs text-muted-foreground">默认模型 ID：{display(settings.ai.chat.defaultModel)}</p>
+            </div>
+            <div className="border-t border-border/70 py-3"><h3 className="text-xs font-medium text-muted-foreground">Embedding 模型</h3>
+              {settings.ai.embedding.candidates.length ? (
+                <div className="divide-y divide-border/70">{settings.ai.embedding.candidates.map((candidate, index) => <EmbeddingModel key={`${candidate.id}-${index}`} candidate={candidate} defaultId={settings.ai.embedding.defaultModel} />)}</div>
+              ) : <p className="py-4 text-sm text-muted-foreground">尚未配置 Embedding 模型。</p>}
+              <p className="pb-1 text-xs text-muted-foreground">默认模型 ID：{display(settings.ai.embedding.defaultModel)}</p>
+            </div>
+          </Section>
 
-      <Card>
-        <CardHeader>
-          <CardTitle>Rerank 模型配置</CardTitle>
-          <CardDescription>重排模型列表</CardDescription>
-        </CardHeader>
-        <CardContent className="space-y-4">
-          <div className="grid gap-4 md:grid-cols-2">
-            <InfoItem label="Default Model" value={ai.rerank.defaultModel} />
-          </div>
-          <Table className="min-w-[640px]">
-            <TableHeader>
-              <TableRow>
-                <TableHead className="w-[220px]">ID</TableHead>
-                <TableHead className="w-[120px]">Provider</TableHead>
-                <TableHead className="w-[200px]">Model</TableHead>
-                <TableHead className="w-[90px]">Priority</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {ai.rerank.candidates.map((item) => (
-                <TableRow key={item.id}>
-                  <TableCell className="font-medium">{item.id}</TableCell>
-                  <TableCell>{item.provider}</TableCell>
-                  <TableCell>{item.model}</TableCell>
-                  <TableCell>{item.priority}</TableCell>
-                </TableRow>
-              ))}
-            </TableBody>
-          </Table>
-        </CardContent>
-      </Card>
+          <Section icon={<SlidersHorizontal className="h-[18px] w-[18px]" />} title="检索与会话" description="实际生效的检索范围、对话上下文与任务上限。">
+            <dl className="grid gap-x-8 sm:grid-cols-2 xl:grid-cols-4">
+              <Setting label="向量维度" value={`${settings.rag.default.dimension} 维`} />
+              <Setting label="检索候选数" value={`${settings.rag.retrieval.topK} 条`} />
+              <Setting label="最大余弦距离" value={settings.rag.retrieval.maxDistance} note="距离越小，匹配越相近" />
+              <Setting label="证据长度上限" value={`${settings.rag.retrieval.maxContextChars} 字符`} />
+              <Setting label="问题改写" value={<Enabled value={settings.rag.queryRewrite.enabled} />} />
+              <Setting label="最多检索问题数" value={`${settings.rag.queryRewrite.maxSearchQuestions} 个`} />
+              <Setting label="最近对话轮数上限" value={`${settings.rag.memory.historyKeepTurns} 轮`} />
+              <Setting label="历史摘要" value={<Enabled value={settings.rag.memory.summaryEnabled} />} />
+              <Setting label="摘要触发阈值" value={`${settings.rag.memory.summaryStartTurns} 轮`} note="历史超出长度上限时也可能触发" />
+              <Setting label="摘要最大长度" value={`${settings.rag.memory.summaryMaxChars} 字符`} />
+              <Setting label="历史长度上限" value={`${settings.rag.memory.maxHistoryChars} 字符`} />
+              <Setting label="输入大小上限" value={fileSize(settings.rag.retrieval.maxInputBytes)} note="按字节计，不是精确 Token 数" />
+              <Setting label="最大输出 Token" value={settings.rag.retrieval.maxOutputTokens} />
+              <Setting label="同时生成任务" value={`${settings.rag.execution.maxConcurrentTasks} 个`} />
+              <Setting label="最多排队任务" value={`${settings.rag.execution.maxQueuedTasks} 个`} />
+              <Setting label="任务超时" value={`${settings.rag.execution.taskTimeoutSeconds} 秒`} />
+              <Setting label="回答长度上限" value={`${settings.rag.execution.maxAnswerChars} 字符`} />
+            </dl>
+          </Section>
+
+          <Section icon={<FileUp className="h-[18px] w-[18px]" />} title="文档上传" description="当前后端接收文件的大小限制。">
+            <dl className="grid gap-x-8 sm:grid-cols-2 xl:grid-cols-4">
+              <Setting label="单个文件" value={fileSize(settings.upload.maxFileSize)} />
+              <Setting label="单次请求" value={fileSize(settings.upload.maxRequestSize)} />
+            </dl>
+          </Section>
+        </>
+      ) : null}
     </div>
   );
 }

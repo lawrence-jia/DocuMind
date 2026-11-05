@@ -6,68 +6,52 @@ export interface SystemSettings {
     maxRequestSize: number;
   };
   rag: {
-    default: {
-      collectionName: string;
-      dimension: number;
-      metricType: string;
+    default: { dimension: number };
+    retrieval: {
+      topK: number;
+      maxDistance: number;
+      maxContextChars: number;
+      maxInputBytes: number;
+      maxOutputTokens: number;
     };
-    queryRewrite: {
-      enabled: boolean;
-    };
-    rateLimit: {
-      global: {
-        enabled: boolean;
-        maxConcurrent: number;
-        maxWaitSeconds: number;
-        leaseSeconds: number;
-        pollIntervalMs: number;
-      };
-    };
+    queryRewrite: { enabled: boolean; maxSearchQuestions: number };
     memory: {
       historyKeepTurns: number;
-      summaryStartTurns: number;
+      maxHistoryChars: number;
       summaryEnabled: boolean;
+      summaryStartTurns: number;
       summaryMaxChars: number;
-      titleMaxLength: number;
+    };
+    execution: {
+      maxConcurrentTasks: number;
+      maxQueuedTasks: number;
+      taskTimeoutSeconds: number;
+      maxAnswerChars: number;
     };
   };
   ai: {
-    providers: Record<
-      string,
-      {
-        url: string;
-        apiKey?: string | null;
-        endpoints: Record<string, string>;
-      }
-    >;
-    selection: {
-      failureThreshold: number;
-      openDurationMs: number;
-    };
-    stream: {
-      messageChunkSize: number;
-    };
-    chat: ModelGroup;
-    embedding: ModelGroup;
-    rerank: ModelGroup;
+    chat: { defaultModel: string | null; candidates: ChatModelCandidate[] };
+    embedding: { defaultModel: string | null; candidates: ModelCandidate[] };
   };
 }
 
-export interface ModelGroup {
-  defaultModel?: string | null;
-  deepThinkingModel?: string | null;
-  candidates: ModelCandidate[];
+export interface ChatModelCandidate {
+  id: string;
+  protocol: string | null;
+  model: string | null;
+  serviceOrigin: string | null;
+  enabled: boolean | null;
+  apiKeyConfigured: boolean;
 }
 
 export interface ModelCandidate {
   id: string;
   provider: string;
   model: string;
-  url?: string | null;
+  serviceOrigin?: string | null;
   dimension?: number | null;
   priority?: number | null;
   enabled?: boolean | null;
-  supportsThinking?: boolean | null;
 }
 
 export async function getSystemSettings(): Promise<SystemSettings> {

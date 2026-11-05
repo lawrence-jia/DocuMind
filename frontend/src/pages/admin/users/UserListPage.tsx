@@ -1,3 +1,4 @@
+import { EmptyState } from "@/components/common/EmptyState";
 import { useEffect, useState } from "react";
 import { Pencil, Plus, RefreshCw, Trash2, UserPlus } from "lucide-react";
 import { toast } from "sonner";
@@ -181,7 +182,7 @@ export function UserListPage() {
           {loading ? (
             <div className="text-center py-8 text-muted-foreground">加载中...</div>
           ) : users.length === 0 ? (
-            <div className="text-center py-8 text-muted-foreground">暂无用户</div>
+            <EmptyState title="没有找到用户" description="试试其他搜索条件，或新建一个团队账号。" />
           ) : (
             <Table className="min-w-[860px]">
               <TableHeader>
@@ -204,7 +205,7 @@ export function UserListPage() {
                           <Avatar
                             name={user.username || "用户"}
                             src={user.avatar?.trim() || undefined}
-                            className="h-9 w-9 border-slate-200 bg-indigo-50 text-xs font-semibold text-indigo-600"
+                            className="h-9 w-9 border-slate-200 bg-brand-50 text-xs font-semibold text-brand-600"
                           />
                           <div>
                             <div className="font-medium text-slate-900">{user.username || "-"}</div>

@@ -1,3 +1,4 @@
+import { EmptyState } from "@/components/common/EmptyState";
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { useLocation, useNavigate, useParams } from "react-router-dom";
 import { Check, FileUp, FileImage, PlayCircle, RefreshCw, Trash2, Pencil, FileBarChart, X, Eye, MoreHorizontal, FileText, FileSpreadsheet, Link as LinkIcon, Download } from "lucide-react";
@@ -189,10 +190,10 @@ const isImageType = (ext?: string | null) => ext === "png" || ext === "jpg" || e
 
 const FILE_TYPE_MAP: Record<string, { icon: typeof FileText; color: string }> = {
   pdf:         { icon: FileText, color: "text-red-500" },
-  markdown:    { icon: FileText, color: "text-blue-500" },
-  md:          { icon: FileText, color: "text-blue-500" },
-  doc:         { icon: FileText, color: "text-blue-600" },
-  docx:        { icon: FileText, color: "text-blue-600" },
+  markdown:    { icon: FileText, color: "text-brand-500" },
+  md:          { icon: FileText, color: "text-brand-500" },
+  doc:         { icon: FileText, color: "text-brand-600" },
+  docx:        { icon: FileText, color: "text-brand-600" },
   txt:         { icon: FileText, color: "text-slate-500" },
   xlsx:        { icon: FileSpreadsheet, color: "text-green-600" },
   xls:         { icon: FileSpreadsheet, color: "text-green-600" },
@@ -695,7 +696,7 @@ export function KnowledgeDocumentsPage() {
           {loading ? (
             <div className="py-8 text-center text-muted-foreground">加载中...</div>
           ) : documents.length === 0 ? (
-            <div className="py-8 text-center text-muted-foreground">暂无文档</div>
+            <EmptyState title="还没有文档" description="上传文档后，即可在这里查看处理状态和管理分块。" />
           ) : (
             <Table className="min-w-[910px]">
                 <TableHeader>
@@ -731,7 +732,7 @@ export function KnowledgeDocumentsPage() {
                           <div className="flex items-center gap-1.5 min-w-0">
                             <button
                               type="button"
-                              className="block truncate min-w-0 text-left font-medium text-slate-900 transition-colors hover:text-indigo-600 hover:underline underline-offset-4"
+                              className="block truncate min-w-0 text-left font-medium text-slate-900 transition-colors hover:text-brand-600 hover:underline underline-offset-4"
                               title={doc.docName || ""}
                               onClick={() => navigate(`/admin/knowledge/${kbId}/docs/${doc.id}`)}
                             >
@@ -776,7 +777,7 @@ export function KnowledgeDocumentsPage() {
                             onClick={() => handleToggleEnabled(doc)}
                             className={cn(
                               "relative inline-flex h-5 w-9 items-center rounded-full transition-colors focus:outline-none focus:ring-2 focus:ring-ring focus:ring-offset-2 focus:ring-offset-background",
-                              enabled ? "bg-blue-600" : "bg-slate-200"
+                              enabled ? "bg-brand-600" : "bg-slate-200"
                             )}
                           >
                             <span
@@ -1092,7 +1093,7 @@ export function KnowledgeDocumentsPage() {
                             onClick={handleDetailNoChunkToggle}
                             className={cn(
                               "relative inline-flex h-5 w-9 items-center rounded-full transition-colors focus:outline-none focus:ring-2 focus:ring-ring focus:ring-offset-2 focus:ring-offset-background",
-                              detailNoChunk ? "bg-blue-600" : "bg-slate-200"
+                              detailNoChunk ? "bg-brand-600" : "bg-slate-200"
                             )}
                           >
                             <span
@@ -1266,9 +1267,9 @@ export function KnowledgeDocumentsPage() {
                       <div className="text-xs text-muted-foreground mb-1">其他</div>
                       <div className="text-lg font-semibold tabular-nums">{formatDuration(log.otherDuration)}</div>
                     </div>
-                    <div className="rounded-lg border bg-blue-50 p-3">
-                      <div className="text-xs text-blue-600 mb-1">总耗时</div>
-                      <div className="text-lg font-bold tabular-nums text-blue-600">{formatDuration(log.totalDuration)}</div>
+                    <div className="rounded-lg border bg-brand-50 p-3">
+                      <div className="text-xs text-brand-600 mb-1">总耗时</div>
+                      <div className="text-lg font-bold tabular-nums text-brand-600">{formatDuration(log.totalDuration)}</div>
                     </div>
                   </div>
 
@@ -1802,7 +1803,7 @@ function UploadDialog({ open, onOpenChange, onSubmit }: UploadDialogProps) {
                             onClick={handleNoChunkToggle}
                             className={cn(
                               "relative inline-flex h-5 w-9 items-center rounded-full transition-colors focus:outline-none focus:ring-2 focus:ring-ring focus:ring-offset-2 focus:ring-offset-background",
-                              noChunk ? "bg-blue-600" : "bg-slate-200"
+                              noChunk ? "bg-brand-600" : "bg-slate-200"
                             )}
                           >
                             <span

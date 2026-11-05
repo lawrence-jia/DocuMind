@@ -66,6 +66,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     }
   },
   logout: async () => {
+    useChatStore.getState().disposeChat();
     try {
       await logoutRequest();
     } catch {

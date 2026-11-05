@@ -1,4 +1,9 @@
 import { api } from "@/services/api";
+import type { KnowledgeBase } from "@/types";
+
+export async function listKnowledgeBases() {
+  return api.get<KnowledgeBase[]>("/rag/knowledge-bases");
+}
 
 export async function stopTask(taskId: string) {
   return api.post<void>(`/rag/v3/stop?taskId=${encodeURIComponent(taskId)}`);

@@ -1,4 +1,5 @@
 import { api } from "@/services/api";
+import type { Source } from "@/types";
 
 export interface ConversationVO {
   conversationId: string;
@@ -15,6 +16,11 @@ export interface ConversationMessageVO {
   thinkingDuration?: number | null;
   vote: number | null;
   createTime?: string;
+  sources?: Source[] | null;
+  taskId?: string | null;
+  status?: "RUNNING" | "SUCCESS" | "FAILED" | "CANCELLED" | null;
+  errorCode?: string | null;
+  errorMessage?: string | null;
 }
 
 export async function listSessions() {

@@ -129,14 +129,14 @@ const parseJson = (value?: string | null): unknown => {
 
 // 业务类型的图标与配色，让业务列更有辨识度也更大气
 const BIZ_TYPE_META: Record<string, { icon: LucideIcon; className: string }> = {
-  KNOWLEDGE_BASE: { icon: Database, className: "bg-[#e6f7ff] text-[#1890FF]" },
+  KNOWLEDGE_BASE: { icon: Database, className: "bg-[#EEF3F7] text-[#486C88]" },
   KNOWLEDGE_DOCUMENT: { icon: FileText, className: "bg-[#f0f5ff] text-[#2F54EB]" },
   KNOWLEDGE_CHUNK: { icon: Boxes, className: "bg-[#e6fffb] text-[#13C2C2]" },
-  INGESTION_PIPELINE: { icon: Workflow, className: "bg-[#fff7e6] text-[#FA8C16]" },
+  INGESTION_PIPELINE: { icon: Workflow, className: "bg-[#FBF5E9] text-[#9D6B22]" },
   INGESTION_TASK: { icon: ListChecks, className: "bg-[#fffbe6] text-[#D48806]" },
   INTENT_TREE: { icon: Network, className: "bg-[#f9f0ff] text-[#722ED1]" },
   QUERY_TERM_MAPPING: { icon: Tags, className: "bg-[#fff0f6] text-[#EB2F96]" },
-  SAMPLE_QUESTION: { icon: MessagesSquare, className: "bg-[#f6ffed] text-[#52C41A]" },
+  SAMPLE_QUESTION: { icon: MessagesSquare, className: "bg-[#EFF6F0] text-[#28734C]" },
   USER: { icon: User, className: "bg-[#fff2e8] text-[#FA541C]" }
 };
 
@@ -145,15 +145,15 @@ const operationBadgeClass = (operationType?: string | null) => {
   switch (operationType) {
     case "CREATE":
     case "ENABLE":
-      return "border-[#b7eb8f] bg-[#f6ffed] text-[#52C41A]";
+      return "border-[#BCD9C8] bg-[#EFF6F0] text-[#28734C]";
     case "UPDATE":
-      return "border-[#91d5ff] bg-[#e6f7ff] text-[#1890FF]";
+      return "border-[#C4D6E3] bg-[#EEF3F7] text-[#486C88]";
     case "DELETE":
-      return "border-[#ffa39e] bg-[#fff1f0] text-[#F5222D]";
+      return "border-[#E8C6C0] bg-[#FCF0ED] text-[#B3473E]";
     case "DISABLE":
-      return "border-[#d9d9d9] bg-[#fafafa] text-[#8c8c8c]";
+      return "border-[#DEDFD6] bg-[#FAF9F6] text-[#74776C]";
     case "RUN":
-      return "border-[#ffd591] bg-[#fff7e6] text-[#FA8C16]";
+      return "border-[#E9D6B6] bg-[#FBF5E9] text-[#9D6B22]";
     default:
       return "border-slate-200 bg-slate-50 text-slate-600";
   }
@@ -213,7 +213,7 @@ function JsonScalar({ value }: { value: unknown }) {
     return <span className="whitespace-pre-wrap break-all text-emerald-700">{value === "" ? '""' : value}</span>;
   }
   if (typeof value === "number") {
-    return <span className="text-blue-600">{value}</span>;
+    return <span className="text-brand-600">{value}</span>;
   }
   if (typeof value === "boolean") {
     return <span className="text-purple-600">{String(value)}</span>;
@@ -604,7 +604,7 @@ export function BizChangeLogPage() {
                   <TableHead className="w-[140px]">操作人</TableHead>
                   <TableHead className="w-[90px]">结果</TableHead>
                   <TableHead className="w-[150px]">时间</TableHead>
-                  <TableHead className="sticky right-0 z-20 w-[168px] bg-[#F9FAFB] text-left shadow-[-1px_0_0_rgba(226,232,240,1)]">
+                  <TableHead className="sticky right-0 z-20 w-[168px] bg-[#F7F7F3] text-left shadow-[-1px_0_0_rgba(226,232,240,1)]">
                     详情
                   </TableHead>
                 </TableRow>
@@ -631,7 +631,7 @@ export function BizChangeLogPage() {
                     </TableCell>
                     <TableCell>
                       <span className="inline-flex items-center gap-1.5">
-                        <span className={cn("h-1.5 w-1.5 rounded-full", item.success ? "bg-[#52C41A]" : "bg-[#F5222D]")} />
+                        <span className={cn("h-1.5 w-1.5 rounded-full", item.success ? "bg-[#28734C]" : "bg-[#B3473E]")} />
                         <span className="text-slate-700">{item.success ? "成功" : "失败"}</span>
                       </span>
                     </TableCell>
@@ -728,7 +728,7 @@ export function BizChangeLogPage() {
         <DialogContent className="max-w-[980px] max-h-[85vh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2">
-              <ShieldCheck className="h-5 w-5 text-indigo-500" />
+              <ShieldCheck className="h-5 w-5 text-brand-500" />
               审计详情
             </DialogTitle>
             <DialogDescription>

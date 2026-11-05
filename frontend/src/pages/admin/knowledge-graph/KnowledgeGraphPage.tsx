@@ -28,19 +28,10 @@ import {
 } from "@/services/knowledgeService";
 import { getErrorMessage } from "@/utils/error";
 
-// 实体类型配色板，按类型首次出现顺序分配，超出后循环取色
-const TYPE_PALETTE = [
-  "#5B8FF9",
-  "#61DDAA",
-  "#F6BD16",
-  "#7262FD",
-  "#78D3F8",
-  "#F08BB4",
-  "#FF9845",
-  "#9661BC",
-  "#269A99",
-  "#D96D6C"
-];
+// 固定的类型色不随筛选变化；其余类型使用中性色，由标签区分。
+const TYPE_COLORS: Record<string, string> = {
+  person: "#2a78d6", organization: "#eb6834", concept: "#1baf7a"
+};
 const FALLBACK_COLOR = "#94A3B8";
 
 // 概览时常显标签的目标数量：按度数取前 ~45 个高连接实体常显，密集图自动抬高门槛以压掉大范围文字遮挡，其余悬浮查看
@@ -178,16 +169,9 @@ function entityTypeLabel(type: string): string {
 /** 依据类型集合构建 类型→颜色 映射，无类型归入「其他」用灰色 */
 function buildTypeColors(nodes: GraphView["nodes"]): Record<string, string> {
   const colors: Record<string, string> = {};
-  let index = 0;
   for (const node of nodes) {
     const type = node.type?.trim();
-    if (!type) {
-      continue;
-    }
-    if (!colors[type]) {
-      colors[type] = TYPE_PALETTE[index % TYPE_PALETTE.length];
-      index += 1;
-    }
+    if (type) colors[type] = TYPE_COLORS[type.toLowerCase()] || FALLBACK_COLOR;
   }
   return colors;
 }
@@ -252,9 +236,9 @@ function zoomToNodes(graph: Graph, ids: string[], animate: boolean, maxZoom = 1.
   // 世界单位在 zoom=1 时约等于视口像素，缩放比 = 可用像素 / 取景直径；封顶 maxZoom 免过放大、封底 0.2 免过缩
   const raw = Math.min((vw - padding * 2) / span, (vh - padding * 2) / span);
   const zoom = Math.max(Math.min(raw, maxZoom), 0.2);
-  void graph.zoomTo(zoom, animate).then(() => {
+  void graph.zoomTo(zoom, animate && !prefersReducedMotion()).then(() => {
     const p = graph.getViewportByCanvas([cx, cy] as ReturnType<Graph["getCanvasByViewport"]>);
-    return graph.translateBy([vw / 2 - Number(p[0]), vh / 2 - Number(p[1])], animate);
+    return graph.translateBy([vw / 2 - Number(p[0]), vh / 2 - Number(p[1])], animate && !prefersReducedMotion());
   });
 }
 
@@ -305,7 +289,7 @@ function fitAllNodes(graph: Graph, animate: boolean): Promise<void> {
   const zoom = Math.max(Math.min(contain * FIT_OVERSCAN, 1.8), 0.68);
   return graph.zoomTo(zoom, animate).then(() => {
     const p = graph.getViewportByCanvas([cx, cy] as ReturnType<Graph["getCanvasByViewport"]>);
-    return graph.translateBy([vw / 2 - Number(p[0]), vh / 2 - Number(p[1])], animate);
+    return graph.translateBy([vw / 2 - Number(p[0]), vh / 2 - Number(p[1])], animate && !prefersReducedMotion());
   });
 }
 
@@ -1026,19 +1010,24 @@ export function KnowledgeGraphPage() {
 
   // 实体搜索联想
   const [suggestions, setSuggestions] = useState<string[]>([]);
+  const [suggestError, setSuggestError] = useState<string | null>(null);
   const [suggestOpen, setSuggestOpen] = useState(false);
   const blurTimerRef = useRef<number | null>(null);
 
-  // 知识库 / 文档范围筛选
+  // 知识库 / 文档范围筛选；范围只限定查询，不对应独立图谱实例。
   const [scopeOpen, setScopeOpen] = useState(false);
   const scopePanelRef = useRef<HTMLDivElement | null>(null);
   const [kbs, setKbs] = useState<KnowledgeBase[]>([]);
+  const [kbError, setKbError] = useState<string | null>(null);
   const [activeKb, setActiveKb] = useState<KnowledgeBase | null>(null);
   const [docs, setDocs] = useState<KnowledgeDocument[]>([]);
   const [docsLoading, setDocsLoading] = useState(false);
+  const [docsError, setDocsError] = useState<string | null>(null);
   const [activeDoc, setActiveDoc] = useState<KnowledgeDocument | null>(null);
-  // 当前范围（collection/doc），用 ref 保存以免 setState 同一 tick 过期，loadGraph 从此读取
+  // 用 ref 同步范围，避免同一 tick 内 setState 尚未生效；序号防止旧请求覆盖新范围。
   const scopeRef = useRef<{ collection?: string; doc?: string }>({});
+  const requestRef = useRef(0);
+  const docsRequestRef = useRef(0);
 
   // 渲染图谱：每次加载重建实例，规避样式回调闭包过期
   const renderGraph = useCallback((data: GraphView) => {
@@ -1052,7 +1041,9 @@ export function KnowledgeGraphPage() {
     stopEntrance();
     stopAmbient();
     clearHubRipple();
-    graphRef.current?.destroy();
+    const previousGraph = graphRef.current;
+    graphRef.current = null;
+    previousGraph?.destroy();
     savedView = null;
 
     const colors = buildTypeColors(data.nodes);
@@ -1232,7 +1223,7 @@ export function KnowledgeGraphPage() {
           // 聚焦节点的关系边：着色加粗 + 虚线 + 显方向，配合 lineDashOffset 逐帧推进形成流动。
           // 显式点亮 opacity 与 endArrow：无论概览把边压得多淡 / 是否显箭头，聚焦子网都清晰可辨、方向明确
           flow: {
-            stroke: "#6366F1",
+            stroke: "#356052",
             lineWidth: 1.5,
             lineDash: [6, 6],
             opacity: 0.95,
@@ -1255,7 +1246,7 @@ export function KnowledgeGraphPage() {
           size: [180, 120],
           padding: 8,
           // 视口指示框：靛蓝描边 + 淡填充，一眼看清当前视野在全图中的位置
-          maskStyle: { border: "1.5px solid #6366F1", background: "rgba(99, 102, 241, 0.12)" },
+          maskStyle: { border: "1.5px solid #356052", background: "rgba(53, 96, 82, 0.08)" },
           // 缩略图容器：圆角 + 描边 + 柔和投影 + 近白底，与玻璃工具栏一致、节点在白底上更清晰
           containerStyle: {
             borderRadius: "12px",
@@ -1293,7 +1284,7 @@ export function KnowledgeGraphPage() {
               const desc = escapeHtml(String(datum.description ?? ""));
               return `<div style="max-width:280px;padding:4px 2px">
                 <div style="font-weight:600;color:#0f172a;margin-bottom:2px">${name}</div>
-                ${type ? `<div style="font-size:12px;color:#6366f1;margin-bottom:4px">${type}</div>` : ""}
+                ${type ? `<div style="font-size:12px;color:#356052;margin-bottom:4px">${type}</div>` : ""}
                 ${desc ? `<div style="font-size:12px;color:#475569;line-height:1.5;white-space:pre-line">${desc}</div>` : ""}
               </div>`;
             }
@@ -1304,7 +1295,7 @@ export function KnowledgeGraphPage() {
               const detail = escapeHtml(String(datum.description || datum.label || ""));
               return `<div style="max-width:280px;padding:4px 2px">
                 <div style="font-size:11px;color:#94a3b8;margin-bottom:2px">关系</div>
-                <div style="font-weight:600;color:#0f172a;margin-bottom:4px">${from} <span style="color:#6366f1">→</span> ${to}</div>
+                <div style="font-weight:600;color:#0f172a;margin-bottom:4px">${from} <span style="color:#356052">→</span> ${to}</div>
                 ${detail ? `<div style="font-size:12px;color:#475569;line-height:1.5;white-space:pre-line">${detail}</div>` : ""}
               </div>`;
             }
@@ -1317,21 +1308,34 @@ export function KnowledgeGraphPage() {
     // 力导收敛后：先按视口比例把圆团横向摊开铺满页面（reshapeToViewport，仅力导），再按「保持节点当前大小」取景
     // （fitAllNodes 内部把比例夹在 [0.68,1.3]，避免为塞离群点把节点缩糊）。取景落定后播一次性入场动画，结束即启动常态 hub 涟漪与微动
     // 入场在 reshape / 取景之后预置隐藏并逐帧淡入，故不被布局重绘清掉、也不闪一下全显
+    const isCurrentGraph = () => graphRef.current === graph && !graph.destroyed;
+    const reportRenderError = (error: unknown) => {
+      if (isCurrentGraph()) setErrorMsg(getErrorMessage(error, "图谱绘制失败"));
+    };
     graph.on(GraphEvent.AFTER_LAYOUT, () => {
+      if (!isCurrentGraph()) return;
       const settled =
         layoutRef.current === "d3-force"
-          ? reshapeToViewport(graph).then(() => fitAllNodes(graph, false))
+          ? reshapeToViewport(graph).then(() => isCurrentGraph() ? fitAllNodes(graph, false) : undefined)
           : fitAllNodes(graph, false);
-      void settled.then(() =>
+      void settled.then(() => {
+        if (!isCurrentGraph()) return;
         runEntrance(graph, () => {
+          if (!isCurrentGraph()) return;
           buildHubRipple(graph);
           startAmbient(graph);
-        })
-      );
+        });
+      }).catch(reportRenderError);
+    });
+    // G6 emits its initial transform before its viewport controller is assigned.
+    let viewportReady = false;
+    graph.on(GraphEvent.AFTER_RENDER, () => {
+      viewportReady = true;
+      if (isCurrentGraph()) setZoomPct(Math.round(graph.getZoom() * 100));
     });
     // 视口缩放 / 平移后同步右下角缩放比读数，wheel、捏合、按钮触发的变换都会走到这里
     graph.on(GraphEvent.AFTER_TRANSFORM, () => {
-      setZoomPct(Math.round(graph.getZoom() * 100));
+      if (viewportReady && isCurrentGraph()) setZoomPct(Math.round(graph.getZoom() * 100));
     });
     // 点击节点聚焦：淡出无关、居中放大；再次点击同一节点 / 点击空白 / Esc 均散焦还原
     graph.on<IElementEvent>(NodeEvent.CLICK, (event) => {
@@ -1372,11 +1376,25 @@ export function KnowledgeGraphPage() {
       ambientDragId = "";
     });
     graphRef.current = graph;
-    void graph.render();
+    void graph.render().catch(reportRenderError);
+  }, []);
+
+  const clearGraph = useCallback(() => {
+    setView(null);
+    setFocusName("");
+    focusedIdRef.current = "";
+    stopEdgeFlow();
+    stopEntrance();
+    stopAmbient();
+    clearHubRipple();
+    const previousGraph = graphRef.current;
+    graphRef.current = null;
+    previousGraph?.destroy();
   }, []);
 
   const loadGraph = useCallback(
     async (entity?: string, overrides?: { depth?: number; limit?: number }) => {
+      const request = ++requestRef.current;
       setLoading(true);
       setErrorMsg(null);
       try {
@@ -1387,48 +1405,50 @@ export function KnowledgeGraphPage() {
           depth: overrides?.depth ?? Number(depth),
           limit: overrides?.limit ?? Number(limit)
         });
+        if (request !== requestRef.current) return;
         setView(result);
         setActiveEntity(entity || "");
         setFocusName("");
         focusedIdRef.current = "";
-        renderGraph(result);
+        if (result.nodes.length) renderGraph(result);
+        else {
+          clearGraph();
+          setView(result);
+        }
       } catch (error) {
-        const message = getErrorMessage(error, "加载图谱失败");
-        setErrorMsg(message);
-        setView(null);
-        stopEdgeFlow();
-        stopEntrance();
-        stopAmbient();
-        clearHubRipple();
-        graphRef.current?.destroy();
-        graphRef.current = null;
+        if (request !== requestRef.current) return;
+        setErrorMsg(getErrorMessage(error, "加载图谱失败"));
+        clearGraph();
       } finally {
-        setLoading(false);
+        if (request === requestRef.current) setLoading(false);
       }
     },
-    [depth, limit, renderGraph]
+    [clearGraph, depth, limit, renderGraph]
   );
 
-  // 首次进入加载全图
+  // 首次进入直接加载全图，后续只由搜索、范围或显示参数交互触发请求。
   useEffect(() => {
     void loadGraph();
     return () => {
+      ++requestRef.current;
+      ++docsRequestRef.current;
+      if (blurTimerRef.current) window.clearTimeout(blurTimerRef.current);
       stopEdgeFlow();
       stopEntrance();
       stopAmbient();
       clearHubRipple();
-      graphRef.current?.destroy();
+      const previousGraph = graphRef.current;
       graphRef.current = null;
+      previousGraph?.destroy();
     };
-    // 仅首挂载执行，后续加载由交互触发
+    // 仅首挂载执行，后续加载由交互触发。
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // 挂载拉知识库列表，供范围筛选；失败置空、不阻断图谱
   useEffect(() => {
     getKnowledgeBases()
       .then((list) => setKbs(list || []))
-      .catch(() => setKbs([]));
+      .catch((error) => setKbError(getErrorMessage(error, "加载知识库失败")));
   }, []);
 
   // 纯滚动平移画布：React onWheel 是被动监听 preventDefault 无效，故用原生非被动监听
@@ -1474,15 +1494,17 @@ export function KnowledgeGraphPage() {
     const word = keyword.trim();
     let active = true;
     const handle = window.setTimeout(() => {
+      setSuggestError(null);
       searchGraphEntities(word, 10)
         .then((list) => {
           if (active) {
             setSuggestions(list || []);
           }
         })
-        .catch(() => {
+        .catch((error) => {
           if (active) {
             setSuggestions([]);
+            setSuggestError(getErrorMessage(error, "实体搜索失败"));
           }
         });
     }, 200);
@@ -1533,13 +1555,16 @@ export function KnowledgeGraphPage() {
     void loadGraph(keyword.trim());
   };
 
-  // 全图：清空实体聚焦与库/文档范围，回到真·全局全图
+  // 全图：清空实体聚焦与库 / 文档范围，回到全局全图。
   const handleReset = () => {
     setKeyword("");
     setSuggestOpen(false);
     setActiveKb(null);
     setActiveDoc(null);
+    ++docsRequestRef.current;
     setDocs([]);
+    setDocsLoading(false);
+    setDocsError(null);
     scopeRef.current = {};
     void loadGraph();
   };
@@ -1600,32 +1625,37 @@ export function KnowledgeGraphPage() {
     }
   };
 
-  // 拉某知识库的文档列表，供二级范围选择
+  // 拉取知识库文档供二级范围选择，快速切库时忽略旧列表。
   const loadKbDocs = useCallback(async (kbId: string) => {
+    const request = ++docsRequestRef.current;
     setDocsLoading(true);
+    setDocsError(null);
     try {
       const list = await getDocuments(kbId, { size: 200 });
-      setDocs(list);
-    } catch {
+      if (request === docsRequestRef.current) setDocs(list);
+    } catch (error) {
+      if (request !== docsRequestRef.current) return;
       setDocs([]);
+      setDocsError(getErrorMessage(error, "加载文档失败"));
     } finally {
-      setDocsLoading(false);
+      if (request === docsRequestRef.current) setDocsLoading(false);
     }
   }, []);
 
-  // 选知识库：切库并清文档选择，重载该库子图（传 null 表示全部知识库）
+  // 选知识库：清除文档范围并保留实体查询；null 表示全部知识库。
   const handleSelectKb = (kb: KnowledgeBase | null) => {
     setActiveKb(kb);
     setActiveDoc(null);
+    ++docsRequestRef.current;
     setDocs([]);
+    setDocsLoading(false);
+    setDocsError(null);
     scopeRef.current = { collection: kb?.collectionName };
-    if (kb) {
-      void loadKbDocs(kb.id);
-    }
+    if (kb) void loadKbDocs(kb.id);
     void loadGraph(activeEntity || undefined);
   };
 
-  // 选文档：重载该文档子图（传 null 表示整个知识库）
+  // 选文档：文档范围优先于知识库；null 表示整个知识库。
   const handleSelectDoc = (doc: KnowledgeDocument | null) => {
     setActiveDoc(doc);
     scopeRef.current = { collection: activeKb?.collectionName, doc: doc?.id };
@@ -1637,20 +1667,20 @@ export function KnowledgeGraphPage() {
   const isEmpty = !loading && !errorMsg && view !== null && view.nodes.length === 0;
 
   return (
-    <div className="relative h-full w-full overflow-hidden bg-white">
-      {/* G6 画布铺满整个视口；衬一层极淡径向渐变增加空间纵深，画布透明故渐变透出、与网格线叠成柔和台面 */}
+    <div className="knowledge-graph relative min-h-[500px] h-full w-full overflow-hidden bg-background">
+      {/* G6 画布铺满整个视口；纸白画布与知识工作台保持一致 */}
       <div
         ref={containerRef}
         className="h-full w-full"
         style={{
-          background: "radial-gradient(ellipse at 50% 42%, #ffffff 0%, #f4f6fa 58%, #e9edf4 100%)"
+          background: "#FAF9F6"
         }}
       />
 
       {/* 左上角悬浮控件：搜索 + 范围 + 全图 + 显示设置，以及聚焦态与图例 */}
       <div className="absolute left-4 top-4 z-10 flex max-w-[calc(100%-2rem)] flex-col gap-2">
-        <div className="flex items-center gap-1 rounded-2xl border border-slate-200 bg-white/90 p-1.5 shadow-sm backdrop-blur">
-          <div className="relative w-64" onFocus={handleSuggestFocus} onBlur={handleSuggestBlur}>
+        <div className="graph-toolbar flex flex-wrap items-center gap-1 rounded-xl border border-border bg-white p-1.5 shadow-sm">
+          <div className="relative w-full sm:w-60" onFocus={handleSuggestFocus} onBlur={handleSuggestBlur}>
             <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
             <Input
               value={keyword}
@@ -1664,11 +1694,12 @@ export function KnowledgeGraphPage() {
               className="h-9 rounded-xl border-transparent bg-transparent pl-9 shadow-none focus-visible:ring-0"
               autoComplete="off"
             />
-            {suggestOpen && suggestions.length > 0 ? (
+            {suggestOpen && (suggestions.length > 0 || suggestError) ? (
               <div
                 className="absolute z-20 mt-1 max-h-64 w-full overflow-auto rounded-xl border border-slate-200 bg-white py-1 shadow-lg"
                 onMouseDown={(event) => event.preventDefault()}
               >
+                {suggestError ? <p className="px-3 py-1.5 text-xs text-red-600">{suggestError}</p> : null}
                 {suggestions.map((item) => (
                   <button
                     key={item}
@@ -1712,12 +1743,14 @@ export function KnowledgeGraphPage() {
                       className={cn(
                         "block w-full truncate rounded-lg border px-2.5 py-1 text-left text-sm transition",
                         !activeKb
-                          ? "border-indigo-500 bg-indigo-50 text-indigo-600"
+                          ? "border-brand-500 bg-brand-50 text-brand-600"
                           : "border-slate-200 text-slate-600 hover:bg-slate-50"
                       )}
                     >
                       全部知识库
                     </button>
+                    {kbError ? <p className="px-2.5 py-1 text-xs text-red-600">{kbError}</p> : null}
+                    {!kbError && kbs.length === 0 ? <p className="px-2.5 py-1 text-xs text-slate-400">暂无知识库</p> : null}
                     {kbs.map((kb) => (
                       <button
                         key={kb.id}
@@ -1726,7 +1759,7 @@ export function KnowledgeGraphPage() {
                         className={cn(
                           "block w-full truncate rounded-lg border px-2.5 py-1 text-left text-sm transition",
                           activeKb?.id === kb.id
-                            ? "border-indigo-500 bg-indigo-50 text-indigo-600"
+                            ? "border-brand-500 bg-brand-50 text-brand-600"
                             : "border-slate-200 text-slate-600 hover:bg-slate-50"
                         )}
                       >
@@ -1748,12 +1781,13 @@ export function KnowledgeGraphPage() {
                         className={cn(
                           "block w-full truncate rounded-lg border px-2.5 py-1 text-left text-sm transition",
                           !activeDoc
-                            ? "border-indigo-500 bg-indigo-50 text-indigo-600"
+                            ? "border-brand-500 bg-brand-50 text-brand-600"
                             : "border-slate-200 text-slate-600 hover:bg-slate-50"
                         )}
                       >
                         整个知识库
                       </button>
+                      {docsError ? <p className="px-2.5 py-1 text-xs text-red-600">{docsError}</p> : null}
                       {docs.map((doc) => (
                         <button
                           key={doc.id}
@@ -1762,14 +1796,14 @@ export function KnowledgeGraphPage() {
                           className={cn(
                             "block w-full truncate rounded-lg border px-2.5 py-1 text-left text-sm transition",
                             activeDoc?.id === doc.id
-                              ? "border-indigo-500 bg-indigo-50 text-indigo-600"
+                              ? "border-brand-500 bg-brand-50 text-brand-600"
                               : "border-slate-200 text-slate-600 hover:bg-slate-50"
                           )}
                         >
                           {doc.docName}
                         </button>
                       ))}
-                      {!docsLoading && docs.length === 0 ? (
+                      {!docsLoading && !docsError && docs.length === 0 ? (
                         <div className="px-2.5 py-1 text-xs text-slate-400">该知识库暂无文档</div>
                       ) : null}
                     </div>
@@ -1824,7 +1858,7 @@ export function KnowledgeGraphPage() {
                         className={cn(
                           "flex-1 rounded-lg border py-1 text-sm transition",
                           vizThemeState === opt.key
-                            ? "border-indigo-500 bg-indigo-50 text-indigo-600"
+                            ? "border-brand-500 bg-brand-50 text-brand-600"
                             : "border-slate-200 text-slate-600 hover:bg-slate-50"
                         )}
                       >
@@ -1849,7 +1883,7 @@ export function KnowledgeGraphPage() {
                         className={cn(
                           "flex-1 rounded-lg border py-1 text-sm transition",
                           edgeCurvedState === opt.curved
-                            ? "border-indigo-500 bg-indigo-50 text-indigo-600"
+                            ? "border-brand-500 bg-brand-50 text-brand-600"
                             : "border-slate-200 text-slate-600 hover:bg-slate-50"
                         )}
                       >
@@ -1874,7 +1908,7 @@ export function KnowledgeGraphPage() {
                         className={cn(
                           "flex-1 rounded-lg border py-1 text-sm transition",
                           edgeArrowState === opt.arrow
-                            ? "border-indigo-500 bg-indigo-50 text-indigo-600"
+                            ? "border-brand-500 bg-brand-50 text-brand-600"
                             : "border-slate-200 text-slate-600 hover:bg-slate-50"
                         )}
                       >
@@ -1897,7 +1931,7 @@ export function KnowledgeGraphPage() {
                         className={cn(
                           "flex-1 rounded-lg border py-1 text-sm transition",
                           layoutType === opt.key
-                            ? "border-indigo-500 bg-indigo-50 text-indigo-600"
+                            ? "border-brand-500 bg-brand-50 text-brand-600"
                             : "border-slate-200 text-slate-600 hover:bg-slate-50"
                         )}
                       >
@@ -1917,7 +1951,7 @@ export function KnowledgeGraphPage() {
                         className={cn(
                           "flex-1 rounded-lg border py-1 text-sm transition",
                           depth === value
-                            ? "border-indigo-500 bg-indigo-50 text-indigo-600"
+                            ? "border-brand-500 bg-brand-50 text-brand-600"
                             : "border-slate-200 text-slate-600 hover:bg-slate-50"
                         )}
                       >
@@ -1937,7 +1971,7 @@ export function KnowledgeGraphPage() {
                         className={cn(
                           "flex-1 rounded-lg border py-1 text-sm transition",
                           limit === value
-                            ? "border-indigo-500 bg-indigo-50 text-indigo-600"
+                            ? "border-brand-500 bg-brand-50 text-brand-600"
                             : "border-slate-200 text-slate-600 hover:bg-slate-50"
                         )}
                       >
@@ -1952,7 +1986,7 @@ export function KnowledgeGraphPage() {
         </div>
 
         {activeEntity ? (
-          <span className="w-fit rounded-full bg-indigo-50 px-2.5 py-0.5 text-xs text-indigo-600 shadow-sm">
+          <span className="w-fit rounded-full bg-brand-50 px-2.5 py-0.5 text-xs text-brand-600 shadow-sm">
             聚焦：{activeEntity}
           </span>
         ) : null}
@@ -1960,9 +1994,29 @@ export function KnowledgeGraphPage() {
 
       {/* 右上角统计：含截断提示，替代原琥珀横幅 */}
       {stats ? (
-        <div className="absolute right-4 top-4 z-10 rounded-full border border-slate-200 bg-white/90 px-3 py-1 text-xs text-slate-500 shadow-sm backdrop-blur">
+        <div className="absolute right-4 top-36 sm:top-20 xl:top-4 z-10 rounded-lg border border-slate-200 bg-white/90 px-3 py-1 text-xs text-slate-500 shadow-sm backdrop-blur">
           {stats.nodes} 实体 · {stats.edges} 关系
           {view?.truncated ? <span className="text-amber-600"> · 已截断</span> : null}
+        </div>
+      ) : null}
+
+      {view && view.nodes.length > 0 ? (
+        <div className="graph-data absolute bottom-4 left-4 z-10 max-w-[calc(100%-5rem)] rounded-xl border bg-white p-3 shadow-sm">
+          <div className="flex max-h-24 flex-wrap gap-3 overflow-y-auto text-xs text-slate-600">
+            {Object.entries(buildTypeColors(view.nodes)).map(([type, color]) => (
+              <span key={type} className="inline-flex items-center gap-1.5"><span className="h-2 w-2 rounded-full" style={{ background: color }} />{entityTypeLabel(type)}</span>
+            ))}
+          </div>
+          <details className="mt-3">
+            <summary className="cursor-pointer text-xs text-muted-foreground">查看实体数据</summary>
+          <div className="mt-3 max-h-56 max-w-[480px] overflow-auto">
+            <table className="w-full text-left text-xs">
+              <caption className="sr-only">知识图谱中的全部实体</caption>
+              <thead className="sticky top-0 bg-white"><tr><th className="p-2 font-medium">实体</th><th className="p-2 font-medium">类型</th><th className="p-2 font-medium">说明</th></tr></thead>
+              <tbody>{view.nodes.map((node) => <tr key={node.id} className="border-t border-border/60"><td className="p-2">{node.name}</td><td className="whitespace-nowrap p-2">{entityTypeLabel(node.type || "unknown")}</td><td className="p-2">{node.description || "—"}</td></tr>)}</tbody>
+            </table>
+          </div>
+          </details>
         </div>
       ) : null}
 
@@ -2003,17 +2057,17 @@ export function KnowledgeGraphPage() {
 
       {loading ? (
         <div className="absolute inset-0 flex items-center justify-center bg-white/60">
-          <Loader2 className="h-6 w-6 animate-spin text-indigo-500" />
+          <Loader2 className="h-6 w-6 animate-spin text-brand-500" />
         </div>
       ) : null}
 
-      {errorMsg ? (
-        <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 text-center">
+      {errorMsg && !loading ? (
+        <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 px-4 text-center">
           <Share2 className="h-10 w-10 text-slate-300" />
-          <p className="text-sm text-slate-500">{errorMsg}</p>
-          <p className="text-xs text-slate-400">
-            请确认已部署 LightRAG 图谱栈，并在后端开启 rag.graph.type=lightrag
-          </p>
+          <p className="text-sm text-red-600">{errorMsg}</p>
+          <Button variant="outline" size="sm" onClick={() => void loadGraph(activeEntity || undefined)}>
+            重新加载
+          </Button>
         </div>
       ) : null}
 
@@ -2021,7 +2075,7 @@ export function KnowledgeGraphPage() {
         <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 text-center">
           <Share2 className="h-10 w-10 text-slate-300" />
           <p className="text-sm text-slate-500">暂无图谱数据</p>
-          <p className="text-xs text-slate-400">导入并索引文档后，图谱将自动构建</p>
+          <p className="text-xs text-slate-400">导入并索引文档后，图谱将自动构建；也可调整搜索条件或范围</p>
         </div>
       ) : null}
     </div>

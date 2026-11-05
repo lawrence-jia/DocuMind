@@ -1,3 +1,4 @@
+import { EmptyState } from "@/components/common/EmptyState";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Database, FileBarChart, FolderOpen, Layers, Pencil, Plus, RefreshCw, Trash2 } from "lucide-react";
 import { toast } from "sonner";
@@ -212,7 +213,7 @@ export function KnowledgeListPage() {
   const getCollectionBadgeClass = (name?: string) => {
     const value = (name || "").toLowerCase();
     if (value.includes("biz")) {
-      return "border-blue-200 bg-blue-50 text-blue-700";
+      return "border-brand-200 bg-brand-50 text-brand-700";
     }
     if (value.includes("group")) {
       return "border-purple-200 bg-purple-50 text-purple-700";
@@ -300,9 +301,7 @@ export function KnowledgeListPage() {
           {loading ? (
             <div className="text-center py-8 text-muted-foreground">加载中...</div>
           ) : knowledgeBases.length === 0 ? (
-            <div className="text-center py-8 text-muted-foreground">
-              暂无知识库，点击上方按钮创建
-            </div>
+            <EmptyState title="还没有知识库" description="创建一个知识库，将文档整理为可检索的知识。" />
           ) : (
             <Table className="min-w-[980px]">
               <TableHeader>

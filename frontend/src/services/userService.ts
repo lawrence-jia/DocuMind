@@ -58,6 +58,10 @@ export async function deleteUser(id: string): Promise<void> {
   await api.delete(`/users/${id}`);
 }
 
+export async function updateProfile(payload: { username: string; avatar: string }): Promise<void> {
+  await api.put("/user/me", payload);
+}
+
 export async function changePassword(payload: ChangePasswordPayload): Promise<void> {
   await api.put("/user/password", payload);
 }

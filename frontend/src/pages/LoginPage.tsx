@@ -1,7 +1,8 @@
 import * as React from "react";
-import { Eye, EyeOff, Lock, User } from "lucide-react";
+import { ArrowRight, Eye, EyeOff, Lock, User } from "lucide-react";
 import { useNavigate } from "react-router-dom";
 
+import { BrandMark } from "@/components/common/BrandMark";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -34,68 +35,126 @@ export function LoginPage() {
   };
 
   return (
-    <div className="relative flex min-h-screen items-center justify-center px-4">
-      <div className="absolute inset-0 bg-gradient-to-br from-slate-50 via-blue-50/50 to-blue-100 dark:from-slate-950 dark:via-slate-900 dark:to-slate-900" />
-      <div className="relative z-10 w-full max-w-md rounded-3xl border border-border/70 bg-background/80 p-8 shadow-soft backdrop-blur">
-        <div className="mb-6">
-          <p className="font-display text-2xl font-semibold">欢迎回来</p>
-          <p className="mt-1 text-sm text-muted-foreground">
-            登录后继续你的检索增强对话。
+    <main className="login-page grid h-dvh overflow-y-auto bg-background lg:grid-cols-[1.05fr_1fr]">
+      <section className="relative hidden flex-col justify-between overflow-hidden border-r border-border/70 bg-[#ECEFE7] p-12 lg:flex xl:p-16">
+        <div className="flex items-center gap-3">
+          <BrandMark className="h-10 w-10" />
+          <span className="text-xl font-semibold tracking-tight">DocuMind</span>
+        </div>
+        <div className="relative z-10 my-16 max-w-[520px]">
+          <div className="login-book" aria-hidden="true">
+            <div className="login-book__page login-book__page--left">
+              <i />
+              <i />
+              <i />
+              <i />
+            </div>
+            <div className="login-book__page login-book__page--right">
+              <i />
+              <i />
+              <i />
+            </div>
+          </div>
+          <h1 className="mt-12 font-display text-[44px] leading-[1.4] tracking-tight xl:text-[52px]">
+            让知识，
+            <br />
+            成为你的思考伙伴。
+          </h1>
+          <p className="mt-6 max-w-[36ch] text-[15px] leading-8 text-slate-600">
+            从散落的文档到有据可依的答案。
+            <br />
+            整理知识，连接线索，开启更深入的对话。
           </p>
         </div>
-        <form className="space-y-4" onSubmit={handleSubmit}>
-          <div className="space-y-2">
-            <label className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-              用户名
-            </label>
-            <div className="relative">
-              <User className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-              <Input
-                placeholder="请输入用户名"
-                value={form.username}
-                onChange={(event) => setForm((prev) => ({ ...prev, username: event.target.value }))}
-                className="pl-10"
-                autoComplete="username"
-              />
-            </div>
+        <p className="text-xs text-slate-500">一处知识空间，无限思考可能。</p>
+      </section>
+      <section className="flex min-h-full flex-col px-6 py-8 sm:px-12">
+        <div className="flex items-center gap-2.5 lg:hidden">
+          <BrandMark />
+          <span className="text-lg font-semibold tracking-tight">DocuMind</span>
+        </div>
+        <div className="mx-auto flex w-full max-w-[360px] flex-1 flex-col justify-center py-12">
+          <div className="mb-9">
+            <BrandMark className="mb-6 hidden h-12 w-12 lg:block" />
+            <h2 className="text-[28px] font-semibold tracking-tight">欢迎回来</h2>
+            <p className="mt-2 text-sm text-muted-foreground">登录 DocuMind，继续你的知识探索。</p>
           </div>
-          <div className="space-y-2">
-            <label className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-              密码
-            </label>
-            <div className="relative">
-              <Lock className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-              <Input
-                type={showPassword ? "text" : "password"}
-                placeholder="请输入密码"
-                value={form.password}
-                onChange={(event) => setForm((prev) => ({ ...prev, password: event.target.value }))}
-                className="pl-10 pr-10"
-                autoComplete="current-password"
-              />
-              <button
-                type="button"
-                onClick={() => setShowPassword((prev) => !prev)}
-                className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground"
-                aria-label="显示或隐藏密码"
+          <form className="space-y-5" onSubmit={handleSubmit}>
+            <div className="space-y-2">
+              <label htmlFor="login-username" className="text-[13px] font-medium">
+                用户名
+              </label>
+              <div className="relative">
+                <User className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+                <Input
+                  id="login-username"
+                  placeholder="请输入用户名"
+                  value={form.username}
+                  onChange={(event) =>
+                    setForm((prev) => ({ ...prev, username: event.target.value }))
+                  }
+                  className="h-12 pl-10"
+                  autoComplete="username"
+                />
+              </div>
+            </div>
+            <div className="space-y-2">
+              <label htmlFor="login-password" className="text-[13px] font-medium">
+                密码
+              </label>
+              <div className="relative">
+                <Lock className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+                <Input
+                  id="login-password"
+                  type={showPassword ? "text" : "password"}
+                  placeholder="请输入密码"
+                  value={form.password}
+                  onChange={(event) =>
+                    setForm((prev) => ({ ...prev, password: event.target.value }))
+                  }
+                  className="h-12 pl-10 pr-12"
+                  autoComplete="current-password"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowPassword((prev) => !prev)}
+                  className="absolute right-2 top-1/2 flex h-9 w-9 -translate-y-1/2 items-center justify-center rounded-md text-muted-foreground hover:bg-muted"
+                  aria-label={showPassword ? "隐藏密码" : "显示密码"}
+                  aria-pressed={showPassword}
+                >
+                  {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                </button>
+              </div>
+            </div>
+            <div className="flex items-center justify-between gap-3 text-xs text-muted-foreground">
+              <label className="flex cursor-pointer items-center gap-2">
+                <Checkbox
+                  checked={remember}
+                  onCheckedChange={(value) => setRemember(Boolean(value))}
+                />
+                记住我
+              </label>
+              <span>账号由管理员初始化</span>
+            </div>
+            {error ? (
+              <p
+                role="alert"
+                className="rounded-lg border border-red-200 bg-red-50 px-3 py-2.5 text-sm text-destructive"
               >
-                {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-              </button>
-            </div>
-          </div>
-          <div className="flex items-center justify-between text-sm">
-            <label className="flex items-center gap-2 text-muted-foreground">
-              <Checkbox checked={remember} onCheckedChange={(value) => setRemember(Boolean(value))} />
-              记住我
-            </label>
-            <span className="text-xs text-muted-foreground">账号由管理员初始化</span>
-          </div>
-          {error ? <p className="text-sm text-destructive">{error}</p> : null}
-          <Button type="submit" className="w-full" disabled={isLoading}>
-            {isLoading ? "正在登录..." : "登录"}
-          </Button>
-        </form>
-      </div>
-    </div>
+                {error}
+              </p>
+            ) : null}
+            <Button type="submit" className="h-12 w-full justify-between px-5" disabled={isLoading}>
+              {isLoading ? "正在登录..." : "登录工作台"}
+              <ArrowRight className="h-4 w-4" />
+            </Button>
+          </form>
+          <p className="mt-8 text-center text-xs leading-6 text-muted-foreground">
+            你的文档，你的知识，你的答案。
+          </p>
+        </div>
+        <p className="text-center text-[11px] text-muted-foreground">DocuMind 知识工作台</p>
+      </section>
+    </main>
   );
 }

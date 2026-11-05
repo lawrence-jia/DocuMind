@@ -1,3 +1,4 @@
+import { EmptyState } from "@/components/common/EmptyState";
 import { useEffect, useState } from "react";
 import { Pencil, Plus, RefreshCw, Trash2 } from "lucide-react";
 import { toast } from "sonner";
@@ -45,10 +46,7 @@ import { RelativeTime } from "@/components/RelativeTime";
 const PAGE_SIZE = 10;
 
 const MATCH_TYPE_OPTIONS = [
-  { value: 1, label: "精确匹配" },
-  { value: 2, label: "前缀匹配" },
-  { value: 3, label: "正则匹配" },
-  { value: 4, label: "整词匹配" }
+  { value: 1, label: "字面子串匹配" }
 ];
 
 const matchTypeLabel = (type: number) => {
@@ -67,6 +65,7 @@ const emptyForm = {
 export function QueryTermMappingPage() {
   const [pageData, setPageData] = useState<PageResult<QueryTermMapping> | null>(null);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState("");
   const [deleteTarget, setDeleteTarget] = useState<QueryTermMapping | null>(null);
   const [pageNo, setPageNo] = useState(1);
   const [searchKeyword, setSearchKeyword] = useState("");
@@ -81,9 +80,12 @@ export function QueryTermMappingPage() {
   const loadData = async (current = pageNo, keywordValue = keyword) => {
     try {
       setLoading(true);
+      setLoadError("");
       const data = await getQueryTermMappingsPage(current, PAGE_SIZE, keywordValue || undefined);
       setPageData(data);
     } catch (error) {
+      setPageData(null);
+      setLoadError(getErrorMessage(error, "加载映射规则失败"));
       toast.error(getErrorMessage(error, "加载映射规则失败"));
       console.error(error);
     } finally {
@@ -148,6 +150,14 @@ export function QueryTermMappingPage() {
     }
     if (!payload.targetTerm) {
       toast.error("请输入目标词");
+      return;
+    }
+    if ([...payload.sourceTerm].length > 128 || [...payload.targetTerm].length > 128 || [...(payload.remark || "")].length > 255) {
+      toast.error("映射词不能超过 128 字，备注不能超过 255 字");
+      return;
+    }
+    if (payload.matchType !== 1 || !Number.isInteger(payload.priority) || payload.priority < 0 || payload.priority > 100000) {
+      toast.error("请选择字面子串匹配，并输入 0 到 100000 的整数优先级");
       return;
     }
 
@@ -221,10 +231,10 @@ export function QueryTermMappingPage() {
         <CardContent className="pt-6">
           {loading ? (
             <div className="text-center py-8 text-muted-foreground">加载中...</div>
+          ) : loadError ? (
+            <div role="alert" className="text-center py-8 text-destructive">{loadError}</div>
           ) : records.length === 0 ? (
-            <div className="text-center py-8 text-muted-foreground">
-              暂无映射规则，点击上方按钮新增
-            </div>
+            <EmptyState title="还没有关键词映射" description="添加规则，让不同表达都能找到同一份知识。" />
           ) : (
             <Table className="min-w-[980px]">
               <TableHeader>
@@ -345,7 +355,7 @@ export function QueryTermMappingPage() {
         <DialogContent className="sm:max-w-[520px]">
           <DialogHeader>
             <DialogTitle>{dialogState.mode === "create" ? "新增映射规则" : "编辑映射规则"}</DialogTitle>
-            <DialogDescription>配置查询归一化的关键词映射</DialogDescription>
+            <DialogDescription>全局字面子串匹配，区分大小写；数值越小优先级越高。</DialogDescription>
           </DialogHeader>
           <div className="space-y-4">
             <div className="space-y-2">

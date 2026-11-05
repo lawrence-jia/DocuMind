@@ -91,13 +91,13 @@ function MetricItem({
     success: "text-emerald-600",
     error: "text-red-600",
     warning: "text-amber-600",
-    primary: "text-blue-600"
+    primary: "text-brand-600"
   };
 
   return (
-      <div className="flex items-center gap-2 px-4 py-2">
+      <div className="flex items-center gap-2 px-4 py-3">
         <Icon className={cn("h-4 w-4", styles[variant])} />
-        <span className={cn("text-lg font-semibold", styles[variant])}>{value}</span>
+        <span className="text-lg font-semibold text-foreground">{value}</span>
         <span className="text-xs text-slate-500">{label}</span>
       </div>
   );
@@ -153,12 +153,16 @@ function WaterfallRow({
   return (
       <div
           onClick={onSelect}
+          role={clickable ? "button" : undefined}
+          tabIndex={clickable ? 0 : undefined}
+          aria-pressed={clickable ? isSelected : undefined}
+          onKeyDown={(event) => { if (clickable && (event.key === "Enter" || event.key === " ")) { event.preventDefault(); onSelect?.(); } }}
           className={cn(
               "grid grid-cols-[minmax(180px,1fr)_120px_2fr_100px] gap-4 px-4 py-2.5 transition-colors group",
               clickable && "cursor-pointer hover:bg-slate-50/80",
-              isRoot && "bg-indigo-50/40 border-b border-indigo-100",
+              isRoot && "bg-brand-50/40 border-b border-brand-100",
               isTopSlowest && !isSelected && !isRoot && "bg-amber-50/40",
-              isSelected && "bg-blue-50/60 ring-1 ring-inset ring-blue-200"
+              isSelected && "bg-brand-50/60 ring-1 ring-inset ring-brand-200"
           )}
       >
         <div className="flex items-center gap-1.5 min-w-0">
@@ -187,7 +191,7 @@ function WaterfallRow({
           <span
               className={cn(
                   "truncate",
-                  isRoot ? "text-sm font-semibold text-indigo-900" : "text-sm text-slate-700"
+                  isRoot ? "text-sm font-semibold text-brand-900" : "text-sm text-slate-700"
               )}
               title={nodeDisplayName}
           >
@@ -332,7 +336,7 @@ function DetailField({
   const highlightClass = highlight === "error"
       ? "text-red-600 font-medium"
       : highlight === "primary"
-          ? "text-blue-600 font-medium"
+          ? "text-brand-600 font-medium"
           : "text-slate-700";
   return (
       <div className="flex items-center gap-2 min-w-0">
@@ -342,7 +346,7 @@ function DetailField({
                 "truncate",
                 mono && "font-mono",
                 highlightClass,
-                copyable && "cursor-pointer hover:text-blue-600 transition-colors"
+                copyable && "cursor-pointer hover:text-brand-600 transition-colors"
             )}
             title={value}
             onClick={copyable ? () => copyToClipboard(value, label) : undefined}
@@ -561,7 +565,7 @@ export function RagTraceDetailPage() {
   if (!traceId || !selectedRun) {
     return (
         <div className="space-y-6">
-          <div className="flex items-center justify-between">
+          <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-1.5 text-sm">
               <Link to="/admin/traces" className="text-slate-500 hover:text-slate-700">
                 链路追踪
@@ -592,10 +596,10 @@ export function RagTraceDetailPage() {
   }
 
   return (
-      <div className="space-y-4 pb-8">
+      <div className="trace-detail-page min-w-0 space-y-6 pb-8">
         {/* 标题栏 */}
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-3">
             <div className="flex items-center gap-1.5 text-sm">
               <Link
                   to="/admin/traces"
@@ -642,7 +646,7 @@ export function RagTraceDetailPage() {
         </div>
 
         {/* 元信息 */}
-        <div className="flex items-center gap-4 text-xs text-slate-500">
+        <div className="flex flex-wrap items-center gap-3 text-xs text-slate-500">
         <span
             className="font-mono cursor-pointer hover:text-slate-700 flex items-center gap-1 transition-colors"
             onClick={() => copyToClipboard(traceId, "Trace Id")}
@@ -675,7 +679,7 @@ export function RagTraceDetailPage() {
         )}
 
         {/* 指标条 */}
-        <div className="flex items-center bg-slate-50 rounded-lg border border-slate-200 divide-x divide-slate-200">
+        <div className="grid grid-cols-2 overflow-hidden rounded-xl border border-border bg-white sm:grid-cols-3 xl:flex xl:flex-wrap xl:items-center">
           <MetricItem
               icon={Clock}
               label="总耗时"
@@ -725,7 +729,7 @@ export function RagTraceDetailPage() {
         {/* 瀑布图 */}
         <Card>
           <CardHeader className="py-3 px-4">
-            <div className="flex items-center justify-between">
+            <div className="flex flex-wrap items-center justify-between gap-3">
               <CardTitle className="text-sm font-medium text-slate-700">
                 执行时序
               </CardTitle>
@@ -734,14 +738,14 @@ export function RagTraceDetailPage() {
             </span>
             </div>
           </CardHeader>
-          <CardContent className="p-0">
+          <CardContent className="overflow-x-auto p-0">
             {timeline.nodes.length === 0 ? (
                 <div className="py-16 text-center text-slate-400">
                   <Activity className="h-10 w-10 mx-auto mb-3 opacity-50" />
                   <p>暂无节点记录</p>
                 </div>
             ) : (
-                <div>
+                <div className="min-w-[720px]">
                   <div className="grid grid-cols-[minmax(180px,1fr)_120px_2fr_100px] gap-4 px-4 py-2 text-xs font-medium text-slate-500 bg-slate-50 border-y border-slate-100">
                     <span>节点</span>
                     <span>类型</span>

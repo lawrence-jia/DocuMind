@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { Link, Outlet, useLocation, useNavigate } from "react-router-dom";
 import {
   ChevronDown,
@@ -8,7 +8,6 @@ import {
   ClipboardList,
   Database,
   GitBranch,
-  Github,
   Layers,
   LayoutDashboard,
   Lightbulb,
@@ -45,6 +44,8 @@ import {
   type KnowledgeBase,
   type KnowledgeDocumentSearchItem
 } from "@/services/knowledgeService";
+import { useDrawerFocus } from "@/components/layout/useDrawerFocus";
+import { BrandMark } from "@/components/common/BrandMark";
 import { Avatar } from "@/components/common/Avatar";
 
 type MenuChild = {
@@ -74,7 +75,7 @@ const menuGroups: MenuGroup[] = [
     items: [
       {
         path: "/admin/dashboard",
-        label: "Dashboard",
+        label: "工作台概览",
         icon: LayoutDashboard
       },
       {
@@ -165,7 +166,7 @@ const menuGroups: MenuGroup[] = [
 ];
 
 const breadcrumbMap: Record<string, string> = {
-  dashboard: "Dashboard",
+  dashboard: "工作台概览",
   knowledge: "知识库管理",
   "knowledge-graph": "知识图谱",
   "intent-tree": "意图树配置",
@@ -184,6 +185,12 @@ export function AdminLayout() {
   const navigate = useNavigate();
   const { user, logout } = useAuthStore();
   const [collapsed, setCollapsed] = useState(false);
+  const [mobileOpen, setMobileOpen] = useState(false);
+
+  useEffect(() => { setMobileOpen(false); }, [location.pathname, location.search]);
+  const drawerRef = useRef<HTMLElement>(null);
+  const closeMobile = useCallback(() => setMobileOpen(false), []);
+  useDrawerFocus(mobileOpen, drawerRef, closeMobile);
   const [passwordOpen, setPasswordOpen] = useState(false);
   const [passwordSubmitting, setPasswordSubmitting] = useState(false);
   const [passwordForm, setPasswordForm] = useState({
@@ -191,7 +198,6 @@ export function AdminLayout() {
     newPassword: "",
     confirmPassword: ""
   });
-  const [starCount, setStarCount] = useState<number | null>(null);
   const [openGroups, setOpenGroups] = useState<Record<string, boolean>>({ ingestion: true, intent: true });
   const [kbQuery, setKbQuery] = useState("");
   const [kbOptions, setKbOptions] = useState<KnowledgeBase[]>([]);
@@ -208,25 +214,6 @@ export function AdminLayout() {
     await logout();
     navigate("/login");
   };
-
-  useEffect(() => {
-    let active = true;
-    fetch("https://api.github.com/repos/YOUR_USERNAME/documind")
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data) => {
-        if (!active) return;
-        const count = typeof data?.stargazers_count === "number" ? data.stargazers_count : null;
-        setStarCount(count);
-      })
-      .catch(() => {
-        if (active) {
-          setStarCount(null);
-        }
-      });
-    return () => {
-      active = false;
-    };
-  }, []);
 
   useEffect(() => {
     if (!searchFocused) return;
@@ -332,13 +319,6 @@ export function AdminLayout() {
   const avatarUrl = user?.avatar?.trim();
   const showAvatar = Boolean(avatarUrl);
   const roleLabel = user?.role === "admin" ? "管理员" : "成员";
-  const starLabel = useMemo(() => {
-    if (starCount === null) return "--";
-    if (starCount < 1000) return String(starCount);
-    const rounded = Math.round((starCount / 1000) * 10) / 10;
-    const text = String(rounded).replace(/\.0$/, "");
-    return `${text}k`;
-  }, [starCount]);
   const isIngestionActive = location.pathname.startsWith("/admin/ingestion");
   const isIntentActive =
     location.pathname.startsWith("/admin/intent-tree") || location.pathname.startsWith("/admin/intent-list");
@@ -449,24 +429,25 @@ export function AdminLayout() {
   const showSuggest = searchFocused && hasQuery;
 
   return (
-    <div className="admin-layout flex h-screen">
-      <aside className={cn("admin-sidebar", collapsed && "admin-sidebar--collapsed")}>
+    <div className="admin-layout flex h-dvh overflow-hidden">
+      {mobileOpen ? <button type="button" className="fixed inset-0 z-30 bg-[#262824]/30 lg:hidden" onClick={() => setMobileOpen(false)} aria-label="关闭导航菜单" /> : null}
+      <aside ref={drawerRef} aria-label="管理导航" className={cn("admin-sidebar", collapsed && !mobileOpen && "admin-sidebar--collapsed", mobileOpen && "admin-sidebar--mobile-open")}>
         <div className="admin-sidebar__brand">
-          <div className={cn("flex items-center gap-3", collapsed && "justify-center")}>
-            <div className="admin-sidebar__logo">R</div>
-            {!collapsed && (
+          <div className={cn("flex items-center gap-3", collapsed && !mobileOpen && "justify-center")}>
+            <div className="admin-sidebar__logo"><BrandMark /></div>
+            {(!collapsed || mobileOpen) && (
               <div className="min-w-0">
-                <h1 className="admin-sidebar__title">DocuMind 管理后台</h1>
-                <p className="admin-sidebar__subtitle">Knowledge Console</p>
+                <h1 className="admin-sidebar__title">DocuMind</h1>
+                <p className="admin-sidebar__subtitle">知识管理工作台</p>
               </div>
             )}
           </div>
         </div>
 
-        <nav className="flex-1 space-y-4 px-2 pb-4">
+        <nav className="sidebar-scroll min-h-0 flex-1 space-y-5 overflow-y-auto px-3 pb-4">
           {menuGroups.map((group) => (
             <div key={group.title} className="space-y-2">
-              {!collapsed && (
+              {(!collapsed || mobileOpen) && (
                 <p className="admin-sidebar__group-title">{group.title}</p>
               )}
               <div className="space-y-1">
@@ -478,11 +459,11 @@ export function AdminLayout() {
                       <Link
                         key={item.path}
                         to={item.path}
-                        title={collapsed ? item.label : undefined}
+                        title={collapsed && !mobileOpen ? item.label : undefined}
                         className={cn(
                           "admin-sidebar__item",
                           isActive && "admin-sidebar__item--active",
-                          collapsed && "justify-center"
+                          collapsed && !mobileOpen && "justify-center"
                         )}
                       >
                         <span
@@ -492,7 +473,7 @@ export function AdminLayout() {
                           )}
                         />
                         <Icon className="admin-sidebar__item-icon" />
-                        {collapsed ? <span className="sr-only">{item.label}</span> : <span>{item.label}</span>}
+                        {collapsed && !mobileOpen ? <span className="sr-only">{item.label}</span> : <span>{item.label}</span>}
                       </Link>
                     );
                   }
@@ -501,7 +482,7 @@ export function AdminLayout() {
                   const groupId = item.id as string;
                   const isOpen = openGroups[groupId];
 
-                  if (collapsed) {
+                  if (collapsed && !mobileOpen) {
                     return item.children.map((child) => {
                       const ChildIcon = child.icon;
                       const isActive = isLeafActive(child.path, child.search);
@@ -535,8 +516,8 @@ export function AdminLayout() {
                             type="button"
                             onClick={() => setOpenGroups((prev) => ({ ...prev, [groupId]: !prev[groupId] }))}
                             className={cn(
-                              "admin-sidebar__item admin-sidebar__item--group w-full text-white/60",
-                              isGroupActive && "admin-sidebar__item--group-active text-white"
+                              "admin-sidebar__item admin-sidebar__item--group w-full text-muted-foreground",
+                              isGroupActive && "admin-sidebar__item--group-active"
                             )}
                           >
                             <span
@@ -548,9 +529,9 @@ export function AdminLayout() {
                         <item.icon className="admin-sidebar__item-icon" />
                         <span className="flex-1 text-left">{item.label}</span>
                         {isOpen ? (
-                          <ChevronDown className="h-4 w-4 text-white/60" />
+                          <ChevronDown className="h-4 w-4 text-muted-foreground" />
                         ) : (
-                          <ChevronRight className="h-4 w-4 text-white/60" />
+                          <ChevronRight className="h-4 w-4 text-muted-foreground" />
                         )}
                       </button>
                       {isOpen ? (
@@ -588,7 +569,7 @@ export function AdminLayout() {
           ))}
         </nav>
 
-        <div className="admin-sidebar__footer space-y-2">
+        <div className="admin-sidebar__footer hidden space-y-2 lg:block">
           <button
             type="button"
             className="admin-sidebar__collapse"
@@ -602,7 +583,7 @@ export function AdminLayout() {
 
       <div
         className={cn(
-          "admin-main flex min-h-screen flex-1 flex-col overflow-auto",
+          "admin-main flex min-h-0 flex-1 flex-col overflow-auto",
           isDashboardRoute && "dashboard-scroll-shell"
         )}
       >
@@ -613,7 +594,8 @@ export function AdminLayout() {
                 variant="ghost"
                 size="icon"
                 className="lg:hidden"
-                onClick={() => setCollapsed((prev) => !prev)}
+                onClick={() => setMobileOpen((prev) => !prev)}
+                aria-expanded={mobileOpen}
                 aria-label="切换侧边栏"
               >
                 <Menu className="h-5 w-5" />
@@ -634,7 +616,7 @@ export function AdminLayout() {
                   autoCorrect="off"
                   autoCapitalize="off"
                   spellCheck={false}
-                  placeholder="筛选知识库..."
+                  placeholder="搜索知识库或文档"
                   className="pl-10 pr-16"
                 />
                 <span className="admin-topbar-kbd">Ctrl K</span>
@@ -704,30 +686,17 @@ export function AdminLayout() {
                 <MessageSquare className="h-4 w-4" />
                 返回聊天
               </Button>
-              <a
-                href="https://github.com/YOUR_USERNAME/documind"
-                target="_blank"
-                rel="noreferrer"
-                className="flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-sm text-slate-600 transition hover:bg-slate-100 hover:text-slate-900"
-                aria-label="打开 GitHub 仓库"
-              >
-                <Github className="h-4 w-4" />
-                <span className="font-medium">Star</span>
-                <span className="rounded-full bg-slate-100 px-2 py-0.5 text-xs text-slate-600">
-                  {starLabel}
-                </span>
-              </a>
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
                   <button
                     type="button"
-                    className="flex items-center gap-2 rounded-full border border-slate-200 bg-white px-2.5 py-1.5 text-sm text-slate-600 shadow-sm"
+                    className="flex items-center gap-2 rounded-lg p-1.5 text-[13px] text-slate-600 hover:bg-muted"
                     aria-label="用户菜单"
                   >
                     <Avatar
                       name={user?.username || "管理员"}
                       src={showAvatar ? avatarUrl : undefined}
-                      className="h-8 w-8 border-slate-200 bg-indigo-50 text-xs font-semibold text-indigo-600"
+                      className="h-8 w-8 border-slate-200 bg-brand-50 text-xs font-semibold text-brand-600"
                     />
                     <span className="hidden sm:inline">{user?.username || "管理员"}</span>
                     <ChevronDown className="h-4 w-4 text-slate-400" />
