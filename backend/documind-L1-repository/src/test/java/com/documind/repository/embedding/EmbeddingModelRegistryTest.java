@@ -25,6 +25,33 @@ class EmbeddingModelRegistryTest {
         client = mock(EmbeddingClient.class); when(client.provider()).thenReturn("ollama");
         registry = new EmbeddingModelRegistry(properties, vectors, List.of(client));
     }
+    @Test void startupChecksConfiguredAndPhysicalDimensions() {
+        var vectors = new RagVectorProperties();
+        var models = mock(EmbeddingModelRegistry.class);
+        var store = mock(com.documind.repository.vector.pg.PgVectorStoreAdmin.class);
+        var check = new com.documind.repository.vector.pg.EmbeddingDimensionStartupCheck(vectors, models, store);
+        check.run(null);
+        verify(models).resolve(null);
+        verify(store).requirePhysicalDimension(768);
+        vectors.setDimension(1536);
+        assertThrows(IllegalStateException.class, () -> check.run(null));
+    }
+    @Test void startupFailsWhenModelOrPhysicalDimensionIsInvalid() {
+        var vectors = new RagVectorProperties();
+        var models = mock(EmbeddingModelRegistry.class);
+        var store = mock(com.documind.repository.vector.pg.PgVectorStoreAdmin.class);
+        var check = new com.documind.repository.vector.pg.EmbeddingDimensionStartupCheck(vectors, models, store);
+        when(models.resolve(null)).thenThrow(new ClientException("模型维度不匹配"));
+        assertThrows(ClientException.class, () -> check.run(null));
+        reset(models);
+        doThrow(new IllegalStateException("数据库维度不匹配")).when(store).requirePhysicalDimension(768);
+        assertThrows(IllegalStateException.class, () -> check.run(null));
+    }
+    @Test void productionDefaultsUse768Dimensions() {
+        assertEquals(768, new RagVectorProperties().getDimension());
+        assertEquals(768, new AiModelProperties.ModelCandidate().getDimension());
+        assertEquals(768, com.documind.repository.vector.model.VectorSpaceSpec.builder().build().getDimension());
+    }
     @Test void idOrNativeNameResolvesToCanonicalConfiguredId() {
         assertEquals("chosen", registry.resolve("chosen").candidate().getId());
         assertEquals("chosen", registry.resolve("native-model").candidate().getId());

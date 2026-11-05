@@ -1,6 +1,8 @@
 package com.documind.repository.embedding.config;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import lombok.Data;
+import lombok.ToString;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.stereotype.Component;
 
@@ -21,8 +23,32 @@ public class AiModelProperties {
     private int embeddingBatchMaxChars = 32_000;
 
     private ModelGroup embedding = new ModelGroup();
-    private ModelGroup chat = new ModelGroup();
+    private ChatModelGroup chat = new ChatModelGroup();
     private ModelGroup rerank = new ModelGroup();
+
+    @Data
+    public static class ChatModelGroup {
+        private String defaultModel;
+        private List<ChatModelCandidate> candidates = new ArrayList<>();
+    }
+
+    @Data
+    public static class ChatModelCandidate {
+        private String id;
+        private String protocol;
+        private String model;
+        private String url;
+        @JsonIgnore
+        @ToString.Exclude
+        private transient String apiKey;
+        private Boolean enabled = true;
+        private int connectTimeoutSeconds = 10;
+        private int readTimeoutSeconds = 60;
+        private int callTimeoutSeconds = 240;
+        private String maxTokensField = "max_tokens";
+        private int maxEventBytes = 262_144;
+        private long maxResponseBytes = 8_388_608;
+    }
 
     @Data
     public static class ModelGroup {
@@ -36,7 +62,7 @@ public class AiModelProperties {
         private String provider;
         private String model;
         private String url;
-        private Integer dimension = 1536;
+        private Integer dimension = 768;
         private Integer priority = 1;
         private Boolean enabled = true;
         private Boolean supportsThinking = false;

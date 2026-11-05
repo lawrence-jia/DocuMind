@@ -56,7 +56,7 @@ public class PgVectorStoreAdmin implements VectorStoreAdmin {
         } catch (org.springframework.dao.DataAccessException | com.documind.foundation.exceptions.ServiceException e) { return false; }
     }
 
-    private void requirePhysicalDimension(int expected) {
+    public void requirePhysicalDimension(int expected) {
         var types = jdbcTemplate.queryForList("""
                 SELECT format_type(atttypid,atttypmod) FROM pg_attribute
                 WHERE attrelid='t_knowledge_vector'::regclass AND attname='embedding' AND NOT attisdropped

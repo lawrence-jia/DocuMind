@@ -18,7 +18,7 @@ public class RagVectorProperties {
     private String type = "pg";
 
     /**
-     * 向量维度，默认 1536（适配 OpenAI text-embedding-3-small 等）
+     * 向量维度，默认 768
      */
-    private int dimension = 1536;
+    private int dimension = 768;
 }

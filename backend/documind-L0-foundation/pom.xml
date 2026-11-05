@@ -16,6 +16,7 @@
     <description>L0 Foundation - Result/exceptions/context/MyBatis config</description>
 
     <dependencies>
+        <dependency><groupId>io.github.mouzt</groupId><artifactId>bizlog-sdk</artifactId></dependency>
         <!-- 基础 Spring 支持（@ConfigurationProperties、util 等） -->
         <dependency>
             <groupId>org.springframework.boot</groupId>

@@ -1,55 +1,165 @@
+/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements.  See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the "License"); you may not use this file except in compliance with
+ * the License.  You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
 package com.documind.foundation.constants;
 
-/**
- * 业务变更日志——SpEL 表达式上下文常量
- *
- * <p>bizlog-sdk 通过 SpEL 表达式从方法的运行时上下文取值，本类集中定义这些表达式的模板：
- * <ul>
- *   <li>{@link #BIZ_ID_EXPRESSION}：业务对象 ID 的取值表达式；业务代码把 ID 放入
- *       {@code bizChangeBizId} 变量后即可在注解中引用。</li>
- *   <li>{@link #SNAPSHOT_EXPRESSION}：变更前后快照，用于对比差异。</li>
- *   <li>{@link #RECORD_CONDITION}：是否记录日志的条件；配合 {@code bizChangeSkip} 变量
- *       可实现「跳过某次变更记录」。</li>
- * </ul>
- *
- * <p>用法示例：在 {@code @LogRecord(bizType=..., subType=..., success=...) } 注解中
- * 直接拼接这些常量作为表达式。
- */
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ArrayNode;
+import com.fasterxml.jackson.databind.node.JsonNodeFactory;
+import com.fasterxml.jackson.databind.node.NullNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.mzt.logapi.context.LogRecordContext;
+import lombok.RequiredArgsConstructor;
+import org.springframework.stereotype.Component;
+
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import java.util.TreeSet;
+
+@Component
+@RequiredArgsConstructor
 public class BizChangeLogContext {
 
-    /**
-     * 业务 ID 变量名（业务代码放入 {@code BizChangeLogContext} 供 SpEL 引用）
-     */
     private static final String BIZ_ID_VARIABLE = "bizChangeBizId";
-
-    /**
-     * 变更快照变量名
-     */
     private static final String SNAPSHOT_VARIABLE = "bizChangeSnapshot";
-
-    /**
-     * 跳过标记变量名（非空即跳过本次记录）
-     */
     private static final String SKIP_VARIABLE = "bizChangeSkip";
-
-    /**
-     * 业务对象名称变量名
-     */
     private static final String NAME_VARIABLE = "bizChangeName";
 
-    /**
-     * 业务 ID 取值表达式：ID 非空取其值，否则兜底为 UNKNOWN
-     */
     public static final String BIZ_ID_EXPRESSION = "{{#" + BIZ_ID_VARIABLE + " != null ? #" + BIZ_ID_VARIABLE + " : 'UNKNOWN'}}";
-
-    /**
-     * 快照取值表达式
-     */
     public static final String SNAPSHOT_EXPRESSION = "{{#" + SNAPSHOT_VARIABLE + "}}";
-
-    /**
-     * 记录条件表达式：未设置跳过标记（或标记为假）时记录
-     */
     public static final String RECORD_CONDITION = "{{#" + SKIP_VARIABLE + " == null || !" + "#" + SKIP_VARIABLE + "}}";
 
+    private final ObjectMapper objectMapper;
+
+    public void put(String bizId, Object beforeSnapshot, Object afterSnapshot) {
+        LogRecordContext.putVariable(BIZ_ID_VARIABLE, bizId);
+        LogRecordContext.putVariable(SNAPSHOT_VARIABLE, buildSnapshotPayload(beforeSnapshot, afterSnapshot));
+    }
+
+    public void skip() {
+        LogRecordContext.putVariable(SKIP_VARIABLE, true);
+    }
+
+    // 写入业务对象名称，供操作描述引用（如文档名），避免描述里只有主键
+    public void putName(String name) {
+        LogRecordContext.putVariable(NAME_VARIABLE, name);
+    }
+
+    public String toJson(Object value) {
+        if (value == null) {
+            return null;
+        }
+        try {
+            return objectMapper.writeValueAsString(value);
+        } catch (JsonProcessingException e) {
+            throw new IllegalStateException("序列化审计快照失败", e);
+        }
+    }
+
+    private String buildSnapshotPayload(Object beforeSnapshot, Object afterSnapshot) {
+        Map<String, Object> payload = new LinkedHashMap<>();
+        JsonNode beforeNode = toJsonNode(beforeSnapshot);
+        JsonNode afterNode = toJsonNode(afterSnapshot);
+        payload.put("beforeSnapshot", nullIfNullNode(beforeNode));
+        payload.put("afterSnapshot", nullIfNullNode(afterNode));
+        payload.put("changeDiff", diff(beforeNode, afterNode));
+        return toJson(payload);
+    }
+
+    private JsonNode toJsonNode(Object value) {
+        if (value == null) {
+            return NullNode.getInstance();
+        }
+        return sanitize(objectMapper.valueToTree(value));
+    }
+
+    /** 只保留管理元数据；不将凭据、外部地址和文档正文写入审计。 */
+    private JsonNode sanitize(JsonNode node) {
+        if (node.isObject()) {
+            var object = (ObjectNode) node;
+            var fields = new java.util.ArrayList<String>();
+            object.fieldNames().forEachRemaining(fields::add);
+            for (String field : fields) {
+                String key = field.toLowerCase(java.util.Locale.ROOT);
+                if (key.matches(".*(password|secret|token|apikey|api_key|authorization|fileurl|sourcelocation|content|embedding|vector).*"))
+                    object.put(field, "[REDACTED]");
+                else object.set(field, sanitize(object.get(field)));
+            }
+        } else if (node.isArray()) {
+            for (int i = 0; i < node.size(); i++) ((ArrayNode) node).set(i, sanitize(node.get(i)));
+        } else if (node.isTextual() && node.textValue().length() > 2048) {
+            return JsonNodeFactory.instance.textNode(node.textValue().substring(0, 2048) + "…");
+        }
+        return node;
+    }
+
+    private Object nullIfNullNode(JsonNode node) {
+        return node == null || node.isNull() ? null : node;
+    }
+
+    private ArrayNode diff(JsonNode beforeNode, JsonNode afterNode) {
+        ArrayNode result = JsonNodeFactory.instance.arrayNode();
+        collectDiff("", beforeNode, afterNode, result);
+        return result;
+    }
+
+    private void collectDiff(String path, JsonNode beforeNode, JsonNode afterNode, ArrayNode result) {
+        JsonNode normalizedBefore = beforeNode == null ? NullNode.getInstance() : beforeNode;
+        JsonNode normalizedAfter = afterNode == null ? NullNode.getInstance() : afterNode;
+        if (Objects.equals(normalizedBefore, normalizedAfter)) {
+            return;
+        }
+
+        if (normalizedBefore.isObject() && normalizedAfter.isObject()) {
+            Set<String> fieldNames = new TreeSet<>();
+            normalizedBefore.fieldNames().forEachRemaining(fieldNames::add);
+            normalizedAfter.fieldNames().forEachRemaining(fieldNames::add);
+            for (String fieldName : fieldNames) {
+                collectDiff(path + "/" + escapeJsonPointer(fieldName),
+                        normalizedBefore.get(fieldName),
+                        normalizedAfter.get(fieldName),
+                        result);
+            }
+            return;
+        }
+
+        if (normalizedBefore.isArray() && normalizedAfter.isArray()) {
+            int max = Math.max(normalizedBefore.size(), normalizedAfter.size());
+            for (int i = 0; i < max; i++) {
+                collectDiff(path + "/" + i,
+                        i < normalizedBefore.size() ? normalizedBefore.get(i) : NullNode.getInstance(),
+                        i < normalizedAfter.size() ? normalizedAfter.get(i) : NullNode.getInstance(),
+                        result);
+            }
+            return;
+        }
+
+        ObjectNode item = JsonNodeFactory.instance.objectNode();
+        item.put("field", path.isEmpty() ? "/" : path);
+        item.set("before", normalizedBefore);
+        item.set("after", normalizedAfter);
+        result.add(item);
+    }
+
+    private String escapeJsonPointer(String value) {
+        return value.replace("~", "~0").replace("/", "~1");
+    }
 }

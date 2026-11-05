@@ -36,6 +36,73 @@ class VectorSpaceContractTest {
     @Test void modelDeclarationMustMatchConfiguredAndPhysicalDimension() {
         assertThrows(RuntimeException.class,() -> spaces.ensureVectorSpace(spec(2)));
     }
+    private void migrationSchema() {
+        jdbc.execute("CREATE TABLE t_knowledge_document(id text)");
+        jdbc.execute("CREATE TABLE t_knowledge_document_chunk_log(status text)");
+        jdbc.execute("ALTER TABLE t_knowledge_vector ALTER COLUMN embedding TYPE vector(1536)");
+        jdbc.execute("CREATE INDEX idx_migration_hnsw ON t_knowledge_vector USING hnsw (embedding vector_cosine_ops)");
+    }
+    private void migrate() throws Exception {
+        java.nio.file.Path root = java.nio.file.Path.of(System.getProperty("user.dir")).toAbsolutePath();
+        while (root != null && !java.nio.file.Files.exists(root.resolve("docs/database/migrations/20261104_embedding_768.sql"))) root = root.getParent();
+        assertNotNull(root);
+        jdbc.execute(java.nio.file.Files.readString(root.resolve("docs/database/migrations/20261104_embedding_768.sql")));
+    }
+    private String columnType() {
+        return jdbc.queryForObject("SELECT format_type(atttypid, atttypmod) FROM pg_attribute WHERE attrelid='t_knowledge_vector'::regclass AND attname='embedding'", String.class);
+    }
+    @Test void emptyLegacyTableMigratesAndIsIdempotent() throws Exception {
+        migrationSchema(); migrate(); migrate();
+        assertEquals("vector(768)", columnType());
+        assertTrue(Boolean.TRUE.equals(jdbc.queryForObject("SELECT indisvalid FROM pg_index WHERE indexrelid='idx_migration_hnsw'::regclass", Boolean.class)));
+    }
+    @Test void populated768TableRemainsUnchanged() throws Exception {
+        migrationSchema();
+        jdbc.execute("ALTER TABLE t_knowledge_vector ALTER COLUMN embedding TYPE vector(768)");
+        jdbc.execute("INSERT INTO t_knowledge_vector(id,embedding) VALUES ('current', array_fill(0.1::real, ARRAY[768])::vector)");
+        migrate();
+        assertEquals("vector(768)", columnType());
+        assertEquals(1, jdbc.queryForObject("SELECT count(*) FROM t_knowledge_vector", Integer.class));
+    }
+    @Test void nonemptyLegacyTableIsNotChanged() {
+        migrationSchema();
+        jdbc.update("INSERT INTO t_knowledge_vector(id,embedding) VALUES (?, array_fill(0.1::real, ARRAY[1536])::vector)", "old");
+        assertThrows(org.springframework.dao.DataAccessException.class, this::migrate);
+        assertEquals("vector(1536)", columnType());
+        assertEquals(1, jdbc.queryForObject("SELECT count(*) FROM t_knowledge_vector", Integer.class));
+    }
+    @Test void pendingTaskPreventsMigration() {
+        migrationSchema(); jdbc.execute("INSERT INTO t_knowledge_document_chunk_log VALUES ('pending')");
+        assertThrows(org.springframework.dao.DataAccessException.class, this::migrate);
+        assertEquals("vector(1536)", columnType());
+    }
+    private void migrateModelId() throws Exception {
+        java.nio.file.Path root = java.nio.file.Path.of(System.getProperty("user.dir")).toAbsolutePath();
+        while (root != null && !java.nio.file.Files.exists(root.resolve("docs/database/migrations/20261104_embedding_model_id.sql"))) root = root.getParent();
+        assertNotNull(root);
+        jdbc.execute(java.nio.file.Files.readString(root.resolve("docs/database/migrations/20261104_embedding_model_id.sql")));
+    }
+    @Test void modelIdMigrationIsIdempotentAndKeepsVectors() throws Exception {
+        migrationSchema();
+        jdbc.execute("CREATE TABLE t_knowledge_base(embedding_model text)");
+        jdbc.execute("INSERT INTO t_knowledge_base VALUES ('snowflake-arctic-embed-1536'), ('other')");
+        migrate();
+        jdbc.execute("INSERT INTO t_knowledge_vector(id,embedding) VALUES ('current', array_fill(0.1::real, ARRAY[768])::vector)");
+        migrateModelId(); migrateModelId();
+        assertEquals(1, jdbc.queryForObject("SELECT count(*) FROM t_knowledge_base WHERE embedding_model='snowflake-arctic-embed-768'", Integer.class));
+        assertEquals(1, jdbc.queryForObject("SELECT count(*) FROM t_knowledge_base WHERE embedding_model='other'", Integer.class));
+        assertEquals(1, jdbc.queryForObject("SELECT count(*) FROM t_knowledge_vector", Integer.class));
+    }
+    @Test void modelIdMigrationRejectsWrongDimensionAndActiveTask() throws Exception {
+        migrationSchema();
+        jdbc.execute("CREATE TABLE t_knowledge_base(embedding_model text)");
+        jdbc.execute("INSERT INTO t_knowledge_base VALUES ('snowflake-arctic-embed-1536')");
+        assertThrows(org.springframework.dao.DataAccessException.class, this::migrateModelId);
+        migrate();
+        jdbc.execute("INSERT INTO t_knowledge_document_chunk_log VALUES ('running')");
+        assertThrows(org.springframework.dao.DataAccessException.class, this::migrateModelId);
+        assertEquals("snowflake-arctic-embed-1536", jdbc.queryForObject("SELECT embedding_model FROM t_knowledge_base", String.class));
+    }
     @Test void sameIndexNameInAnotherSchemaCannotSkipInitialization() {
         String other=schema+"_other"; admin.execute("CREATE SCHEMA "+other);
         try { admin.execute("CREATE TABLE "+other+".other_table(id int)"); admin.execute("CREATE INDEX idx_kv_embedding_hnsw ON "+other+".other_table(id)");

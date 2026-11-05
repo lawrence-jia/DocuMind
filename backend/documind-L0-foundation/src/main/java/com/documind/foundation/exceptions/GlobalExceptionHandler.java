@@ -18,6 +18,9 @@ import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.multipart.MaxUploadSizeExceededException;
+import org.springframework.web.servlet.resource.NoResourceFoundException;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
 
 import java.util.Optional;
 
@@ -156,6 +159,13 @@ public class GlobalExceptionHandler {
             message = "上传请求大小超过限制，单次请求最大允许 " + maxRequestSize;
         }
         return Results.failure(BaseErrorCode.CLIENT_ERROR.code(), message);
+    }
+
+    @ExceptionHandler(NoResourceFoundException.class)
+    public ResponseEntity<Result<Void>> resourceNotFound(HttpServletRequest request) {
+        log.warn("[{}] {} [not-found]", request.getMethod(), request.getRequestURI());
+        return ResponseEntity.status(HttpStatus.NOT_FOUND)
+                .body(Results.failure("404", "接口不存在或尚未实现"));
     }
 
     /**

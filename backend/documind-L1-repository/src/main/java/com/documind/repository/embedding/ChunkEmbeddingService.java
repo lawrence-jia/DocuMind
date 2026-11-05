@@ -13,7 +13,7 @@ import java.util.Map;
 
 /**
  * 块向量化编排服务（严格对齐 Ragent ChunkEmbeddingService）
- * 负责批量为 Chunk 计算向量，并强制校验输出维度与物理数据库 (1536维) 强一致
+ * 负责批量为 Chunk 计算向量，并严格校验输出维度
  */
 @Slf4j
 @Service
@@ -26,8 +26,8 @@ public class ChunkEmbeddingService {
      * 批量计算切片向量，组装为 VectorChunk
      *
      * @param chunkItems     分块元数据项 (包含 chunkId, index, content)
-     * @param embeddingModel 模型名称/ID (如 snowflake-arctic-embed-1536)
-     * @param expectedDim    期望的向量物理维度 (例如 1536)
+     * @param embeddingModel 模型名称或配置 ID
+     * @param expectedDim    期望的向量物理维度 (例如 768)
      * @return 携带 float[] 向量的 VectorChunk 列表
      */
     public List<VectorChunk> embedChunks(List<ChunkItem> chunkItems, String embeddingModel, int expectedDim) {
