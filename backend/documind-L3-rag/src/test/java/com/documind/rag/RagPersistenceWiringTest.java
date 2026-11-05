@@ -1,0 +1,50 @@
+package com.documind.rag;
+
+import com.documind.kb.service.KnowledgeBaseCatalog;
+import com.documind.rag.config.RagChatProperties;
+import com.documind.rag.controller.ConversationController;
+import com.documind.rag.dao.mapper.*;
+import com.documind.rag.schedule.ChatTaskRecoveryJob;
+import com.documind.rag.service.*;
+import com.documind.repository.chat.ChatClient;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import org.junit.jupiter.api.Test;
+import org.springframework.boot.context.properties.EnableConfigurationProperties;
+import org.springframework.boot.test.context.runner.ApplicationContextRunner;
+import org.springframework.context.annotation.*;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.validation.beanvalidation.LocalValidatorFactoryBean;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.*;
+
+class RagPersistenceWiringTest {
+    @Configuration(proxyBeanMethods = false)
+    @EnableConfigurationProperties(RagChatProperties.class)
+    @Import({ConversationController.class, ConversationService.class, ChatTaskService.class, ChatTaskRecoveryJob.class})
+    static class Wiring {
+        @Bean RagChatService chat() { return mock(RagChatService.class); }
+        @Bean ConversationMapper conversations() { return mock(ConversationMapper.class); }
+        @Bean ChatMessageMapper messages() { return mock(ChatMessageMapper.class); }
+        @Bean ChatTaskMapper tasks() { return mock(ChatTaskMapper.class); }
+        @Bean KnowledgeBaseCatalog catalog() { return mock(KnowledgeBaseCatalog.class); }
+        @Bean PlatformTransactionManager transactions() { return mock(PlatformTransactionManager.class); }
+        @Bean ObjectMapper json() { return new ObjectMapper(); }
+        @Bean LocalValidatorFactoryBean validator() { return new LocalValidatorFactoryBean(); }
+    }
+
+    @Test void persistenceComponentsWireWithoutProviderOrBroker() {
+        new ApplicationContextRunner().withUserConfiguration(Wiring.class).run(context -> {
+            assertNull(context.getStartupFailure());
+            assertNotNull(context.getBean(ConversationController.class));
+            assertNotNull(context.getBean(ChatTaskService.class));
+            assertNotNull(context.getBean(ChatTaskRecoveryJob.class));
+            assertTrue(context.getBeansOfType(ChatClient.class).isEmpty());
+        });
+    }
+
+    @Test void invalidTaskTimeoutAndRecoveryPeriodFailBinding() {
+        for (String property : new String[]{"rag.chat.task-timeout-seconds=0", "rag.chat.recovery-interval-ms=999"})
+            new ApplicationContextRunner().withUserConfiguration(Wiring.class).withPropertyValues(property)
+                    .run(context -> assertNotNull(context.getStartupFailure()));
+    }
+}

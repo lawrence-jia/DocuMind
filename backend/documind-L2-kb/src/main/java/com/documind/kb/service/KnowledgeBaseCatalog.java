@@ -1,0 +1,12 @@
+package com.documind.kb.service;
+
+import java.util.List;
+
+/** L2 对其他业务层提供的共享库只读边界；L3 不直接依赖知识库 Mapper/DO。 */
+public interface KnowledgeBaseCatalog {
+    List<Scope> listReady();
+    Scope requireReady(String kbId);
+
+    /** Collection 和 Embedding 模型由服务端确定；HTTP 选择列表只展示 id/name。 */
+    record Scope(String id, String name, String collectionName, String embeddingModel) { }
+}

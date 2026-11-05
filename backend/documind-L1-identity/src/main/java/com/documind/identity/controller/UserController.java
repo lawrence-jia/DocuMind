@@ -57,6 +57,13 @@ public class UserController {
      *
      * @return 当前登录用户基本信息
      */
+    @PutMapping("/user/me")
+    public Result<Void> updateProfile(@RequestBody com.documind.identity.controller.dto.ProfileUpdateDTO request) {
+        UserContext.requireUser();
+        userService.updateProfile(request);
+        return Results.success();
+    }
+
     @GetMapping("/user/me")
     public Result<CurrentUserVO> currentUser() {
         LoginUser user = UserContext.requireUser();

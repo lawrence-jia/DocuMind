@@ -17,6 +17,7 @@ import com.documind.identity.controller.vo.UserVO;
  * 调用 {@code StpUtil.checkRole("admin")} 把关；修改密码作用于当前登录用户，无需管理员权限。
  */
 public interface UserService {
+    void updateProfile(com.documind.identity.controller.dto.ProfileUpdateDTO request);
 
     /**
      * 分页查询用户列表

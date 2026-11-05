@@ -1,4 +1,7 @@
 package com.documind.kb.service.impl;
+import com.mzt.logapi.starter.annotation.LogRecord;
+import com.documind.foundation.constants.BizChangeLogContext;
+
 
 import cn.hutool.core.bean.BeanUtil;
 import cn.hutool.core.collection.CollUtil;
@@ -65,6 +68,10 @@ import java.util.LinkedHashMap;
  * 本地原子性依赖 MyBatis 与 JdbcTemplate 共用同一 DataSource 和事务管理器；
  * 将来接入外部向量数据库时，需要另外设计补偿，不能依赖此处事务回滚外部服务。
  *
+ * <p>图谱沿用整文级一致性：人工单块新增/编辑/删除与启停不单独同步 LightRAG，
+ * 需重新整文处理或显式整文回填才刷新。尤其 create 中的 indexDocumentChunks 仅是
+ * 单块向量插入，不代表整文发布，不能在向量接口上无差别织入图谱同步。
+ *
  * <p>人工维护与任务领取/发布统一先锁文档。运行中的任务阻止人工维护；模型计算后的复查还
  * 比较 chunkVersion，防止一轮任务结束后状态恢复相同、旧的人工计算结果继续写入。
  */
@@ -72,6 +79,8 @@ import java.util.LinkedHashMap;
 @Service
 @RequiredArgsConstructor
 public class KnowledgeChunkServiceImpl implements KnowledgeChunkService {
+    @org.springframework.beans.factory.annotation.Autowired
+    private BizChangeLogContext audit = new BizChangeLogContext(new com.fasterxml.jackson.databind.ObjectMapper().findAndRegisterModules());
 
     private final KnowledgeChunkMapper chunkMapper;
     private final KnowledgeDocumentMapper documentMapper;
@@ -113,6 +122,7 @@ public class KnowledgeChunkServiceImpl implements KnowledgeChunkService {
      */
     @Override
     @Transactional(propagation = Propagation.NOT_SUPPORTED)
+    @LogRecord(type="KNOWLEDGE_CHUNK", subType="CREATE", bizNo="{{#_ret.id}}", success="CREATE KNOWLEDGE_CHUNK", fail="业务操作失败", extra=BizChangeLogContext.SNAPSHOT_EXPRESSION)
     public KnowledgeChunkVO create(String docId, KnowledgeChunkCreateRequest requestParam) {
         Assert.notNull(requestParam, () -> new ClientException("新增参数不能为空"));
         validateContent(requestParam.getContent());
@@ -174,6 +184,7 @@ public class KnowledgeChunkServiceImpl implements KnowledgeChunkService {
             requireUpdated(documentMapper.update(Wrappers.lambdaUpdate(KnowledgeDocumentDO.class)
                     .eq(KnowledgeDocumentDO::getId, docId)
                     .setSql("chunk_count = COALESCE(chunk_count, 0) + 1")));
+            audit.put(draft.getId(), null, draft);
             return BeanUtil.toBean(draft, KnowledgeChunkVO.class);
         });
     }
@@ -188,6 +199,7 @@ public class KnowledgeChunkServiceImpl implements KnowledgeChunkService {
      */
     @Override
     @Transactional(propagation = Propagation.NOT_SUPPORTED)
+    @LogRecord(type="KNOWLEDGE_CHUNK", subType="UPDATE", bizNo="{{#chunkId}}", success="UPDATE KNOWLEDGE_CHUNK", fail="业务操作失败", extra=BizChangeLogContext.SNAPSHOT_EXPRESSION)
     public void update(String docId, String chunkId, KnowledgeChunkUpdateRequest requestParam) {
         Assert.notNull(requestParam, () -> new ClientException("修改参数不能为空"));
         validateContent(requestParam.getContent());
@@ -207,6 +219,7 @@ public class KnowledgeChunkServiceImpl implements KnowledgeChunkService {
             fillContentStats(row);
             row.setUpdatedBy(UserContext.getUsername());
             requireUpdated(chunkMapper.updateById(row));
+            audit.put(chunkId, snapshot, row);
             vectorStoreService.updateChunk(current.kb().getCollectionName(), docId,
                     vector(row, current.document(), prepared.embedding()));
         });
@@ -219,11 +232,13 @@ public class KnowledgeChunkServiceImpl implements KnowledgeChunkService {
      */
     @Override
     @Transactional(rollbackFor = Exception.class)
+    @LogRecord(type="KNOWLEDGE_CHUNK", subType="DELETE", bizNo="{{#chunkId}}", success="DELETE KNOWLEDGE_CHUNK", fail="业务操作失败", extra=BizChangeLogContext.SNAPSHOT_EXPRESSION)
     public void delete(String docId, String chunkId) {
         Context current = context(docId, true);
         KnowledgeChunkDO chunkDO = chunk(docId, chunkId, true);
         KnowledgeBaseDO kbDO = current.kb();
 
+        audit.put(chunkId, chunkDO, null);
         chunkMapper.deleteById(chunkId);
 
         documentMapper.update(Wrappers.lambdaUpdate(KnowledgeDocumentDO.class)
@@ -238,6 +253,7 @@ public class KnowledgeChunkServiceImpl implements KnowledgeChunkService {
     /** 单块启停复用批量内部流程，避免两套实现的校验、事务和向量行为逐渐不一致。 */
     @Override
     @Transactional(propagation = Propagation.NOT_SUPPORTED)
+    @LogRecord(type="KNOWLEDGE_CHUNK", subType="TOGGLE", bizNo="{{#chunkId}}", success="TOGGLE KNOWLEDGE_CHUNK", fail="业务操作失败", extra=BizChangeLogContext.SNAPSHOT_EXPRESSION)
     public void enableChunk(String docId, String chunkId, boolean enabled) {
         toggle(docId, List.of(requireChunkId(chunkId)), enabled);
     }
@@ -249,6 +265,7 @@ public class KnowledgeChunkServiceImpl implements KnowledgeChunkService {
      */
     @Override
     @Transactional(propagation = Propagation.NOT_SUPPORTED)
+    @LogRecord(type="KNOWLEDGE_CHUNK", subType="TOGGLE", bizNo="{{#docId}}", success="TOGGLE KNOWLEDGE_CHUNK", fail="业务操作失败", extra=BizChangeLogContext.SNAPSHOT_EXPRESSION)
     public void batchToggleEnabled(String docId, KnowledgeChunkBatchRequest requestParam, boolean enabled) {
         if (requestParam == null || CollUtil.isEmpty(requestParam.getChunkIds())) {
             throw new ClientException("请指定需要操作的 Chunk");
@@ -274,6 +291,8 @@ public class KnowledgeChunkServiceImpl implements KnowledgeChunkService {
             // 整个流程短且不调用模型，直接在事务内按文档→知识库→分块顺序锁定。
             context(docId, true);
             List<KnowledgeChunkDO> rows = ids.stream().map(id -> chunk(docId, id, true)).toList();
+            var before = rows.stream().map(row -> BeanUtil.copyProperties(row, KnowledgeChunkDO.class)).toList();
+            audit.put(docId, before, rows.stream().map(row -> java.util.Map.of("id", row.getId(), "enabled", targetEnabled ? 1 : 0)).toList());
             for (KnowledgeChunkDO row : rows) {
                 int target = targetEnabled ? 1 : 0;
                 if (Objects.equals(row.getEnabled(), target)) continue;

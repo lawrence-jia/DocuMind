@@ -11,6 +11,7 @@ import com.documind.kb.dao.mapper.KnowledgeChunkMapper;
 import com.documind.kb.dao.mapper.KnowledgeBaseMapper;
 import com.documind.kb.dao.mapper.KnowledgeDocumentMapper;
 import com.documind.kb.enums.DocumentStatus;
+import com.documind.kb.service.KnowledgeGraphSyncService;
 import com.documind.repository.vector.VectorStoreService;
 import com.documind.repository.vector.model.VectorChunk;
 import lombok.RequiredArgsConstructor;
@@ -30,6 +31,7 @@ public class KnowledgeDocumentIndexWriter {
     private final VectorStoreService vectorStoreService;
     private final KnowledgeDocumentTaskService taskService;
     private final KnowledgeBaseMapper knowledgeBaseMapper;
+    private final KnowledgeGraphSyncService graphSyncService;
 
     /**
      * MyBatis 与 PgVector 的 JdbcTemplate 使用同一数据源，删除、插入、计数和成功日志一起提交。
@@ -70,5 +72,8 @@ public class KnowledgeDocumentIndexWriter {
                 .set(KnowledgeDocumentDO::getChunkCount, chunks.size())
                 .set(KnowledgeDocumentDO::getUpdateTime, new Date())
                 .eq(KnowledgeDocumentDO::getId, docId));
+
+        // 只有真实整文发布成功后登记：回滚不触达远端，中途删除旧向量也不删除旧图。
+        graphSyncService.syncDocument(docId);
     }
 }

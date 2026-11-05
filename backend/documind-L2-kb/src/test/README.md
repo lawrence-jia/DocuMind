@@ -20,7 +20,7 @@ DOCUMIND_TEST_JDBC_URL=jdbc:postgresql://localhost:5432/documind \
 
 每次运行创建随机命名的 `kb01_*` schema，建立七张测试表并在结束后删除该 schema。
 不会更新 `public` 下的业务表；进程被强制终止时可能留下测试 schema，需要手动核对清理。
-测试向量为 3 维，验证维度校验和 pgvector 真实 SQL；并不代表已经验证真实模型的 1536 维响应。
+测试向量为 3 维，验证维度校验和 pgvector 真实 SQL；并不代表已经验证真实模型的 768 维响应。
 
 覆盖范围：
 

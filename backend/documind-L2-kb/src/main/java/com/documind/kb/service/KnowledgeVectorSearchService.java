@@ -16,5 +16,5 @@ public interface KnowledgeVectorSearchService {
     List<Hit> search(String collectionName, float[] queryVector, int topK);
 
     /** distance 越小越相似；chunkId 是关系表与向量表共用的分块 ID。 */
-    record Hit(String chunkId, String docId, String kbId, String content, double distance) {}
+    record Hit(String chunkId, String docId, String kbId, String content, double distance, String docName, String fileType) {}
 }

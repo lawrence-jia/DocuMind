@@ -47,7 +47,7 @@ public class PgKnowledgeVectorSearchService implements KnowledgeVectorSearchServ
         // v.content = c.content 排除历史正文已改但向量未同步的数据；显式保存该块可修复。
         return jdbcTemplate.query("""
                 WITH eligible AS MATERIALIZED (
-                    SELECT v.id, c.doc_id, c.kb_id, c.content, v.embedding
+                    SELECT v.id, c.doc_id, c.kb_id, c.content, v.embedding, d.doc_name, d.file_type
                     FROM t_knowledge_vector v
                     JOIN t_knowledge_chunk c ON c.id = v.id
                     JOIN t_knowledge_document d ON d.id = c.doc_id AND d.kb_id = c.kb_id
@@ -60,12 +60,13 @@ public class PgKnowledgeVectorSearchService implements KnowledgeVectorSearchServ
                       AND v.content = c.content
                       AND v.embedding IS NOT NULL
                 )
-                SELECT id, doc_id, kb_id, content, embedding <=> ?::vector AS distance
+                SELECT id, doc_id, kb_id, content, doc_name, file_type, embedding <=> ?::vector AS distance
                 FROM eligible
                 ORDER BY distance, id
                 LIMIT ?
                 """, (rs, rowNum) -> new Hit(rs.getString("id"), rs.getString("doc_id"),
-                rs.getString("kb_id"), rs.getString("content"), rs.getDouble("distance")),
+                rs.getString("kb_id"), rs.getString("content"), rs.getDouble("distance"),
+                rs.getString("doc_name"), rs.getString("file_type")),
                 collectionName, literal.toString(), topK);
     }
 }

@@ -1,4 +1,7 @@
 package com.documind.kb.service.impl;
+import com.mzt.logapi.starter.annotation.LogRecord;
+import com.documind.foundation.constants.BizChangeLogContext;
+
 
 import cn.hutool.core.bean.BeanUtil;
 import cn.hutool.core.collection.CollUtil;
@@ -21,6 +24,7 @@ import com.documind.kb.dao.mapper.KnowledgeBaseMapper;
 import com.documind.kb.dao.mapper.KnowledgeDocumentMapper;
 import com.documind.kb.mq.event.KnowledgeBaseCleanupEvent;
 import com.documind.kb.service.KnowledgeBaseService;
+import com.documind.kb.service.KnowledgeGraphSyncService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
@@ -41,6 +45,8 @@ import java.util.stream.Collectors;
 @Slf4j
 @RequiredArgsConstructor
 public class KnowledgeBaseServiceImpl implements KnowledgeBaseService {
+    @org.springframework.beans.factory.annotation.Autowired
+    private BizChangeLogContext audit = new BizChangeLogContext(new com.fasterxml.jackson.databind.ObjectMapper().findAndRegisterModules());
 
     private final KnowledgeBaseMapper knowledgeBaseMapper;
     private final KnowledgeDocumentMapper knowledgeDocumentMapper;
@@ -49,12 +55,14 @@ public class KnowledgeBaseServiceImpl implements KnowledgeBaseService {
     private final EmbeddingModelRegistry models;
     private final KnowledgeBaseInitializer initializer;
     private final PlatformTransactionManager transactions;
+    private final KnowledgeGraphSyncService graphSyncService;
 
     @Value("knowledge-base-cleanup_topic${unique-name:}")
     private String cleanupTopic;
 
     @Override
     @Transactional(propagation = Propagation.NOT_SUPPORTED)
+    @LogRecord(type="KNOWLEDGE_BASE", subType="CREATE", bizNo="{{#_ret}}", success="CREATE KNOWLEDGE_BASE", fail="业务操作失败", extra=BizChangeLogContext.SNAPSHOT_EXPRESSION)
     public String create(KnowledgeBaseCreateDTO requestParam) {
         String name = normalizeName(requestParam.getName());
         String collection = requestParam.getCollectionName() == null ? "" : requestParam.getCollectionName().trim();
@@ -78,13 +86,16 @@ public class KnowledgeBaseServiceImpl implements KnowledgeBaseService {
         }
         // 元数据先提交，失败也不会失去外部资源归属；定时扫描会重试初始化。
         initializer.initialize(kb.getId());
+        audit.put(kb.getId(), null, kb);
         return kb.getId();
     }
 
     @Override
     @Transactional(rollbackFor = Exception.class)
+    @LogRecord(type="KNOWLEDGE_BASE", subType="UPDATE", bizNo="{{#kbId}}", success="UPDATE KNOWLEDGE_BASE", fail="业务操作失败", extra=BizChangeLogContext.SNAPSHOT_EXPRESSION)
     public void rename(String kbId, KnowledgeBaseUpdateDTO requestParam) {
         KnowledgeBaseDO kb = lockKnowledgeBase(kbId);
+        var auditBefore = BeanUtil.copyProperties(kb, KnowledgeBaseDO.class);
         if ("initializing".equals(kb.getInitStatus())) throw new ClientException("知识库正在初始化，请稍后重试");
         if (requestParam.getName() == null && requestParam.getEmbeddingModel() == null) {
             throw new ClientException("请提供需要修改的名称或 Embedding 模型");
@@ -106,6 +117,7 @@ public class KnowledgeBaseServiceImpl implements KnowledgeBaseService {
         kb.setUpdatedBy(UserContext.getUsername());
         try { knowledgeBaseMapper.updateById(kb); }
         catch (DuplicateKeyException e) { throw new ClientException("知识库名称已存在"); }
+        audit.put(kbId, auditBefore, kb);
     }
 
     private KnowledgeBaseDO lockKnowledgeBase(String kbId) {
@@ -135,6 +147,7 @@ public class KnowledgeBaseServiceImpl implements KnowledgeBaseService {
     }
 
     @Override
+    @LogRecord(type="KNOWLEDGE_BASE", subType="DELETE", bizNo="{{#kbId}}", success="DELETE KNOWLEDGE_BASE", fail="业务操作失败", extra=BizChangeLogContext.SNAPSHOT_EXPRESSION)
     public void delete(String kbId) {
         KnowledgeBaseDO kbDO = knowledgeBaseMapper.selectById(kbId);
         if (kbDO == null || kbDO.getDeleted() != null && kbDO.getDeleted() == 1) {
@@ -150,6 +163,7 @@ public class KnowledgeBaseServiceImpl implements KnowledgeBaseService {
             throw new ClientException("当前知识库下还有文档，请删除文档");
         }
 
+        audit.put(kbId, kbDO, null);
         String operator = UserContext.getUsername();
         KnowledgeBaseCleanupEvent event = KnowledgeBaseCleanupEvent.builder()
                 .kbId(kbId)
@@ -174,6 +188,9 @@ public class KnowledgeBaseServiceImpl implements KnowledgeBaseService {
                     if(rows == 0){
                         throw new ClientException("知识库不存在或已删除");
                     }
+                    // 本地删除事务提交后清理共享 LightRAG 中该 Collection 的来源；
+                    // 不创建按库实例，不把图谱失败并入向量/对象存储资源清理的重试流程。
+                    graphSyncService.deleteCollection(current.getCollectionName());
                 }
         );
 

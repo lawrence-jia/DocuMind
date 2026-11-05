@@ -171,7 +171,8 @@ class KnowledgeChunkServiceIntegrationTest {
             taskProxy.addAdvice(new TransactionInterceptor(transactionManager, new AnnotationTransactionAttributeSource()));
             tasks = (KnowledgeDocumentTaskService) taskProxy.getProxy();
             var writerTarget = new KnowledgeDocumentIndexWriter(session.getMapper(KnowledgeDocumentMapper.class),
-                    session.getMapper(KnowledgeChunkMapper.class), vectors, tasks, session.getMapper(KnowledgeBaseMapper.class));
+                    session.getMapper(KnowledgeChunkMapper.class), vectors, tasks, session.getMapper(KnowledgeBaseMapper.class),
+                    org.mockito.Mockito.mock(com.documind.kb.service.KnowledgeGraphSyncService.class));
             var writerProxy = new ProxyFactory(writerTarget);
             writerProxy.addAdvice(new TransactionInterceptor(transactionManager, new AnnotationTransactionAttributeSource()));
             files = org.mockito.Mockito.mock(com.documind.repository.storage.FileStorageService.class);
@@ -190,7 +191,8 @@ class KnowledgeChunkServiceIntegrationTest {
                     session.getMapper(KnowledgeDocumentScheduleMapper.class), files, remote, null, service, parser,
                     new com.documind.doc.chunk.blockaware.DocumentChunkingService(new ObjectMapper()),
                     new ChunkEmbeddingService(model), documentAvailability,
-                    (KnowledgeDocumentIndexWriter) writerProxy.getProxy(), tasks, properties, vectors, schedules, cleanup, refreshStates, transactionManager);
+                    (KnowledgeDocumentIndexWriter) writerProxy.getProxy(), tasks, properties, vectors, schedules, cleanup, refreshStates, transactionManager,
+                    org.mockito.Mockito.mock(com.documind.kb.service.KnowledgeGraphSyncService.class));
             var documentProxy = new ProxyFactory(documentTarget);
             documentProxy.addAdvice(new TransactionInterceptor(transactionManager, new AnnotationTransactionAttributeSource()));
             documents = (com.documind.kb.service.KnowledgeDocumentService) documentProxy.getProxy();
@@ -211,7 +213,8 @@ class KnowledgeChunkServiceIntegrationTest {
                     session.getMapper(KnowledgeDocumentMapper.class), queue, models,
                     new KnowledgeBaseInitializer(jdbc,session.getMapper(KnowledgeBaseMapper.class),files,
                     org.mockito.Mockito.mock(com.documind.repository.vector.VectorStoreAdmin.class),models,
-                    new com.documind.kb.config.KnowledgeScheduleProperties()), transactionManager);
+                    new com.documind.kb.config.KnowledgeScheduleProperties()), transactionManager,
+                    org.mockito.Mockito.mock(com.documind.kb.service.KnowledgeGraphSyncService.class));
             org.springframework.test.util.ReflectionTestUtils.setField(baseTarget, "cleanupTopic", "cleanup");
             var baseProxy = new ProxyFactory(baseTarget);
             baseProxy.addAdvice(new TransactionInterceptor(transactionManager, new AnnotationTransactionAttributeSource()));
@@ -653,8 +656,10 @@ class KnowledgeChunkServiceIntegrationTest {
         jdbc.update("UPDATE t_knowledge_vector SET embedding='[1,1,0]' WHERE id=?",first);
         jdbc.update("UPDATE t_knowledge_vector SET embedding='[1,2,0]' WHERE id=?",second);
         service.enableChunk("doc",hidden,false);
-        assertEquals(List.of(first,second),search.search("space",new float[]{1,0,0},2)
-                .stream().map(hit->hit.chunkId()).toList());
+        var hits = search.search("space",new float[]{1,0,0},2);
+        assertEquals(List.of(first,second), hits.stream().map(hit->hit.chunkId()).toList());
+        assertEquals("manual.txt", hits.get(0).docName());
+        assertEquals("txt", hits.get(0).fileType());
         assertEquals(3,count("t_knowledge_vector"));
     }
 

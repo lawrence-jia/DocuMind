@@ -1,4 +1,7 @@
 package com.documind.identity.service.impl;
+import com.mzt.logapi.starter.annotation.LogRecord;
+import com.documind.foundation.constants.BizChangeLogContext;
+
 
 import cn.dev33.satoken.stp.StpUtil;
 import cn.hutool.core.lang.Assert;
@@ -55,6 +58,8 @@ import org.springframework.stereotype.Service;
 @Service
 @RequiredArgsConstructor
 public class UserServiceImpl implements UserService {
+    @org.springframework.beans.factory.annotation.Autowired
+    private BizChangeLogContext audit = new BizChangeLogContext(new com.fasterxml.jackson.databind.ObjectMapper().findAndRegisterModules());
 
     /**
      * 用户数据访问对象，由 Spring 注入
@@ -70,6 +75,29 @@ public class UserServiceImpl implements UserService {
      * @param requestParam 分页参数（{@code current}/{@code size}）与可选关键字 {@code keyword}
      * @return 用户视图对象分页结果
      */
+    @Override
+    @LogRecord(type="USER", subType="UPDATE", bizNo=BizChangeLogContext.BIZ_ID_EXPRESSION, success="更新个人资料", fail="更新个人资料失败", extra=BizChangeLogContext.SNAPSHOT_EXPRESSION)
+    public void updateProfile(com.documind.identity.controller.dto.ProfileUpdateDTO request) {
+        if (request == null) throw new ClientException("资料不能为空");
+        String id = UserContext.requireUser().getUserId();
+        UserDO record = loadById(id);
+        var before = cn.hutool.core.bean.BeanUtil.copyProperties(record, UserDO.class);
+        String username = StrUtil.trimToNull(request.username());
+        if (username == null || username.length() > 64) throw new ClientException("用户名须为 1～64 个字符");
+        if (!username.equals(record.getUsername())) {
+            ensureNotDefaultAdmin(record);
+            if (CommonConstants.DEFAULT_ADMIN_USERNAME.equalsIgnoreCase(username)) throw new ClientException("默认管理员用户名不可用");
+            ensureUsernameAvailable(username, record.getId());
+        }
+        String avatar = StrUtil.trimToNull(request.avatar());
+        if (avatar != null && (avatar.length() > 512 || !avatar.matches("https?://[^\\s]+"))) throw new ClientException("头像须为不超过 512 字符的 HTTP(S) 地址");
+        record.setUsername(username);
+        userMapper.update(null, Wrappers.lambdaUpdate(UserDO.class).eq(UserDO::getId,id)
+            .set(UserDO::getUsername,username).set(UserDO::getAvatar,avatar));
+        record.setAvatar(avatar);
+        audit.put(id, before, record);
+    }
+
     @Override
     public IPage<UserVO> pageQuery(UserPageDTO requestParam) {
         // 关键字可选：为空时去除空白，避免拼出无意义的 LIKE 条件
@@ -103,9 +131,12 @@ public class UserServiceImpl implements UserService {
      * @throws ClientException 请求为空、用户不存在、默认管理员、用户名非法 / 已占用、角色非法或新密码为空时抛出
      */
     @Override
+    @LogRecord(type="USER", subType="UPDATE", bizNo="{{#id}}", success="UPDATE USER", fail="业务操作失败", extra=BizChangeLogContext.SNAPSHOT_EXPRESSION)
     public void update(String id, UserUpdateDTO requestParam) {
         Assert.notNull(requestParam, () -> new ClientException("请求不能为空"));
         UserDO record = loadById(id);
+        var auditBefore = cn.hutool.core.bean.BeanUtil.copyProperties(record, UserDO.class);
+        audit.put(id, record, null);
         // 内置管理员不允许被修改
         ensureNotDefaultAdmin(record);
 
@@ -144,6 +175,7 @@ public class UserServiceImpl implements UserService {
 
         // 整行更新：实体上所有非空字段都会被写回数据库
         userMapper.updateById(record);
+        audit.put(String.valueOf(record.getId()), auditBefore, record);
     }
 
 
@@ -157,8 +189,10 @@ public class UserServiceImpl implements UserService {
      * @throws ClientException 用户不存在或为默认管理员时抛出
      */
     @Override
+    @LogRecord(type="USER", subType="DELETE", bizNo="{{#id}}", success="DELETE USER", fail="业务操作失败", extra=BizChangeLogContext.SNAPSHOT_EXPRESSION)
     public void delete(String id) {
         UserDO record = loadById(id);
+        audit.put(id, record, null);
         // 内置管理员不允许被删除
         ensureNotDefaultAdmin(record);
         // 逻辑删除：MyBatis-Plus 在 @TableLogic 作用下生成 UPDATE deleted=1
@@ -177,6 +211,7 @@ public class UserServiceImpl implements UserService {
      * @throws ClientException 请求为空、当前密码 / 新密码为空、用户不存在或当前密码不正确时抛出
      */
     @Override
+    @LogRecord(type="USER", subType="PASSWORD", bizNo="{{#bizChangeBizId}}", success="PASSWORD USER", fail="业务操作失败", extra=BizChangeLogContext.SNAPSHOT_EXPRESSION)
     public void changePassword(ChangePasswordDTO requestParam) {
         Assert.notNull(requestParam, () -> new ClientException("请求不能为空"));
         String current = StrUtil.trimToNull(requestParam.getCurrentPassword());
@@ -198,6 +233,8 @@ public class UserServiceImpl implements UserService {
         }
         record.setPassword(next);
         userMapper.updateById(record);
+        audit.put(String.valueOf(record.getId()), null, java.util.Map.of("passwordChanged", true));
+        StpUtil.logout(record.getId());
     }
 
     /**
@@ -211,6 +248,7 @@ public class UserServiceImpl implements UserService {
      * @throws ClientException 请求为空、用户名 / 密码为空、占用内置管理员名、角色非法或用户名已存在时抛出
      */
     @Override
+    @LogRecord(type="USER", subType="CREATE", bizNo="{{#_ret}}", success="CREATE USER", fail="业务操作失败", extra=BizChangeLogContext.SNAPSHOT_EXPRESSION)
     public String create(UserCreateDTO requestParam) {
         Assert.notNull(requestParam, () -> new ClientException("请求不能为空"));
         String username = StrUtil.trimToNull(requestParam.getUsername());
@@ -234,6 +272,7 @@ public class UserServiceImpl implements UserService {
                 .avatar(StrUtil.trimToNull(requestParam.getAvatar()))
                 .build();
         userMapper.insert(record);
+        audit.put(String.valueOf(record.getId()), null, record);
         // 插入后雪花主键已回填到实体，转字符串返回给前端
         return String.valueOf(record.getId());
     }

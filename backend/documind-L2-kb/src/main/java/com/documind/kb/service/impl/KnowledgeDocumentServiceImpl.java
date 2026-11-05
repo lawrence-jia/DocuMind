@@ -1,4 +1,7 @@
 package com.documind.kb.service.impl;
+import com.mzt.logapi.starter.annotation.LogRecord;
+import com.documind.foundation.constants.BizChangeLogContext;
+
 
 import cn.hutool.core.bean.BeanUtil;
 import cn.hutool.core.lang.Assert;
@@ -31,6 +34,7 @@ import com.documind.kb.enums.SourceType;
 import com.documind.kb.mq.event.KnowledgeDocumentChunkEvent;
 import com.documind.kb.service.KnowledgeChunkService;
 import com.documind.kb.service.KnowledgeDocumentService;
+import com.documind.kb.service.KnowledgeGraphSyncService;
 import com.documind.kb.schedule.KnowledgeFileCleanupService;
 import com.documind.kb.schedule.ScheduleStateManager;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -58,6 +62,8 @@ import java.util.*;
 @Service
 @RequiredArgsConstructor
 public class KnowledgeDocumentServiceImpl implements KnowledgeDocumentService {
+    @org.springframework.beans.factory.annotation.Autowired
+    private BizChangeLogContext audit = new BizChangeLogContext(new com.fasterxml.jackson.databind.ObjectMapper().findAndRegisterModules());
 
     private final KnowledgeBaseMapper knowledgeBaseMapper;
     private final KnowledgeDocumentMapper documentMapper;
@@ -80,12 +86,14 @@ public class KnowledgeDocumentServiceImpl implements KnowledgeDocumentService {
     private final KnowledgeFileCleanupService fileCleanup;
     private final ScheduleStateManager refreshStates;
     private final PlatformTransactionManager transactions;
+    private final KnowledgeGraphSyncService graphSyncService;
 
     @Value("knowledge-document-chunk_topic${unique-name:}")
     private String chunkTopic;
 
     @Override
     @Transactional(propagation = Propagation.NOT_SUPPORTED)
+    @LogRecord(type="KNOWLEDGE_DOCUMENT", subType="CREATE", bizNo="{{#_ret.id}}", success="CREATE KNOWLEDGE_DOCUMENT", fail="业务操作失败", extra=BizChangeLogContext.SNAPSHOT_EXPRESSION)
     public KnowledgeDocumentVO upload(String kbId, KnowledgeDocumentUploadDTO requestParam, MultipartFile file) {
         KnowledgeBaseDO kbDO = knowledgeBaseMapper.selectById(kbId);
         Assert.notNull(kbDO, () -> new ClientException("知识库不存在"));
@@ -141,6 +149,7 @@ public class KnowledgeDocumentServiceImpl implements KnowledgeDocumentService {
                 fileCleanup.published(docId, docId, key, null);
             });
 
+            audit.put(docId, null, documentDO);
             log.info("文档上传成功，docId={}, docName={}, kbId={}", documentDO.getId(), documentDO.getDocName(), kbId);
             return toVO(documentDO);
         } catch (Exception e) {
@@ -153,6 +162,7 @@ public class KnowledgeDocumentServiceImpl implements KnowledgeDocumentService {
 
     @Override
     @Transactional(propagation = Propagation.NOT_SUPPORTED)
+    @LogRecord(type="KNOWLEDGE_DOCUMENT", subType="PROCESS", bizNo="{{#docId}}", success="PROCESS KNOWLEDGE_DOCUMENT", fail="业务操作失败", extra=BizChangeLogContext.SNAPSHOT_EXPRESSION)
     public void startChunk(String docId) {
         KnowledgeDocumentDO documentDO = documentMapper.selectById(docId);
         Assert.notNull(documentDO, () -> new ClientException("文档不存在"));
@@ -272,11 +282,13 @@ public class KnowledgeDocumentServiceImpl implements KnowledgeDocumentService {
 
     @Override
     @Transactional(rollbackFor = Exception.class)
+    @LogRecord(type="KNOWLEDGE_DOCUMENT", subType="DELETE", bizNo="{{#docId}}", success="DELETE KNOWLEDGE_DOCUMENT", fail="业务操作失败", extra=BizChangeLogContext.SNAPSHOT_EXPRESSION)
     public void delete(String docId) {
         KnowledgeDocumentDO documentDO = documentMapper.selectOne(new LambdaQueryWrapper<KnowledgeDocumentDO>()
                 .eq(KnowledgeDocumentDO::getId, docId).last("FOR UPDATE"));
         Assert.notNull(documentDO, () -> new ClientException("文档不存在"));
 
+        audit.put(docId, documentDO, null);
         taskService.cancel(docId, "文档已删除");
         refreshStates.cancelDocument(docId);
         documentMapper.deleteById(docId);
@@ -293,6 +305,8 @@ public class KnowledgeDocumentServiceImpl implements KnowledgeDocumentService {
 
         // 审计日志保留；源文件的删除随数据库事务记账，提交后交给清理任务。
         fileCleanup.retire(docId, documentDO.getFileUrl());
+        // 图谱删除在业务事务提交后异步执行；不能挂在整文重建也调用的向量删除接口上。
+        graphSyncService.deleteDocument(docId);
         log.info("删除文档成功，docId={}, kbId={}", docId, documentDO.getKbId());
     }
 
@@ -305,6 +319,7 @@ public class KnowledgeDocumentServiceImpl implements KnowledgeDocumentService {
 
     @Override
     @Transactional(rollbackFor = Exception.class)
+    @LogRecord(type="KNOWLEDGE_DOCUMENT", subType="UPDATE", bizNo="{{#docId}}", success="UPDATE KNOWLEDGE_DOCUMENT", fail="业务操作失败", extra=BizChangeLogContext.SNAPSHOT_EXPRESSION)
     public void update(String docId, KnowledgeDocumentUpdateRequest requestParam) {
         KnowledgeDocumentDO documentDO = documentMapper.selectOne(new LambdaQueryWrapper<KnowledgeDocumentDO>()
                 .eq(KnowledgeDocumentDO::getId, docId).last("FOR UPDATE"));
@@ -351,6 +366,7 @@ public class KnowledgeDocumentServiceImpl implements KnowledgeDocumentService {
                 .set(KnowledgeDocumentDO::getUpdatedBy, UserContext.getUsername())
                 .set(KnowledgeDocumentDO::getUpdateTime, new Date()));
         documentScheduleService.sync(documentDO, after);
+        audit.put(docId, documentDO, after);
         log.info("更新文档信息成功，docId={}", docId);
     }
 
@@ -369,8 +385,11 @@ public class KnowledgeDocumentServiceImpl implements KnowledgeDocumentService {
 
     /** 文档启停是检索总开关；保留分块个人状态和所有向量，细节集中在可见性服务中。 */
     @Override
+    @LogRecord(type="KNOWLEDGE_DOCUMENT", subType="TOGGLE", bizNo="{{#docId}}", success="TOGGLE KNOWLEDGE_DOCUMENT", fail="业务操作失败", extra=BizChangeLogContext.SNAPSHOT_EXPRESSION)
     public void enable(String docId, boolean enabled) {
+        var before = documentMapper.selectById(docId);
         availabilityService.setEnabled(docId, enabled);
+        audit.put(docId, before, documentMapper.selectById(docId));
     }
 
     @Override

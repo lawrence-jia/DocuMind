@@ -42,6 +42,7 @@
         <module>documind-L1-doc</module>
         <module>documind-L1-identity</module>
         <module>documind-L2-kb</module>
+        <module>documind-L3-rag</module>
         <module>documind-L4-console</module>
         <module>documind-L5-app</module>
     </modules>
@@ -148,6 +149,11 @@
             <dependency>
                 <groupId>com.documind</groupId>
                 <artifactId>documind-L2-kb</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.documind</groupId>
+                <artifactId>documind-L3-rag</artifactId>
                 <version>${project.version}</version>
             </dependency>
             <dependency>

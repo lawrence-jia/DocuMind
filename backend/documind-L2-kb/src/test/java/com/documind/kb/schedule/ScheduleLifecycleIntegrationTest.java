@@ -78,7 +78,8 @@ class ScheduleLifecycleIntegrationTest {
         tasks=proxy(new KnowledgeDocumentTaskService(documents,session.getMapper(KnowledgeDocumentChunkLogMapper.class),
             session.getMapper(KnowledgeDocumentScheduleMapper.class),props,bases,states));
         writer=proxy(new KnowledgeDocumentIndexWriter(documents,session.getMapper(KnowledgeChunkMapper.class),
-            new PgVectorStoreService(jdbc,new ObjectMapper()),tasks,bases));
+            new PgVectorStoreService(jdbc,new ObjectMapper()),tasks,bases,
+            mock(com.documind.kb.service.KnowledgeGraphSyncService.class)));
     }
     @SuppressWarnings("unchecked") <T> T proxy(T target) {
         var p=new ProxyFactory(target); p.setProxyTargetClass(true);

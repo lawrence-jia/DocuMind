@@ -86,12 +86,14 @@ class KnowledgeResourceLifecycleTest {
         tasks=proxy(new KnowledgeDocumentTaskService(documents,session.getMapper(KnowledgeDocumentChunkLogMapper.class),
             session.getMapper(KnowledgeDocumentScheduleMapper.class),props,bases,states));
         writer=proxy(new KnowledgeDocumentIndexWriter(documents,session.getMapper(KnowledgeChunkMapper.class),
-            new PgVectorStoreService(jdbc,new ObjectMapper()),tasks,bases));
+            new PgVectorStoreService(jdbc,new ObjectMapper()),tasks,bases,
+            mock(com.documind.kb.service.KnowledgeGraphSyncService.class)));
         vectorAdmin=mock(com.documind.repository.vector.VectorStoreAdmin.class);
         models=mock(com.documind.repository.embedding.EmbeddingModelRegistry.class);
         initializer=proxy(new KnowledgeBaseInitializer(jdbc,bases,files,vectorAdmin,models,props));
         queue=mock(com.documind.foundation.mq.producer.MessageQueueProducer.class);
-        baseService=proxy(new KnowledgeBaseServiceImpl(bases,documents,queue,models,initializer,tx));
+        baseService=proxy(new KnowledgeBaseServiceImpl(bases,documents,queue,models,initializer,tx,
+                mock(com.documind.kb.service.KnowledgeGraphSyncService.class)));
         org.springframework.test.util.ReflectionTestUtils.setField(baseService,"cleanupTopic","cleanup");
         var chunks=mock(com.documind.kb.service.KnowledgeChunkService.class);
         doAnswer(call -> { jdbc.update("UPDATE t_knowledge_chunk SET deleted=1 WHERE doc_id=?",(String)call.getArgument(0)); return null; }).when(chunks).deleteByDocId(anyString());
@@ -102,7 +104,8 @@ class KnowledgeResourceLifecycleTest {
                 parser,new com.documind.doc.chunk.blockaware.DocumentChunkingService(new ObjectMapper()),
                 embeddings,null,writer,tasks,
                 new com.documind.repository.vector.config.RagVectorProperties(),new PgVectorStoreService(jdbc,new ObjectMapper()),
-                new KnowledgeDocumentScheduleService(session.getMapper(KnowledgeDocumentScheduleMapper.class),props),cleanup,states,tx));
+                new KnowledgeDocumentScheduleService(session.getMapper(KnowledgeDocumentScheduleMapper.class),props),cleanup,states,tx,
+                mock(com.documind.kb.service.KnowledgeGraphSyncService.class)));
     }
     @SuppressWarnings("unchecked") <T> T proxy(T target) {
         var p=new ProxyFactory(target); p.setProxyTargetClass(true);
@@ -344,6 +347,15 @@ class KnowledgeResourceLifecycleTest {
         assertEquals("embed",text("SELECT stage FROM t_knowledge_document_chunk_log"));
         assertNotNull(text("SELECT extract_duration::text FROM t_knowledge_document_chunk_log"));
         assertNotNull(text("SELECT chunk_duration::text FROM t_knowledge_document_chunk_log")); assertOldVersion();
+    }
+
+    @Test void sharedCatalogExcludesUninitializedAndDeletedKnowledgeBases() {
+        var catalog = new DefaultKnowledgeBaseCatalog(bases);
+        jdbc.update("INSERT INTO t_knowledge_base(id,name,embedding_model,collection_name,created_by,init_status) VALUES ('failed-kb','Failed','test-model','failed-space','system','failed')");
+        assertEquals(List.of("kb"), catalog.listReady().stream().map(com.documind.kb.service.KnowledgeBaseCatalog.Scope::id).toList());
+        assertThrows(RuntimeException.class, () -> catalog.requireReady("failed-kb"));
+        jdbc.update("UPDATE t_knowledge_base SET deleted=1 WHERE id='kb'");
+        assertTrue(catalog.listReady().isEmpty()); assertThrows(RuntimeException.class, () -> catalog.requireReady("kb"));
     }
 
 }
