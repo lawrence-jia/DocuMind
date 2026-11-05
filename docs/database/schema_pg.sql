@@ -56,12 +56,15 @@ CREATE TABLE t_conversation_summary (
     conversation_id VARCHAR(20) NOT NULL,
     user_id         VARCHAR(20) NOT NULL,
     last_message_id VARCHAR(20) NOT NULL,
+    last_task_id    VARCHAR(20),
+    version         BIGINT      NOT NULL DEFAULT 0,
     content         TEXT        NOT NULL,
     create_time     TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     update_time     TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     deleted         SMALLINT    DEFAULT 0
 );
 CREATE INDEX idx_conv_user ON t_conversation_summary (conversation_id, user_id);
+CREATE UNIQUE INDEX uk_conversation_summary_active ON t_conversation_summary (conversation_id, user_id) WHERE deleted = 0;
 COMMENT ON TABLE t_conversation_summary IS '会话摘要表（与消息表分离存储）';
 
 CREATE TABLE t_message (
@@ -72,6 +75,7 @@ CREATE TABLE t_message (
     content           TEXT        NOT NULL,
     thinking_content  TEXT,
     thinking_duration INTEGER,
+    sources           JSONB NOT NULL DEFAULT '[]'::jsonb,
     create_time       TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     update_time       TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     deleted           SMALLINT    DEFAULT 0
@@ -80,12 +84,39 @@ CREATE INDEX idx_conversation_user_time ON t_message (conversation_id, user_id, 
 CREATE INDEX idx_conversation_summary ON t_message (conversation_id, user_id, create_time);
 COMMENT ON TABLE t_message IS '会话消息记录表';
 
+CREATE TABLE t_chat_task (
+    id                   VARCHAR(20) NOT NULL PRIMARY KEY,
+    user_id              VARCHAR(20) NOT NULL,
+    conversation_id      VARCHAR(20) NOT NULL,
+    request_id           VARCHAR(64) NOT NULL,
+    request_fingerprint  VARCHAR(64) NOT NULL,
+    kb_id                VARCHAR(20),
+    user_message_id      VARCHAR(20) NOT NULL REFERENCES t_message(id),
+    assistant_message_id VARCHAR(20) NOT NULL REFERENCES t_message(id),
+    status               VARCHAR(16) NOT NULL CHECK (status IN ('RUNNING', 'SUCCESS', 'FAILED', 'CANCELLED')),
+    error_code           VARCHAR(32),
+    error_message        VARCHAR(255),
+    deadline_at          TIMESTAMP NOT NULL,
+    finished_at          TIMESTAMP,
+    create_time          TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    update_time          TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT uk_chat_task_request UNIQUE (user_id, request_id),
+    CONSTRAINT uk_chat_task_answer UNIQUE (assistant_message_id),
+    CONSTRAINT fk_chat_task_conversation FOREIGN KEY (conversation_id, user_id)
+        REFERENCES t_conversation(conversation_id, user_id),
+    CONSTRAINT ck_chat_task_finished CHECK ((status = 'RUNNING') = (finished_at IS NULL))
+);
+CREATE UNIQUE INDEX uk_chat_task_running ON t_chat_task (conversation_id, user_id) WHERE status = 'RUNNING';
+CREATE INDEX idx_chat_task_deadline ON t_chat_task (deadline_at) WHERE status = 'RUNNING';
+CREATE INDEX idx_chat_task_conversation ON t_chat_task (conversation_id, user_id, create_time);
+
 CREATE TABLE t_message_feedback (
     id              VARCHAR(20)       NOT NULL PRIMARY KEY,
     message_id      VARCHAR(20)       NOT NULL,
     conversation_id VARCHAR(20)  NOT NULL,
     user_id         VARCHAR(20)  NOT NULL,
     vote            SMALLINT     NOT NULL,
+    event_version   BIGINT       NOT NULL DEFAULT 0,
     reason          VARCHAR(255),
     comment         VARCHAR(1024),
     create_time     TIMESTAMP  NOT NULL,
@@ -337,6 +368,8 @@ CREATE TABLE t_intent_node (
     description           VARCHAR(512),
     examples              TEXT,
     collection_name       VARCHAR(128),
+    collection_names      JSONB NOT NULL DEFAULT '[]'::jsonb,
+    require_confirm       SMALLINT NOT NULL DEFAULT 0,
     top_k                 INTEGER,
     mcp_tool_id           VARCHAR(128),
     kind                  SMALLINT     NOT NULL DEFAULT 0,
@@ -351,6 +384,8 @@ CREATE TABLE t_intent_node (
     update_time           TIMESTAMP  NOT NULL DEFAULT CURRENT_TIMESTAMP,
     deleted               SMALLINT     NOT NULL DEFAULT 0
 );
+CREATE UNIQUE INDEX uk_intent_code_active ON t_intent_node(intent_code) WHERE deleted=0;
+CREATE INDEX idx_intent_parent ON t_intent_node(parent_code) WHERE deleted=0;
 COMMENT ON TABLE t_intent_node IS '意图树节点配置表';
 
 CREATE TABLE t_query_term_mapping (
@@ -506,7 +541,7 @@ CREATE TABLE t_knowledge_vector (
     collection_name VARCHAR(64) NOT NULL,
     content         TEXT,
     metadata        JSONB,
-    embedding       vector(1536)
+    embedding       vector(768)
 );
 
 CREATE INDEX idx_kv_collection_name ON t_knowledge_vector (collection_name);

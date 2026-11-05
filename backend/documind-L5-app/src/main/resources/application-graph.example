@@ -1,0 +1,12 @@
+# 合并到现有 rag 下；采用 Ragent 的共享 LightRAG 实例与文档级同步。
+rag:
+  graph:
+    type: ${GRAPH_TYPE:none}
+    lightrag:
+      base-url: ${GRAPH_BASE_URL:http://127.0.0.1:9621}
+      api-key: ${GRAPH_API_KEY:}
+      query-mode: ${GRAPH_QUERY_MODE:hybrid}
+    embedding-model: ${GRAPH_EMBEDDING_MODEL:}
+    retrieval-enabled: ${GRAPH_RETRIEVAL_ENABLED:false}
+    retrieval-top-k: ${GRAPH_RETRIEVAL_TOP_K:20}
+    retrieval-timeout-ms: ${GRAPH_RETRIEVAL_TIMEOUT_MS:15000}

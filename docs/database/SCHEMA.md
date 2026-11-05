@@ -289,7 +289,7 @@ t_knowledge_document ──┬── t_knowledge_chunk            (1:N)
 | collection_name | VARCHAR(64) | Collection 名称（= 知识库） |
 | content | TEXT | 分块文本 |
 | metadata | JSONB | 元数据（kb_id, doc_id 等） |
-| embedding | vector(1536) | 向量（1536 维） |
+| embedding | vector(768) | 向量（768 维） |
 
 > 索引：HNSW (余弦相似度) + metadata GIN
 
@@ -486,7 +486,7 @@ t_sample_question（独立，全局示例问题）
 | 软删 | deleted 字段（SMALLINT，0=正常，1=删除） |
 | 时间戳 | create_time / update_time（TIMESTAMP） |
 | JSON 支持 | JSONB（高效存储与查询） |
-| 向量维度 | 1536（OpenAI embedding） |
+| 向量维度 | 768（当前默认配置） |
 
 ---
 

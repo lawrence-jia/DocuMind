@@ -34,6 +34,11 @@
             <artifactId>documind-L2-kb</artifactId>
         </dependency>
 
+        <dependency>
+            <groupId>com.documind</groupId>
+            <artifactId>documind-L3-rag</artifactId>
+        </dependency>
+
         <!-- Web 支持 -->
         <dependency>
             <groupId>org.springframework.boot</groupId>

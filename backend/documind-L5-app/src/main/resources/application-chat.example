@@ -1,0 +1,16 @@
+ai:
+  chat:
+    default-model: ${CHAT_MODEL_ID:custom-chat}
+    candidates:
+      - id: ${CHAT_MODEL_ID:custom-chat}
+        protocol: ${CHAT_PROTOCOL:openai-compatible}
+        url: ${CHAT_API_BASE_URL:}
+        api-key: ${CHAT_API_KEY:}
+        model: ${CHAT_MODEL_NAME:}
+        enabled: ${CHAT_MODEL_ENABLED:false}
+        connect-timeout-seconds: 10
+        read-timeout-seconds: 60
+        call-timeout-seconds: 240
+        max-tokens-field: max_tokens
+        max-event-bytes: 262144
+        max-response-bytes: 8388608

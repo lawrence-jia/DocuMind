@@ -1,5 +1,6 @@
 package com.documind.app;
 
+import com.mzt.logapi.starter.annotation.EnableLogRecord;
 import org.mybatis.spring.annotation.MapperScan;
 import org.springframework.boot.SpringApplication;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
@@ -11,10 +12,14 @@ import org.springframework.scheduling.annotation.EnableScheduling;
  * <p>{@code DocumindApplication} 是 Spring Boot 的入口类，也是所有 Bean 的「装配中心」。
  * 通过 {@code mvn spring-boot:run} 或直接运行 {@code main} 方法即可启动整个后端服务。
  */
+@EnableLogRecord(tenant = "documind", proxyTargetClass = true)
 @EnableScheduling
 @MapperScan(basePackages = {
         "com.documind.identity.dao.mapper",
-        "com.documind.kb.dao.mapper"
+        "com.documind.kb.dao.mapper",
+        "com.documind.rag.dao.mapper",
+        "com.documind.repository.audit.dao.mapper",
+        "com.documind.console.sample.dao.mapper"
 })
 @SpringBootApplication(scanBasePackages = "com.documind")
 public class DocumindApplication {

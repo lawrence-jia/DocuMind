@@ -31,6 +31,10 @@
         </dependency>
         <dependency>
             <groupId>com.documind</groupId>
+            <artifactId>documind-L3-rag</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>com.documind</groupId>
             <artifactId>documind-L4-console</artifactId>
         </dependency>
 
