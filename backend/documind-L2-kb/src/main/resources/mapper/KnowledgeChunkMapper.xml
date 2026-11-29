@@ -39,15 +39,39 @@
         SELECT id,doc_id,kb_id,content,doc_name,file_type,source_locators,embedding &lt;=> CAST(#{vector} AS vector) AS distance
         FROM eligible ORDER BY distance,id LIMIT #{limit}
     </select>
-    <!-- PostgreSQL full-text rank; deliberately not labelled BM25 or cosine distance. -->
+    <resultMap id="termDocFreq" type="com.documind.kb.dao.mapper.KnowledgeChunkMapper$TermDocFreq">
+        <constructor>
+            <arg column="term" javaType="string"/>
+            <arg column="doc_count" javaType="_long"/>
+        </constructor>
+    </resultMap>
+
+    <!-- Field-weighted PostgreSQL GIN recall (A: title, B: heading, C: body) fed into Java BM25F. -->
     <select id="searchKeywords" resultMap="vectorHit">
         SELECT c.id,c.doc_id,c.kb_id,<include refid="displayContent"/> AS content,
                c.source_locators::text AS source_locators,d.doc_name,d.file_type,
-               ts_rank_cd(c.search_vector,documind_keyword_query(#{question})) AS distance
+               ts_rank_cd('{0.1, 0.2, 0.4, 1.0}', c.search_vector, documind_keyword_query(#{question})) AS distance
         <include refid="scope"/>
         WHERE <include refid="eligible"/> AND kb.keyword_enabled=TRUE AND c.chunk_type&lt;&gt;'parent_text'
           AND c.search_vector @@ documind_keyword_query(#{question})
         ORDER BY distance DESC,c.id LIMIT #{limit}
+    </select>
+    <select id="countEligibleKeywordChunks" resultType="long">
+        SELECT count(*)
+        <include refid="scope"/>
+        WHERE <include refid="eligible"/> AND kb.keyword_enabled=TRUE AND c.chunk_type&lt;&gt;'parent_text'
+    </select>
+    <select id="countKeywordTermDocs" resultMap="termDocFreq">
+        WITH query_terms(term) AS (
+            VALUES
+            <foreach collection="terms" item="term" separator=",">(#{term})</foreach>
+        )
+        SELECT q.term,
+               (SELECT count(*)
+                <include refid="scope"/>
+                WHERE <include refid="eligible"/> AND kb.keyword_enabled=TRUE AND c.chunk_type&lt;&gt;'parent_text'
+                  AND c.search_vector @@ to_tsquery('simple', quote_literal(q.term))) AS doc_count
+        FROM query_terms q
     </select>
     <select id="searchEntities" resultMap="vectorHit">
         WITH matches AS (

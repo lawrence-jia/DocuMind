@@ -68,7 +68,7 @@ class MapperMigrationPostgresTest {
                         new ClassPathResource("db/migration/V4__parser_engine_registry.sql"),
                         new ClassPathResource(
                                 "db/migration/V5__resource_catalog_and_chat_attachments.sql"),
-                        new ClassPathResource("db/migration/V6__document_processing_and_image_enrichment.sql"), new ClassPathResource("db/migration/V7__adaptive_chunking_and_retrieval_context.sql"),new ClassPathResource("db/migration/V8__canonical_chunk_context_body.sql"),new ClassPathResource("db/migration/V9__post_chunk_workflow.sql"))
+                        new ClassPathResource("db/migration/V6__document_processing_and_image_enrichment.sql"), new ClassPathResource("db/migration/V7__adaptive_chunking_and_retrieval_context.sql"),new ClassPathResource("db/migration/V8__canonical_chunk_context_body.sql"),new ClassPathResource("db/migration/V9__post_chunk_workflow.sql"),new ClassPathResource("db/migration/V10__sag2_lexical_search_upgrade.sql"))
                 .execute(source);
         jdbc = new JdbcTemplate(source);
         transactions = new DataSourceTransactionManager(source);

@@ -172,6 +172,9 @@ public class RagRetrievalService {
                     limit, cancelled, queryVectors));
         }
         var ranked = rerank(List.copyOf(questions), fuseChannels(channels, 600), cancelled);
+        if (properties.isDppDiversityEnabled()) {
+            ranked = LocalDppReranker.rank(ranked, RagEvidence::content, resultLimit);
+        }
         var finalists = ranked.stream().limit(resultLimit).toList();
         return expand(scopes, finalists, cancelled).stream()
                 .filter(item -> item.content() != null && !item.content().isBlank()).toList();

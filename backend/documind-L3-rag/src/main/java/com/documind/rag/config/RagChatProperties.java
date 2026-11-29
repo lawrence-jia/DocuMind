@@ -25,6 +25,7 @@ public class RagChatProperties {
     @Min(1) @Max(5) private int maxSearchQuestions = 3;
     private boolean queryRewriteEnabled = true;
     private boolean summaryEnabled = true;
+    private boolean dppDiversityEnabled = true;
     @Min(1) @Max(3600) private int taskTimeoutSeconds = 300;
     @Min(1000) @Max(3_600_000) private long recoveryIntervalMs = 60_000;
     @Min(1) @Max(32) private int maxConcurrentTasks = 4;

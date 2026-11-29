@@ -35,9 +35,59 @@ public class PgKnowledgeVectorSearchService implements KnowledgeVectorSearchServ
                 || question.isBlank()
                 || topK < 1
                 || topK > 200) throw new ClientException("全文检索参数不合法");
-        return chunks.searchKeywords(collectionName, question, topK).stream()
-                .map(row -> lexicalHit(row, "keyword"))
+        int candidateLimit = Math.min(200, Math.max(topK * 5, 50));
+        var rows = chunks.searchKeywords(collectionName, question, candidateLimit);
+        if (rows == null || rows.isEmpty()) {
+            return List.of();
+        }
+        if (rows.size() == 1) {
+            return List.of(lexicalHit(rows.get(0), "keyword"));
+        }
+        List<String> queryTerms = Sag2LexicalTokenizer.tokenizeQuery(question);
+        long totalDocs = 0L;
+        var docFrequencies = new java.util.HashMap<String, Long>();
+        if (!queryTerms.isEmpty()) {
+            totalDocs = chunks.countEligibleKeywordChunks(collectionName);
+            var dfRows = chunks.countKeywordTermDocs(collectionName, queryTerms);
+            if (dfRows != null) {
+                for (var df : dfRows) {
+                    if (df != null && df.term() != null) {
+                        docFrequencies.put(df.term(), df.docCount());
+                    }
+                }
+            }
+        }
+        var candidates =
+                rows.stream()
+                        .map(
+                                row -> {
+                                    String[] split = splitHeadingAndBody(row.content());
+                                    return new Sag2Bm25Scorer.Candidate<>(
+                                            row,
+                                            row.docName(),
+                                            split[0],
+                                            split[1],
+                                            row.distance());
+                                })
+                        .toList();
+        return Sag2Bm25Scorer.rank(question, candidates, totalDocs, docFrequencies).stream()
+                .limit(topK)
+                .map(scored -> lexicalHit(scored.payload(), "keyword", scored.score()))
                 .toList();
+    }
+
+    private static String[] splitHeadingAndBody(String displayContent) {
+        if (displayContent == null || displayContent.isEmpty()) {
+            return new String[] {"", ""};
+        }
+        int sep = displayContent.indexOf("\n\n");
+        if (sep > 0) {
+            String first = displayContent.substring(0, sep);
+            if (first.startsWith("#") || first.contains("\n#")) {
+                return new String[] {first, displayContent.substring(sep + 2)};
+            }
+        }
+        return new String[] {"", displayContent};
     }
 
     @Override
@@ -54,6 +104,10 @@ public class PgKnowledgeVectorSearchService implements KnowledgeVectorSearchServ
     }
 
     private Hit lexicalHit(KnowledgeChunkMapper.VectorHit row, String type) {
+        return lexicalHit(row, type, row.distance());
+    }
+
+    private Hit lexicalHit(KnowledgeChunkMapper.VectorHit row, String type, double score) {
         return new Hit(
                 row.id(),
                 row.docId(),
@@ -64,7 +118,7 @@ public class PgKnowledgeVectorSearchService implements KnowledgeVectorSearchServ
                 row.fileType(),
                 locators(row.sourceLocators()),
                 type,
-                row.distance(),
+                score,
                 List.of(row.id()),
                 List.of(row.id()));
     }
