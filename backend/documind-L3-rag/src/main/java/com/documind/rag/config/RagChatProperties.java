@@ -13,7 +13,7 @@ import org.springframework.validation.annotation.Validated;
 public class RagChatProperties {
     @Min(1) @Max(200) private int topK = 5;
     /** 余弦距离越小越相似；这是筛选阈值，不是相似度分数。 */
-    @DecimalMin("0.0") @DecimalMax("2.0") private double maxDistance = 0.35;
+    @DecimalMin("0.0") @DecimalMax("2.0") private double maxDistance = 0.75;
     /** 证据正文按 Unicode 码点计预算，不能当成精确 Token 数。 */
     @Min(1) @Max(100_000) private int maxContextChars = 6000;
     @Min(1) @Max(32_768) private int maxOutputTokens = 1024;
