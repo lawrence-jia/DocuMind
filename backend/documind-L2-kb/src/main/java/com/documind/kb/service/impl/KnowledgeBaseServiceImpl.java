@@ -45,8 +45,8 @@ import java.util.stream.Collectors;
 @Slf4j
 @RequiredArgsConstructor
 public class KnowledgeBaseServiceImpl implements KnowledgeBaseService {
-    @org.springframework.beans.factory.annotation.Autowired
-    private BizChangeLogContext audit = new BizChangeLogContext(new com.fasterxml.jackson.databind.ObjectMapper().findAndRegisterModules());
+    @org.springframework.beans.factory.annotation.Autowired private com.documind.kb.ingestion.IngestionPolicy ingestionPolicy;
+    private final BizChangeLogContext audit;
 
     private final KnowledgeBaseMapper knowledgeBaseMapper;
     private final KnowledgeDocumentMapper knowledgeDocumentMapper;
@@ -62,20 +62,20 @@ public class KnowledgeBaseServiceImpl implements KnowledgeBaseService {
 
     @Override
     @Transactional(propagation = Propagation.NOT_SUPPORTED)
-    @LogRecord(type="KNOWLEDGE_BASE", subType="CREATE", bizNo="{{#_ret}}", success="CREATE KNOWLEDGE_BASE", fail="业务操作失败", extra=BizChangeLogContext.SNAPSHOT_EXPRESSION)
+    @LogRecord(type="KNOWLEDGE_BASE", subType="CREATE", bizNo="{{#_ret}}", success="创建知识库", fail="业务操作失败", extra=BizChangeLogContext.SNAPSHOT_EXPRESSION)
     public String create(KnowledgeBaseCreateDTO requestParam) {
         String name = normalizeName(requestParam.getName());
         String collection = requestParam.getCollectionName() == null ? "" : requestParam.getCollectionName().trim();
         if (!collection.matches("[a-z0-9][a-z0-9_]{0,63}")) {
             throw new ClientException("Collection 须为 1～64 位小写字母、数字或下划线，首位不能是下划线");
         }
-        var model = resolveModel(requestParam.getEmbeddingModel());
+        var model = Boolean.FALSE.equals(requestParam.getVectorEnabled()) && !StringUtils.hasText(requestParam.getEmbeddingModel()) ? null : resolveModel(requestParam.getEmbeddingModel());
         requireUniqueName(name, null);
         if (knowledgeBaseMapper.countReservedCollection(collection) > 0) {
             throw new ClientException("Collection 已使用，删除后也不可复用，请使用新名称");
         }
         KnowledgeBaseDO kb = KnowledgeBaseDO.builder().name(name).collectionName(collection)
-                .embeddingModel(model.candidate().getId()).createdBy(UserContext.getUsername())
+                .vectorEnabled(!Boolean.FALSE.equals(requestParam.getVectorEnabled())).keywordEnabled(!Boolean.FALSE.equals(requestParam.getKeywordEnabled())).enrichmentConfig(requestParam.getEnrichmentConfig()==null?null:ingestionPolicy.normalize(requestParam.getEnrichmentConfig())).embeddingModel(model==null?null:model.candidate().getId()).createdBy(UserContext.getUsername())
                 .updatedBy(UserContext.getUsername()).deleted(0).initStatus("initializing").nextInitTime(new java.util.Date()).build();
         try {
             // 预检查给出友好提示，数据库唯一约束负责并发竞争的最终判定。
@@ -92,12 +92,12 @@ public class KnowledgeBaseServiceImpl implements KnowledgeBaseService {
 
     @Override
     @Transactional(rollbackFor = Exception.class)
-    @LogRecord(type="KNOWLEDGE_BASE", subType="UPDATE", bizNo="{{#kbId}}", success="UPDATE KNOWLEDGE_BASE", fail="业务操作失败", extra=BizChangeLogContext.SNAPSHOT_EXPRESSION)
+    @LogRecord(type="KNOWLEDGE_BASE", subType="UPDATE", bizNo="{{#kbId}}", success="修改知识库", fail="业务操作失败", extra=BizChangeLogContext.SNAPSHOT_EXPRESSION)
     public void rename(String kbId, KnowledgeBaseUpdateDTO requestParam) {
         KnowledgeBaseDO kb = lockKnowledgeBase(kbId);
         var auditBefore = BeanUtil.copyProperties(kb, KnowledgeBaseDO.class);
         if ("initializing".equals(kb.getInitStatus())) throw new ClientException("知识库正在初始化，请稍后重试");
-        if (requestParam.getName() == null && requestParam.getEmbeddingModel() == null) {
+        if (requestParam.getName() == null && requestParam.getEmbeddingModel() == null && requestParam.getVectorEnabled()==null && requestParam.getKeywordEnabled()==null && requestParam.getEnrichmentConfig()==null) {
             throw new ClientException("请提供需要修改的名称或 Embedding 模型");
         }
         String name = requestParam.getName() == null ? kb.getName() : normalizeName(requestParam.getName());
@@ -106,13 +106,19 @@ public class KnowledgeBaseServiceImpl implements KnowledgeBaseService {
             var selected = resolveModel(requestParam.getEmbeddingModel());
             if (!models.matches(kb.getEmbeddingModel(), selected.candidate())) {
                 long running = knowledgeDocumentMapper.selectCount(Wrappers.lambdaQuery(KnowledgeDocumentDO.class)
-                        .eq(KnowledgeDocumentDO::getKbId, kbId).eq(KnowledgeDocumentDO::getStatus, "running"));
+                        .eq(KnowledgeDocumentDO::getKbId, kbId).in(KnowledgeDocumentDO::getStatus, "running","finalizing"));
                 if (running > 0 || knowledgeBaseMapper.hasIndexedData(kbId, kb.getCollectionName())) {
                     throw new ClientException("知识库已有分块/向量或正在处理文档，不能更换 Embedding 模型");
                 }
             }
             kb.setEmbeddingModel(selected.candidate().getId());
         }
+        boolean settings=requestParam.getVectorEnabled()!=null||requestParam.getKeywordEnabled()!=null||requestParam.getEnrichmentConfig()!=null;
+        if(settings&&knowledgeDocumentMapper.selectCount(Wrappers.lambdaQuery(KnowledgeDocumentDO.class).eq(KnowledgeDocumentDO::getKbId,kbId).in(KnowledgeDocumentDO::getStatus,"running","finalizing"))>0)throw new ClientException("文档正在处理，暂不能修改处理配置");
+        if(requestParam.getVectorEnabled()!=null)kb.setVectorEnabled(requestParam.getVectorEnabled());
+        if(requestParam.getKeywordEnabled()!=null)kb.setKeywordEnabled(requestParam.getKeywordEnabled());
+        if(requestParam.getEnrichmentConfig()!=null)kb.setEnrichmentConfig(ingestionPolicy.normalize(requestParam.getEnrichmentConfig()));
+        if(!Boolean.FALSE.equals(kb.getVectorEnabled())&&!StringUtils.hasText(kb.getEmbeddingModel()))throw new ClientException("向量索引需要配置 Embedding 模型");
         kb.setName(name);
         kb.setUpdatedBy(UserContext.getUsername());
         try { knowledgeBaseMapper.updateById(kb); }
@@ -147,7 +153,7 @@ public class KnowledgeBaseServiceImpl implements KnowledgeBaseService {
     }
 
     @Override
-    @LogRecord(type="KNOWLEDGE_BASE", subType="DELETE", bizNo="{{#kbId}}", success="DELETE KNOWLEDGE_BASE", fail="业务操作失败", extra=BizChangeLogContext.SNAPSHOT_EXPRESSION)
+    @LogRecord(type="KNOWLEDGE_BASE", subType="DELETE", bizNo="{{#kbId}}", success="删除知识库", fail="业务操作失败", extra=BizChangeLogContext.SNAPSHOT_EXPRESSION)
     public void delete(String kbId) {
         KnowledgeBaseDO kbDO = knowledgeBaseMapper.selectById(kbId);
         if (kbDO == null || kbDO.getDeleted() != null && kbDO.getDeleted() == 1) {

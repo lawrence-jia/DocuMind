@@ -24,11 +24,11 @@ export function Header({ onToggleSidebar }: HeaderProps) {
             size="icon"
             onClick={onToggleSidebar}
             aria-label="切换侧边栏"
-            className="text-gray-500 hover:bg-gray-100 lg:hidden"
+            className="text-muted-foreground hover:bg-secondary lg:hidden"
           >
             <Menu className="h-5 w-5" />
           </Button>
-          <p className="chat-header__title text-[13px] font-medium text-slate-600">
+          <p className="chat-header__title text-[13px] font-medium text-muted-foreground">
             {currentSession?.title || "知识对话"}
           </p>
         </div>

@@ -30,10 +30,8 @@ class TransactionMessageTest {
     record Body(String taskId, long version) { }
 
     @BeforeEach void setup() {
-        listener = new DelegatingTransactionListener();
         transactions = mock(PlatformTransactionManager.class);
-        ReflectionTestUtils.setField(listener, "transactionManager", transactions);
-        ReflectionTestUtils.setField(listener, "objectMapper", json);
+        listener = new DelegatingTransactionListener(transactions, json);
         template = mock(RocketMQTemplate.class);
         producer = new RocketMQProducerAdapter(template, listener);
     }

@@ -34,8 +34,9 @@ public class PgVectorStoreService implements VectorStoreService {
     private final ObjectMapper objectMapper;
 
     /**
-     * 插入全新的分块索引。输入必须已经携带 embedding，主键冲突由数据库拒绝。
-     * 用于人工新增等不允许覆盖旧索引的场景；恢复或编辑索引使用 updateChunk。
+     * 【业务流程: 批量向量数据持久化】
+     * 采用底层 JdbcTemplate 进行 BatchUpdate 批处理，
+     * 通过 ?::jsonb 与 ?::vector 原生绑定类型转换，确保高并发写入性能与 SQL 防注入。
      */
     @Override
     public void indexDocumentChunks(String collectionName, String docId, List<VectorChunk> chunks) {

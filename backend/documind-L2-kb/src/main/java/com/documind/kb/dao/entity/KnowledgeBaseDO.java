@@ -12,7 +12,7 @@ import java.util.Date;
 @NoArgsConstructor
 @AllArgsConstructor
 @Builder
-@TableName("t_knowledge_base")
+@TableName(value="t_knowledge_base",autoResultMap=true)
 public class KnowledgeBaseDO {
     @TableId(type = IdType.ASSIGN_ID)
     private String id;
@@ -26,6 +26,11 @@ public class KnowledgeBaseDO {
      * 嵌入模型标识，如：qwen3-embedding:8b-fp16
      */
     private String embeddingModel;
+    @Builder.Default private Boolean vectorEnabled=true;
+    @Builder.Default private Boolean keywordEnabled=true;
+    private String storageScopeId;
+    @TableField(typeHandler=com.documind.foundation.database.JsonbTypeHandler.class)
+    private String enrichmentConfig;
 
     /**
      * Milvus Collection 名称（创建后禁止修改）

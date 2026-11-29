@@ -12,6 +12,9 @@ export function sourcePreviewMime(type?: string | null): string | null {
   switch (type?.toLowerCase()) {
     case "pdf": return "application/pdf";
     case "png": return "image/png";
+    case "gif": return "image/gif";
+    case "webp": return "image/webp";
+    case "bmp": return "image/bmp";
     case "jpg": case "jpeg": return "image/jpeg";
     default: return null;
   }

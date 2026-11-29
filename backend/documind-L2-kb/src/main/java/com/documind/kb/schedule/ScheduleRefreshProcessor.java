@@ -29,7 +29,7 @@ public class ScheduleRefreshProcessor {
     private final ScheduleStateManager stateManager;
     private final KnowledgeDocumentTaskService taskService;
     private final KnowledgeFileCleanupJob cleanup;
-    private final com.documind.doc.parser.TikaDocumentParser documentParser;
+    private final com.documind.doc.parser.DocumentExtractor documentParser;
     private final ConcurrentHashMap<String, Running> running = new ConcurrentHashMap<>();
 
     public void process(ScheduleLockLease lease) {
@@ -55,9 +55,10 @@ public class ScheduleRefreshProcessor {
                 if (kb == null) throw new ClientException("知识库不存在");
                 String key = stateManager.stage(lease, started.execution().getId(), kb.getCollectionName(), fetched);
                 com.documind.repository.storage.dto.StoredFileDTO stored;
-                try (var stream = org.apache.tika.io.TikaInputStream.get(fetched.tempFile())) {
-                    String mime = documentParser.detectSupportedType(stream);
+                try (var stream = new java.io.BufferedInputStream(java.nio.file.Files.newInputStream(fetched.tempFile()))) {
+                    String mime = documentParser.detectSupportedType(stream, fetched.fileName(), document.getParserEngine());
                     stored = fileStorageService.uploadAtKey(key, stream, fetched.size(), fetched.fileName(), mime);
+                    stored.setContentHash(fetched.contentHash());
                 }
                 task = taskService.prepare(document, "system");
                 task.setTaskId(started.execution().getId());

@@ -1,0 +1,12 @@
+{
+  "postgres_container": "documind-postgres",
+  "database": "documind",
+  "database_user": "postgres",
+  "rustfs_container": "documind-rustfs",
+  "backend_container": "documind-backend",
+  "backend_host": "localhost",
+  "backend_port": 9090,
+  "output_dir": ".backups",
+  "retention_days": 14,
+  "docker_bin": "docker"
+}

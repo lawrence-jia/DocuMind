@@ -1,3 +1,4 @@
+import { DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import * as React from "react";
 import { useNavigate, useParams } from "react-router-dom";
 
@@ -24,11 +25,14 @@ export function ChatPage() {
     createSession,
     disposeChat,
     knowledgeBases,
-    selectedKnowledgeBaseId,
+    selectedKnowledgeBaseIds,
+    directChat,
     knowledgeBasesLoading,
     knowledgeBasesError,
     fetchKnowledgeBases,
-    selectKnowledgeBase
+    toggleKnowledgeBase,
+    clearKnowledgeBases,
+    enableDirectChat
   } = useChatStore();
   const showWelcome = messages.length === 0 && !isLoading;
   const [sessionsReady, setSessionsReady] = React.useState(false);
@@ -106,17 +110,30 @@ export function ChatPage() {
       <div className="flex h-full bg-background">
         <div className="flex min-w-0 flex-1 flex-col">
         <div className="mx-auto flex w-full max-w-[800px] items-center gap-2 px-5 pt-3 text-sm sm:px-8">
-          <label htmlFor="chat-knowledge-base" className="shrink-0 text-muted-foreground">知识库</label>
-          <select
-            id="chat-knowledge-base"
-            value={selectedKnowledgeBaseId == null ? "" : String(selectedKnowledgeBaseId)}
-            onChange={(event) => selectKnowledgeBase(event.target.value)}
-            disabled={knowledgeBasesLoading || isStreaming}
-            className="min-w-0 rounded-md border border-border bg-background px-2 py-1 text-sm"
-          >
-            <option value="">{knowledgeBasesLoading ? "加载中…" : "自动路由（按意图匹配）"}</option>
-            {knowledgeBases.map((kb) => <option key={String(kb.id)} value={String(kb.id)}>{kb.name}</option>)}
-          </select>
+          <span className="shrink-0 text-muted-foreground">知识库</span>
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <button type="button" disabled={knowledgeBasesLoading || isStreaming} aria-label="选择检索知识库"
+                className="rounded-md border border-border bg-background px-3 py-1.5 text-sm disabled:opacity-50">
+                {knowledgeBasesLoading ? "加载中…" : selectedKnowledgeBaseIds.length
+                  ? `已选 ${selectedKnowledgeBaseIds.length} 个知识库` : directChat ? "直接对话" : "自动路由"}
+              </button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="start" className="max-h-72 min-w-56 overflow-y-auto">
+              <DropdownMenuItem onSelect={clearKnowledgeBases}>自动路由</DropdownMenuItem>
+              <DropdownMenuItem onSelect={enableDirectChat}>直接对话</DropdownMenuItem>
+              <DropdownMenuSeparator />
+              {knowledgeBases.map(kb => {
+                const id = String(kb.id);
+                const checked = selectedKnowledgeBaseIds.includes(id);
+                return <DropdownMenuCheckboxItem key={id} checked={checked}
+                  disabled={!checked && selectedKnowledgeBaseIds.length >= 6}
+                  onSelect={event => event.preventDefault()} onCheckedChange={() => toggleKnowledgeBase(id)}>
+                  {kb.name}
+                </DropdownMenuCheckboxItem>;
+              })}
+            </DropdownMenuContent>
+          </DropdownMenu>
           {knowledgeBasesError ? <button type="button" onClick={() => void fetchKnowledgeBases()} className="text-xs text-rose-600" title={knowledgeBasesError}>加载失败，重试</button> : null}
           {!isStreaming && messages.some((message) => message.status === "streaming") ? (
             <button type="button" onClick={() => void refreshCurrentSession()} disabled={isLoading} className="shrink-0 text-xs text-muted-foreground" aria-label="刷新消息状态">刷新后台状态</button>

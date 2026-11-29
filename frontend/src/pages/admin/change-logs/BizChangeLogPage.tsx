@@ -1,3 +1,9 @@
+import { getAuditPolicy, exportAuditLogs, type AuditPolicy, type BizChangeLogQuery } from "@/services/bizChangeLogService";
+import { useAuthStore } from "@/stores/authStore";
+import { ResourceError } from "@/components/common/ResourceError";
+import { useResourceRequest } from "@/hooks/useResourceRequest";
+import { useDefaultPageSize } from "@/hooks/useDefaultPageSize";
+import { OPERATION_OPTIONS } from "@/services/auditOperations";
 import { useEffect, useMemo, useState } from "react";
 import {
   Boxes,
@@ -56,8 +62,8 @@ const PAGE_SIZE_OPTIONS = [10, 20, 50];
 const ALL_VALUE = "__all__";
 
 const FILTER_SELECT_TRIGGER_CLASS =
-  "h-10 border-slate-200 text-sm focus:ring-0 focus:ring-offset-0 focus-visible:ring-0 focus-visible:ring-offset-0 data-[state=open]:border-slate-200 data-[state=open]:ring-0";
-const FILTER_INPUT_CLASS = "h-10 border-slate-200 text-sm focus-visible:border-slate-200 focus-visible:ring-0 focus-visible:ring-offset-0";
+  "h-10 border-border text-sm focus:ring-0 focus:ring-offset-0 focus-visible:ring-0 focus-visible:ring-offset-0 data-[state=open]:border-border data-[state=open]:ring-0";
+const FILTER_INPUT_CLASS = "h-10 border-border text-sm focus-visible:border-border focus-visible:ring-0 focus-visible:ring-offset-0";
 
 const pad2 = (value: number) => String(value).padStart(2, "0");
 
@@ -97,14 +103,7 @@ const BIZ_TYPE_OPTIONS = [
   { value: "USER", label: "用户" }
 ];
 
-const OPERATION_OPTIONS = [
-  { value: "CREATE", label: "新增" },
-  { value: "UPDATE", label: "修改" },
-  { value: "DELETE", label: "删除" },
-  { value: "ENABLE", label: "启用" },
-  { value: "DISABLE", label: "禁用" },
-  { value: "RUN", label: "执行" }
-];
+
 
 type DetailTab = "diff" | "before" | "after" | "context";
 
@@ -129,15 +128,15 @@ const parseJson = (value?: string | null): unknown => {
 
 // 业务类型的图标与配色，让业务列更有辨识度也更大气
 const BIZ_TYPE_META: Record<string, { icon: LucideIcon; className: string }> = {
-  KNOWLEDGE_BASE: { icon: Database, className: "bg-[#EEF3F7] text-[#486C88]" },
-  KNOWLEDGE_DOCUMENT: { icon: FileText, className: "bg-[#f0f5ff] text-[#2F54EB]" },
-  KNOWLEDGE_CHUNK: { icon: Boxes, className: "bg-[#e6fffb] text-[#13C2C2]" },
-  INGESTION_PIPELINE: { icon: Workflow, className: "bg-[#FBF5E9] text-[#9D6B22]" },
-  INGESTION_TASK: { icon: ListChecks, className: "bg-[#fffbe6] text-[#D48806]" },
-  INTENT_TREE: { icon: Network, className: "bg-[#f9f0ff] text-[#722ED1]" },
-  QUERY_TERM_MAPPING: { icon: Tags, className: "bg-[#fff0f6] text-[#EB2F96]" },
-  SAMPLE_QUESTION: { icon: MessagesSquare, className: "bg-[#EFF6F0] text-[#28734C]" },
-  USER: { icon: User, className: "bg-[#fff2e8] text-[#FA541C]" }
+  KNOWLEDGE_BASE: { icon: Database, className: "bg-[var(--info-bg)] text-[var(--info)]" },
+  KNOWLEDGE_DOCUMENT: { icon: FileText, className: "bg-blue-50 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300" },
+  KNOWLEDGE_CHUNK: { icon: Boxes, className: "bg-teal-50 dark:bg-teal-950/40 text-teal-700 dark:text-teal-300" },
+  INGESTION_PIPELINE: { icon: Workflow, className: "bg-[var(--warning-bg)] text-[var(--warning)]" },
+  INGESTION_TASK: { icon: ListChecks, className: "bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300" },
+  INTENT_TREE: { icon: Network, className: "bg-purple-50 dark:bg-purple-950/40 text-purple-700 dark:text-purple-300" },
+  QUERY_TERM_MAPPING: { icon: Tags, className: "bg-pink-50 dark:bg-pink-950/40 text-pink-700 dark:text-pink-300" },
+  SAMPLE_QUESTION: { icon: MessagesSquare, className: "bg-[var(--success-bg)] text-[var(--success)]" },
+  USER: { icon: User, className: "bg-orange-50 dark:bg-orange-950/40 text-orange-700 dark:text-orange-300" }
 };
 
 // 操作类型使用语义化配色，与结果列的圆点样式区分开
@@ -145,29 +144,32 @@ const operationBadgeClass = (operationType?: string | null) => {
   switch (operationType) {
     case "CREATE":
     case "ENABLE":
-      return "border-[#BCD9C8] bg-[#EFF6F0] text-[#28734C]";
+      return "border-border bg-[var(--success-bg)] text-[var(--success)]";
+    case "PASSWORD":
+    case "TOGGLE":
     case "UPDATE":
-      return "border-[#C4D6E3] bg-[#EEF3F7] text-[#486C88]";
+      return "border-border bg-[var(--info-bg)] text-[var(--info)]";
     case "DELETE":
-      return "border-[#E8C6C0] bg-[#FCF0ED] text-[#B3473E]";
+      return "border-border bg-[var(--error-bg)] text-[var(--error)]";
     case "DISABLE":
-      return "border-[#DEDFD6] bg-[#FAF9F6] text-[#74776C]";
+      return "border-border bg-background text-muted-foreground";
+    case "PROCESS":
     case "RUN":
-      return "border-[#E9D6B6] bg-[#FBF5E9] text-[#9D6B22]";
+      return "border-[#E9D6B6] bg-[var(--warning-bg)] text-[var(--warning)]";
     default:
-      return "border-slate-200 bg-slate-50 text-slate-600";
+      return "border-border bg-muted text-muted-foreground";
   }
 };
 
 function BizTypeCell({ bizType }: { bizType?: string | null }) {
-  const meta = (bizType && BIZ_TYPE_META[bizType]) || { icon: Boxes, className: "bg-slate-100 text-slate-500" };
+  const meta = (bizType && BIZ_TYPE_META[bizType]) || { icon: Boxes, className: "bg-secondary text-muted-foreground" };
   const Icon = meta.icon;
   return (
     <div className="flex items-center gap-2.5">
       <span className={cn("flex h-8 w-8 shrink-0 items-center justify-center rounded-lg", meta.className)}>
         <Icon className="h-[18px] w-[18px]" />
       </span>
-      <span className="font-medium text-slate-700">{labelOf(BIZ_TYPE_OPTIONS, bizType)}</span>
+      <span className="font-medium text-foreground">{labelOf(BIZ_TYPE_OPTIONS, bizType)}</span>
     </div>
   );
 }
@@ -207,7 +209,7 @@ const isExpandable = (value: unknown): boolean =>
 // 按 JSON 值类型着色的标量渲染
 function JsonScalar({ value }: { value: unknown }) {
   if (value === null || value === undefined) {
-    return <span className="italic text-slate-400">null</span>;
+    return <span className="italic text-muted-foreground">null</span>;
   }
   if (typeof value === "string") {
     return <span className="whitespace-pre-wrap break-all text-emerald-700">{value === "" ? '""' : value}</span>;
@@ -218,7 +220,7 @@ function JsonScalar({ value }: { value: unknown }) {
   if (typeof value === "boolean") {
     return <span className="text-purple-600">{String(value)}</span>;
   }
-  return <span className="text-slate-700">{String(value)}</span>;
+  return <span className="text-foreground">{String(value)}</span>;
 }
 
 // 常规 JSON 树渲染，键值分明、嵌套缩进，字段里内嵌的 JSON 字符串也会递归展开
@@ -229,13 +231,13 @@ function JsonView({ data }: { data: unknown }) {
   }
   if (Array.isArray(value)) {
     if (value.length === 0) {
-      return <span className="text-slate-400">[]</span>;
+      return <span className="text-muted-foreground">[]</span>;
     }
     return (
-      <div className="space-y-1.5 border-l border-slate-200 pl-3">
+      <div className="space-y-1.5 border-l border-border pl-3">
         {value.map((item, index) => (
           <div key={index} className="flex gap-2">
-            <span className="shrink-0 text-slate-400">{index}</span>
+            <span className="shrink-0 text-muted-foreground">{index}</span>
             <div className="min-w-0 flex-1">
               <JsonView data={item} />
             </div>
@@ -246,7 +248,7 @@ function JsonView({ data }: { data: unknown }) {
   }
   const entries = Object.entries(value as Record<string, unknown>);
   if (entries.length === 0) {
-    return <span className="text-slate-400">{"{}"}</span>;
+    return <span className="text-muted-foreground">{"{}"}</span>;
   }
   return (
     <div className="space-y-1.5">
@@ -254,7 +256,7 @@ function JsonView({ data }: { data: unknown }) {
         const nested = isExpandable(normalizeJsonValue(val));
         return (
           <div key={key} className={nested ? "space-y-1" : "flex gap-2"}>
-            <span className="shrink-0 font-medium text-slate-500">{key}</span>
+            <span className="shrink-0 font-medium text-muted-foreground">{key}</span>
             <div className={nested ? "pl-3" : "min-w-0 flex-1"}>
               <JsonView data={val} />
             </div>
@@ -272,15 +274,15 @@ function ChangeDiffTable({ detail }: { detail: BizChangeLog | null }) {
   }, [detail?.changeDiff]);
 
   if (!detail) {
-    return <div className="py-8 text-center text-sm text-slate-500">请选择一条日志</div>;
+    return <div className="py-8 text-center text-sm text-muted-foreground">请选择一条日志</div>;
   }
 
   if (diffItems.length === 0) {
-    return <div className="py-8 text-center text-sm text-slate-500">没有字段差异</div>;
+    return <div className="py-8 text-center text-sm text-muted-foreground">没有字段差异</div>;
   }
 
   return (
-    <div className="max-h-[440px] overflow-auto rounded-lg border border-slate-200">
+    <div className="max-h-[440px] overflow-auto rounded-lg border border-border">
       <Table className="min-w-[760px]">
         <TableHeader>
           <TableRow>
@@ -292,7 +294,7 @@ function ChangeDiffTable({ detail }: { detail: BizChangeLog | null }) {
         <TableBody>
           {diffItems.map((item, index) => (
             <TableRow key={`${item.field || "field"}-${index}`}>
-              <TableCell className="font-mono text-xs text-slate-600">{item.field || "/"}</TableCell>
+              <TableCell className="font-mono text-xs text-muted-foreground">{item.field || "/"}</TableCell>
               <TableCell className="max-w-[260px] break-words font-mono text-xs">
                 <JsonView data={item.before} />
               </TableCell>
@@ -328,7 +330,7 @@ function CopyButton({ value, label = "复制" }: { value: string; label?: string
       onClick={handleCopy}
       title={label}
       aria-label={label}
-      className="h-7 gap-1.5 px-2 text-xs text-slate-500 hover:text-slate-800"
+      className="h-7 gap-1.5 px-2 text-xs text-muted-foreground hover:text-foreground"
     >
       {copied ? <Check className="h-3.5 w-3.5 text-emerald-600" /> : <Copy className="h-3.5 w-3.5" />}
       {copied ? "已复制" : label}
@@ -353,7 +355,7 @@ function JsonCodeBlock({ value }: { value?: string | null }) {
 
   if (!text) {
     return (
-      <div className="rounded-lg border border-dashed border-slate-200 py-12 text-center text-sm text-slate-400">
+      <div className="rounded-lg border border-dashed border-border py-12 text-center text-sm text-muted-foreground">
         暂无快照数据
       </div>
     );
@@ -363,9 +365,9 @@ function JsonCodeBlock({ value }: { value?: string | null }) {
   const byteSize = new Blob([text]).size;
 
   return (
-    <div className="overflow-hidden rounded-lg border border-slate-200 bg-white">
-      <div className="flex items-center justify-between border-b border-slate-200 px-3 py-1.5">
-        <span className="font-mono text-[11px] font-medium text-slate-400">
+    <div className="overflow-hidden rounded-lg border border-border bg-card">
+      <div className="flex items-center justify-between border-b border-border px-3 py-1.5">
+        <span className="font-mono text-[11px] font-medium text-muted-foreground">
           {"{}"} JSON · {lineCount} 行 · {formatBytes(byteSize)}
         </span>
         <CopyButton value={text} />
@@ -407,11 +409,11 @@ function ContextPanel({ detail }: { detail: BizChangeLog | null }) {
     ["User-Agent", detail.userAgent || "-"]
   ];
   return (
-    <div className="grid gap-2 rounded-lg border border-slate-200 p-4 text-sm">
+    <div className="grid gap-2 rounded-lg border border-border p-4 text-sm">
       {rows.map(([label, value]) => (
         <div key={label} className="grid grid-cols-[96px_1fr] gap-3">
-          <span className="text-slate-500">{label}</span>
-          <span className="min-w-0 break-words font-medium text-slate-800">{value}</span>
+          <span className="text-muted-foreground">{label}</span>
+          <span className="min-w-0 break-words font-medium text-foreground">{value}</span>
         </div>
       ))}
     </div>
@@ -419,8 +421,18 @@ function ContextPanel({ detail }: { detail: BizChangeLog | null }) {
 }
 
 export function BizChangeLogPage() {
+  const requests=useResourceRequest();
+  const [resourceError,setResourceError]=useState("");
+  const [policy,setPolicy]=useState<AuditPolicy|null>(null);
+  const [policyError,setPolicyError]=useState("");
+  const [exporting,setExporting]=useState(false);
+  const policyRequests=useResourceRequest();
+  const loadPolicy=async()=>{const ticket=policyRequests.begin();setPolicyError("");try{const value=await getAuditPolicy();if(policyRequests.current(ticket))setPolicy(value);}catch(e){if(policyRequests.current(ticket))setPolicyError(getErrorMessage(e,"保留策略读取失败"));}};
+  useEffect(()=>{void loadPolicy();},[]);
   const [pageNo, setPageNo] = useState(1);
-  const [pageSize, setPageSize] = useState(PAGE_SIZE_OPTIONS[0]);
+  const defaultPageSize=useDefaultPageSize();
+  const [pageSize, setPageSize] = useState<number>(defaultPageSize);
+  useEffect(() => { setPageSize(defaultPageSize); setPageNo(1); }, [defaultPageSize]);
   const [pageData, setPageData] = useState<PageResult<BizChangeLog> | null>(null);
   const [loading, setLoading] = useState(true);
   const [detailLoading, setDetailLoading] = useState(false);
@@ -437,12 +449,7 @@ export function BizChangeLogPage() {
   const rangeStart = total === 0 ? 0 : (current - 1) * pageSize + 1;
   const rangeEnd = total === 0 ? 0 : Math.min((current - 1) * pageSize + records.length, total);
 
-  const loadData = async (currentPage = pageNo, nextQuery = query, size = pageSize) => {
-    try {
-      setLoading(true);
-      const result = await getBizChangeLogsPage({
-        current: currentPage,
-        size,
+  const paramsFrom=(nextQuery:typeof query):BizChangeLogQuery=>({
         bizType: nextQuery.bizType || undefined,
         operationType: nextQuery.operationType || undefined,
         success: nextQuery.success === "" ? undefined : nextQuery.success === "true",
@@ -450,13 +457,31 @@ export function BizChangeLogPage() {
         operatorName: nextQuery.operatorName.trim() || undefined,
         beginTime: nextQuery.beginTime ? `${nextQuery.beginTime} 00:00:00` : undefined,
         endTime: nextQuery.endTime ? `${nextQuery.endTime} 23:59:59` : undefined
+  });
+  const handleExport=async()=>{
+    if(exporting) return;setExporting(true);const token=useAuthStore.getState().token;
+    try {
+      const blob=await exportAuditLogs(paramsFrom(query));if(useAuthStore.getState().token!==token)return;
+      const url=URL.createObjectURL(blob),link=document.createElement("a");link.href=url;link.download=`audit-log-${new Date().toISOString().slice(0,10)}.csv`;
+      document.body.append(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
+    } catch(e) {toast.error(getErrorMessage(e,"导出失败"));} finally {setExporting(false);}
+  };
+  const loadData = async (currentPage = pageNo, nextQuery = query, size = pageSize) => {
+    const ticket=requests.begin();setResourceError("");
+    try {
+      setLoading(true);
+      const result = await getBizChangeLogsPage({
+        current: currentPage,
+        size,
+        ...paramsFrom(nextQuery)
       });
+      if(!requests.current(ticket)) return;
       setPageData(result);
     } catch (error) {
-      toast.error(getErrorMessage(error, "加载变更审计日志失败"));
-      console.error(error);
+      if(!requests.current(ticket)) return;
+      setResourceError(getErrorMessage(error,"加载审计日志失败"));
     } finally {
-      setLoading(false);
+      if(requests.current(ticket)) setLoading(false);
     }
   };
 
@@ -493,6 +518,12 @@ export function BizChangeLogPage() {
 
   return (
     <div className="admin-page">
+      <div className="my-4 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-card p-3 text-xs text-muted-foreground">
+        <div>{policy?<><p>{policy.enabled?`审计自动保留 ${policy.days} 天，按配置计划分批清理。`:"审计自动清理已关闭。"}</p><p className="mt-1">{policy.lastRun?`上次清理：${new Date(policy.lastRun.finishedAt).toLocaleString()} · ${policy.lastRun.deleted} 条 · ${policy.lastRun.status}`:"尚无本进程的清理记录。"}</p></>:<button type="button" onClick={()=>void loadPolicy()}>{policyError?`${policyError}，点击重试`:"正在读取保留策略…"}</button>}</div>
+        <Button type="button" variant="outline" size="sm" disabled={exporting||loading} onClick={()=>void handleExport()}>{exporting?"导出中…":"导出当前筛选 CSV"}</Button>
+      </div>
+
+      <ResourceError message={resourceError} stale={Boolean(pageData)} onRetry={()=>void loadData()} />
       <div className="admin-page-header">
         <div>
           <h1 className="admin-page-title">变更审计</h1>
@@ -500,7 +531,7 @@ export function BizChangeLogPage() {
         </div>
       </div>
 
-      <div className="rounded-xl border border-slate-200 bg-white p-3">
+      <div className="rounded-xl border border-border bg-card p-3">
         <div className="flex flex-col gap-2 lg:flex-row lg:flex-wrap lg:items-center">
           <Select
             value={filters.bizType || ALL_VALUE}
@@ -558,13 +589,13 @@ export function BizChangeLogPage() {
             onKeyDown={(event) => event.key === "Enter" && handleSearch()}
             placeholder="操作人"
           />
-          <div className="flex h-10 items-center rounded-md border border-slate-200 bg-white px-2 transition-colors focus-within:border-slate-300">
+          <div className="flex h-10 items-center rounded-md border border-border bg-card px-2 transition-colors focus-within:border-input">
             <input
               type="date"
               value={filters.beginTime}
               max={filters.endTime || undefined}
               onChange={(event) => setFilters((prev) => ({ ...prev, beginTime: event.target.value }))}
-              className="w-[116px] bg-transparent px-1 text-sm text-slate-600 focus:outline-none"
+              className="w-[116px] bg-transparent px-1 text-sm text-muted-foreground focus:outline-none"
             />
             <span className="px-0.5 text-slate-300">~</span>
             <input
@@ -572,7 +603,7 @@ export function BizChangeLogPage() {
               value={filters.endTime}
               min={filters.beginTime || undefined}
               onChange={(event) => setFilters((prev) => ({ ...prev, endTime: event.target.value }))}
-              className="w-[116px] bg-transparent px-1 text-sm text-slate-600 focus:outline-none"
+              className="w-[116px] bg-transparent px-1 text-sm text-muted-foreground focus:outline-none"
             />
           </div>
           <div className="flex items-center gap-2">
@@ -580,7 +611,7 @@ export function BizChangeLogPage() {
               <Search className="mr-1.5 h-4 w-4" />
               查询
             </Button>
-            <Button variant="outline" className="h-10 border-slate-200 px-4" onClick={handleReset}>
+            <Button variant="outline" className="h-10 border-border px-4" onClick={handleReset}>
               重置
             </Button>
           </div>
@@ -589,9 +620,9 @@ export function BizChangeLogPage() {
 
       <Card className="overflow-hidden">
         <CardContent className="pt-4">
-          {loading ? (
+          {loading && !pageData ? (
             <div className="py-10 text-center text-sm text-muted-foreground">加载中...</div>
-          ) : records.length === 0 ? (
+          ) : resourceError && records.length === 0 ? null : records.length === 0 ? (
             <div className="py-10 text-center text-sm text-muted-foreground">暂无变更审计日志</div>
           ) : (
             <Table className="min-w-[1300px] [&_th]:h-10 [&_th]:py-2 [&_td]:py-2">
@@ -604,41 +635,41 @@ export function BizChangeLogPage() {
                   <TableHead className="w-[140px]">操作人</TableHead>
                   <TableHead className="w-[90px]">结果</TableHead>
                   <TableHead className="w-[150px]">时间</TableHead>
-                  <TableHead className="sticky right-0 z-20 w-[168px] bg-[#F7F7F3] text-left shadow-[-1px_0_0_rgba(226,232,240,1)]">
+                  <TableHead className="sticky right-0 z-20 w-[168px] bg-muted text-left shadow-[-1px_0_0_rgba(226,232,240,1)]">
                     详情
                   </TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
                 {records.map((item) => (
-                  <TableRow key={item.id} className="group text-[13px] hover:!bg-slate-50">
+                  <TableRow key={item.id} className="group text-[13px] hover:!bg-muted">
                     <TableCell>
                       <BizTypeCell bizType={item.bizType} />
                     </TableCell>
-                    <TableCell className="font-mono text-xs text-slate-600">{item.bizId}</TableCell>
+                    <TableCell className="font-mono text-xs text-muted-foreground">{item.bizId}</TableCell>
                     <TableCell>
                       <Badge variant="outline" className={cn("font-medium", operationBadgeClass(item.operationType))}>
                         {labelOf(OPERATION_OPTIONS, item.operationType)}
                       </Badge>
                     </TableCell>
-                    <TableCell className="max-w-[320px] truncate text-slate-700" title={item.actionDesc || ""}>
+                    <TableCell className="max-w-[320px] truncate text-foreground" title={item.actionDesc || ""}>
                       {item.actionDesc || "-"}
                     </TableCell>
                     <TableCell>
-                      <span className="block truncate text-slate-700" title={item.operatorName || item.operatorId || ""}>
+                      <span className="block truncate text-foreground" title={item.operatorName || item.operatorId || ""}>
                         {item.operatorName || item.operatorId || "-"}
                       </span>
                     </TableCell>
                     <TableCell>
                       <span className="inline-flex items-center gap-1.5">
                         <span className={cn("h-1.5 w-1.5 rounded-full", item.success ? "bg-[#28734C]" : "bg-[#B3473E]")} />
-                        <span className="text-slate-700">{item.success ? "成功" : "失败"}</span>
+                        <span className="text-foreground">{item.success ? "成功" : "失败"}</span>
                       </span>
                     </TableCell>
                     <TableCell>
                       <RelativeTime value={item.createTime} />
                     </TableCell>
-                    <TableCell className="sticky right-0 z-10 bg-white shadow-[-1px_0_0_rgba(226,232,240,1)] group-hover:bg-slate-50">
+                    <TableCell className="sticky right-0 z-10 bg-card shadow-[-1px_0_0_rgba(226,232,240,1)] group-hover:bg-muted">
                       <div className="flex items-center gap-2">
                         <Button
                           size="sm"
@@ -671,7 +702,7 @@ export function BizChangeLogPage() {
       </Card>
 
       {pageData && total > 0 ? (
-        <div className="mt-4 flex flex-wrap items-center justify-between gap-2 text-sm text-slate-500">
+        <div className="mt-4 flex flex-wrap items-center justify-between gap-2 text-sm text-muted-foreground">
           <span>
             共 {total} 条，显示 {rangeStart}-{rangeEnd}
           </span>
@@ -736,7 +767,7 @@ export function BizChangeLogPage() {
             </DialogDescription>
           </DialogHeader>
           {detailLoading ? (
-            <div className="py-10 text-center text-sm text-slate-500">加载中...</div>
+            <div className="py-10 text-center text-sm text-muted-foreground">加载中...</div>
           ) : (
             <div className="space-y-4">
               {detail && detail.success === false ? (
@@ -745,7 +776,7 @@ export function BizChangeLogPage() {
                   <span className="min-w-0 break-words">{detail.errorMessage || "操作失败"}</span>
                 </div>
               ) : null}
-              <div className="inline-flex items-center gap-1 rounded-lg bg-slate-100 p-1">
+              <div className="inline-flex items-center gap-1 rounded-lg bg-secondary p-1">
                 {[
                   { key: "diff", label: "差异" },
                   { key: "before", label: "变更前" },
@@ -758,8 +789,8 @@ export function BizChangeLogPage() {
                     onClick={() => setDetailTab(tab.key as DetailTab)}
                     className={
                       detailTab === tab.key
-                        ? "rounded-md bg-white px-3 py-1.5 text-sm font-medium text-slate-900 shadow-sm"
-                        : "rounded-md px-3 py-1.5 text-sm font-medium text-slate-500 transition-colors hover:text-slate-800"
+                        ? "rounded-md bg-card px-3 py-1.5 text-sm font-medium text-foreground shadow-sm"
+                        : "rounded-md px-3 py-1.5 text-sm font-medium text-muted-foreground transition-colors hover:text-foreground"
                     }
                   >
                     {tab.label}

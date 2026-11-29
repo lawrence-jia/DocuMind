@@ -1,0 +1,123 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.documind.rag.dao.mapper.RagHistoryMapper">
+    <resultMap id="summaryRow" type="com.documind.rag.dao.mapper.RagHistoryMapper$SummaryRow">
+        <constructor>
+            <arg column="content" javaType="string"/>
+            <arg column="last_task_id" javaType="string"/>
+            <arg column="version" javaType="_long"/>
+        </constructor>
+    </resultMap>
+
+    <resultMap id="turnRow" type="com.documind.rag.dao.mapper.RagHistoryMapper$TurnRow">
+        <constructor>
+            <arg column="id" javaType="string"/>
+            <arg column="question" javaType="string"/>
+            <arg column="answer" javaType="string"/>
+        </constructor>
+    </resultMap>
+
+    <resultMap id="summaryVersion" type="com.documind.rag.dao.mapper.RagHistoryMapper$SummaryVersion">
+        <constructor>
+            <arg column="last_task_id" javaType="string"/>
+            <arg column="version" javaType="_long"/>
+        </constructor>
+    </resultMap>
+
+    <select id="hasRunningTask" resultType="boolean">
+        SELECT EXISTS (
+            SELECT 1 FROM t_chat_task t
+            JOIN t_conversation c ON c.conversation_id = t.conversation_id AND c.user_id = t.user_id
+            WHERE t.id = #{taskId} AND t.user_id = #{userId} AND t.conversation_id = #{conversationId}
+              AND t.status = 'RUNNING' AND c.deleted = 0
+        )
+    </select>
+
+    <select id="selectSummary" resultMap="summaryRow">
+        SELECT s.content, s.last_task_id, s.version
+        FROM t_conversation_summary s
+        JOIN t_chat_task t ON t.id = s.last_task_id AND t.user_id = s.user_id AND t.conversation_id = s.conversation_id
+        JOIN t_conversation c ON c.user_id = s.user_id AND c.conversation_id = s.conversation_id
+        WHERE s.user_id = #{userId} AND s.conversation_id = #{conversationId}
+          AND s.deleted = 0 AND c.deleted = 0 AND t.status = 'SUCCESS'
+    </select>
+
+    <sql id="completedTurn">
+        FROM t_chat_task t
+        JOIN t_message q ON q.id = t.user_message_id AND q.user_id = t.user_id
+             AND q.conversation_id = t.conversation_id AND q.deleted = 0 AND q.role = 'user'
+        JOIN t_message a ON a.id = t.assistant_message_id AND a.user_id = t.user_id
+             AND a.conversation_id = t.conversation_id AND a.deleted = 0 AND a.role = 'assistant'
+        JOIN t_chat_task current ON current.id = #{scope.taskId} AND current.user_id = t.user_id
+             AND current.conversation_id = t.conversation_id AND current.status = 'RUNNING'
+    </sql>
+
+    <sql id="beforeCurrentTask">
+        t.user_id = #{scope.userId} AND t.conversation_id = #{scope.conversationId}
+        AND t.status = 'SUCCESS' AND q.content &lt;> '' AND a.content &lt;> ''
+        AND (t.create_time, t.id) &lt; (current.create_time, current.id)
+    </sql>
+
+    <select id="selectTurns" resultMap="turnRow">
+        SELECT t.id, q.content AS question, a.content AS answer
+        <include refid="completedTurn"/>
+        JOIN t_conversation c ON c.user_id = t.user_id AND c.conversation_id = t.conversation_id AND c.deleted = 0
+        WHERE <include refid="beforeCurrentTask"/>
+        <if test="afterTaskId != null">
+            AND (t.create_time, t.id) > (
+                SELECT x.create_time, x.id FROM t_chat_task x
+                WHERE x.id = #{afterTaskId} AND x.user_id = t.user_id AND x.conversation_id = t.conversation_id
+            )
+        </if>
+        <if test="beforeTaskId != null">
+            AND (t.create_time, t.id) &lt; (
+                SELECT x.create_time, x.id FROM t_chat_task x
+                WHERE x.id = #{beforeTaskId} AND x.user_id = t.user_id AND x.conversation_id = t.conversation_id
+            )
+        </if>
+        <choose>
+            <when test="ascending">ORDER BY t.create_time ASC, t.id ASC</when>
+            <otherwise>ORDER BY t.create_time DESC, t.id DESC</otherwise>
+        </choose>
+        LIMIT #{limit}
+    </select>
+
+    <select id="lockLiveConversation" resultType="string">
+        SELECT id FROM t_conversation
+        WHERE user_id = #{userId} AND conversation_id = #{conversationId} AND deleted = 0 FOR UPDATE
+    </select>
+
+    <select id="selectSummaryTarget" resultType="string">
+        SELECT t.assistant_message_id
+        <include refid="completedTurn"/>
+        WHERE t.id = #{throughTaskId} AND <include refid="beforeCurrentTask"/>
+    </select>
+
+    <select id="lockSummary" resultMap="summaryVersion">
+        SELECT last_task_id, version FROM t_conversation_summary
+        WHERE user_id = #{userId} AND conversation_id = #{conversationId} AND deleted = 0 FOR UPDATE
+    </select>
+
+    <insert id="insertSummary">
+        INSERT INTO t_conversation_summary
+            (id, conversation_id, user_id, last_message_id, last_task_id, version, content, deleted)
+        VALUES (#{id}, #{scope.conversationId}, #{scope.userId}, #{messageId}, #{throughTaskId}, 1, #{content}, 0)
+    </insert>
+
+    <select id="isLaterTask" resultType="boolean">
+        SELECT EXISTS (
+            SELECT 1 FROM t_chat_task old JOIN t_chat_task next
+                ON old.user_id = next.user_id AND old.conversation_id = next.conversation_id
+            WHERE old.id = #{oldTaskId} AND next.id = #{newTaskId}
+              AND (old.create_time, old.id) &lt; (next.create_time, next.id)
+        )
+    </select>
+
+    <update id="updateSummary">
+        UPDATE t_conversation_summary
+        SET last_message_id = #{messageId}, last_task_id = #{throughTaskId}, content = #{content},
+            version = version + 1, update_time = CURRENT_TIMESTAMP
+        WHERE user_id = #{scope.userId} AND conversation_id = #{scope.conversationId} AND deleted = 0
+          AND version = #{version}
+    </update>
+</mapper>

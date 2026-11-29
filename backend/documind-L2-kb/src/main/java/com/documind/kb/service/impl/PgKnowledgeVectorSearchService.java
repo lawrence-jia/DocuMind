@@ -1,11 +1,13 @@
 package com.documind.kb.service.impl;
 
 import com.documind.foundation.exceptions.ClientException;
+import com.documind.kb.dao.mapper.KnowledgeChunkMapper;
 import com.documind.kb.service.KnowledgeVectorSearchService;
 import com.documind.repository.vector.config.RagVectorProperties;
+
 import lombok.RequiredArgsConstructor;
+
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
-import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 
 import java.util.List;
@@ -14,25 +16,119 @@ import java.util.StringJoiner;
 /**
  * pgvector 检索的业务过滤：向量保留不等于允许返回，业务表是启停状态的唯一来源。
  *
- * <p>当前使用 MATERIALIZED CTE 先筛出有效集合，再精确计算余弦距离并取 TopK，
- * 避免 HNSW 先取有限候选、过滤后不足 TopK 的问题。代价是此基线不走 HNSW 近似排序，
- * 大规模数据后续需要测量并引入带充分候选/回退机制的 ANN 路径，不能为了性能省略过滤。
- * 查询遵循 PostgreSQL 语句快照；禁用提交后的新查询会过滤，已开始的查询不被追溯取消。
+ * <p>当前使用 MATERIALIZED CTE 先筛出有效集合，再精确计算余弦距离并取 TopK， 避免 HNSW 先取有限候选、过滤后不足 TopK 的问题。代价是此基线不走 HNSW
+ * 近似排序， 大规模数据后续需要测量并引入带充分候选/回退机制的 ANN 路径，不能为了性能省略过滤。 查询遵循 PostgreSQL
+ * 语句快照；禁用提交后的新查询会过滤，已开始的查询不被追溯取消。
  */
 @Service
 @RequiredArgsConstructor
 @ConditionalOnProperty(name = "rag.vector.type", havingValue = "pg", matchIfMissing = true)
 public class PgKnowledgeVectorSearchService implements KnowledgeVectorSearchService {
-    private final JdbcTemplate jdbcTemplate;
+    private final KnowledgeChunkMapper chunks;
     private final RagVectorProperties vectorProperties;
 
     @Override
+    public List<Hit> searchKeywords(String collectionName, String question, int topK) {
+        if (collectionName == null
+                || collectionName.isBlank()
+                || question == null
+                || question.isBlank()
+                || topK < 1
+                || topK > 200) throw new ClientException("全文检索参数不合法");
+        return chunks.searchKeywords(collectionName, question, topK).stream()
+                .map(row -> lexicalHit(row, "keyword"))
+                .toList();
+    }
+
+    @Override
+    public List<Hit> searchWikiSources(String collectionName, String question, int topK) {
+        if (collectionName == null
+                || collectionName.isBlank()
+                || question == null
+                || question.isBlank()
+                || topK < 1
+                || topK > 200) throw new ClientException("Wiki 检索参数不合法");
+        return chunks.searchWikiSources(collectionName, question, topK).stream()
+                .map(row -> lexicalHit(row, "wiki_source"))
+                .toList();
+    }
+
+    private Hit lexicalHit(KnowledgeChunkMapper.VectorHit row, String type) {
+        return new Hit(
+                row.id(),
+                row.docId(),
+                row.kbId(),
+                row.content(),
+                null,
+                row.docName(),
+                row.fileType(),
+                locators(row.sourceLocators()),
+                type,
+                row.distance(),
+                List.of(row.id()),
+                List.of(row.id()));
+    }
+
+    private static final java.util.regex.Pattern ENTITY_TOKEN =
+            java.util.regex.Pattern.compile("\\p{IsHan}|[\\p{L}\\p{N}&&[^\\p{IsHan}]]+");
+
+    @Override
+    public List<Hit> searchEntities(String collectionName, String question, int topK) {
+        if (collectionName == null
+                || collectionName.isBlank()
+                || question == null
+                || topK < 1
+                || topK > 200) throw new ClientException("实体检索参数不合法");
+        String normalized =
+                java.text.Normalizer.normalize(question, java.text.Normalizer.Form.NFKC)
+                        .toLowerCase(java.util.Locale.ROOT);
+        var spans = new java.util.ArrayList<int[]>();
+        var tokens = ENTITY_TOKEN.matcher(normalized);
+        while (tokens.find()) spans.add(new int[] {tokens.start(), tokens.end()});
+        // Match complete Latin words and short contiguous CJK names by indexed exact keys.
+        var names = new java.util.LinkedHashSet<String>();
+        for (int start = 0; start < spans.size() && names.size() < 4096; start++) {
+            for (int end = start;
+                    end < Math.min(start + 12, spans.size()) && names.size() < 4096;
+                    end++) {
+                int from = spans.get(start)[0], to = spans.get(end)[1];
+                if (to - from > 256) break;
+                if (normalized.codePointCount(from, to) >= 2)
+                    names.add(normalized.substring(from, to));
+            }
+        }
+        if (names.isEmpty()) return List.of();
+        return chunks.searchEntities(collectionName, List.copyOf(names), topK).stream()
+                .map(row -> lexicalHit(row, "entity"))
+                .toList();
+    }
+
+    @Override
+    public List<Hit> expand(String collectionName, List<Hit> ranked) {
+        return new KnowledgeRetrievalContext(chunks).expand(collectionName, ranked);
+    }
+
+    private List<java.util.Map<String, Object>> locators(String value) {
+        if (value == null) return List.of();
+        try {
+            return new com.fasterxml.jackson.databind.ObjectMapper()
+                    .readValue(value, new com.fasterxml.jackson.core.type.TypeReference<>() {});
+        } catch (Exception invalid) {
+            throw new IllegalStateException("切片来源定位无效", invalid);
+        }
+    }
+
+    // ==================== 业务流程: 结合业务权限状态的 PostgreSQL 向量检索 ====================
+    @Override
     public List<Hit> search(String collectionName, float[] queryVector, int topK) {
-        if (collectionName == null || collectionName.isBlank()) throw new ClientException("向量空间不能为空");
+        // 节点 1: 输入校验（空间非空、TopK范围在1~200、向量维度校验）
+        if (collectionName == null || collectionName.isBlank())
+            throw new ClientException("向量空间不能为空");
         if (topK < 1 || topK > 200) throw new ClientException("topK 必须在 1 到 200 之间");
         if (queryVector == null || queryVector.length != vectorProperties.getDimension()) {
             throw new ClientException("查询向量维度不匹配");
         }
+        // 节点 2: 序列化为 PostgreSQL vector 文本格式 "[0.123, -0.456, ...]"
         StringJoiner literal = new StringJoiner(",", "[", "]");
         boolean nonzero = false;
         for (float value : queryVector) {
@@ -42,31 +138,20 @@ public class PgKnowledgeVectorSearchService implements KnowledgeVectorSearchServ
         }
         if (!nonzero) throw new ClientException("余弦检索不接受零向量");
 
-        // 不先查向量 TopK 再在 Java 里过滤：否则最相似的禁用块会挤占有效结果名额。
-        // 同时检查空间、文档和 kb 关联，阻止孤儿向量或错误归属被召回。
-        // v.content = c.content 排除历史正文已改但向量未同步的数据；显式保存该块可修复。
-        return jdbcTemplate.query("""
-                WITH eligible AS MATERIALIZED (
-                    SELECT v.id, c.doc_id, c.kb_id, c.content, v.embedding, d.doc_name, d.file_type
-                    FROM t_knowledge_vector v
-                    JOIN t_knowledge_chunk c ON c.id = v.id
-                    JOIN t_knowledge_document d ON d.id = c.doc_id AND d.kb_id = c.kb_id
-                    JOIN t_knowledge_base kb ON kb.id = d.kb_id AND kb.collection_name = v.collection_name
-                    WHERE v.collection_name = ?
-                      AND kb.deleted = 0
-                      AND c.enabled = 1 AND c.deleted = 0
-                      AND d.enabled = 1 AND d.deleted = 0
-                      AND v.metadata->>'doc_id' = d.id
-                      AND v.content = c.content
-                      AND v.embedding IS NOT NULL
-                )
-                SELECT id, doc_id, kb_id, content, doc_name, file_type, embedding <=> ?::vector AS distance
-                FROM eligible
-                ORDER BY distance, id
-                LIMIT ?
-                """, (rs, rowNum) -> new Hit(rs.getString("id"), rs.getString("doc_id"),
-                rs.getString("kb_id"), rs.getString("content"), rs.getDouble("distance"),
-                rs.getString("doc_name"), rs.getString("file_type")),
-                collectionName, literal.toString(), topK);
+        // 节点 3: 数据库内联执行 MATERIALIZED CTE 联合业务表过滤与向量距离排序
+        // 先在 CTE 内部筛除已删除/已禁用的知识库、文档与切片，再计算余弦距离 (<=>) 取 TopK，杜绝召回坍塌
+        return chunks.searchVectors(collectionName, literal.toString(), topK).stream()
+                .map(
+                        row ->
+                                new Hit(
+                                        row.id(),
+                                        row.docId(),
+                                        row.kbId(),
+                                        row.content(),
+                                        row.distance(),
+                                        row.docName(),
+                                        row.fileType(),
+                                        locators(row.sourceLocators())))
+                .toList();
     }
 }

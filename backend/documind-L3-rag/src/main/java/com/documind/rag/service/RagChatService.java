@@ -25,11 +25,11 @@ import java.util.concurrent.locks.ReentrantLock;
 @Service
 @Slf4j
 public class RagChatService {
-    @org.springframework.beans.factory.annotation.Autowired
-    private IntentRoutingService routing;
+    private final IntentRoutingService routing;
     private final ChatTaskService tasks;
     private final RagRetrievalService retrieval;
     private final RagPromptBuilder prompts;
+    private final com.documind.rag.attachment.ChatAttachmentService attachments;
     private final RagHistoryStore history;
     private final QueryTermNormalizer terms;
     private final QueryRewriteService rewrite;
@@ -44,14 +44,16 @@ public class RagChatService {
     private final AtomicBoolean closed = new AtomicBoolean();
     private final Object lifecycle = new Object();
 
-    public RagChatService(ChatTaskService tasks, RagRetrievalService retrieval, RagPromptBuilder prompts,
+    public RagChatService(IntentRoutingService routing, ChatTaskService tasks, RagRetrievalService retrieval, RagPromptBuilder prompts,
                           RagHistoryStore history, QueryTermNormalizer terms, QueryRewriteService rewrite, ObjectMapper json,
                           ChatClient client, AiModelProperties models, RagChatProperties properties,
                           @Qualifier("ragChatExecutor") Executor executor,
-                          @Qualifier("ragChatDeadlines") ScheduledExecutorService deadlines) {
+                          @Qualifier("ragChatDeadlines") ScheduledExecutorService deadlines,com.documind.rag.attachment.ChatAttachmentService attachments) {
+        this.routing = routing;
         this.tasks = tasks;
         this.retrieval = retrieval;
         this.prompts = prompts;
+        this.attachments=attachments;
         this.history = history;
         this.terms = terms;
         this.rewrite = rewrite;
@@ -217,9 +219,12 @@ public class RagChatService {
             if (ended.get()) keepalive.cancel(false);
         }
 
+        // ==================== RAG 问答执行主流程 ====================
         void execute() {
             if (ended.get()) return;
             try {
+                // 【业务节点 1: 会话历史加载与多轮摘要压缩】
+                // 读取近期对话历史，若超出 Token 预算则异步/增量触发摘要压缩
                 phase = "history";
                 var context = history.load(userId, registration.conversationId(), registration.taskId(), Math.max(1, properties.getHistoryKeepTurns()));
                 context = maybeSummarize(context);
@@ -227,42 +232,70 @@ public class RagChatService {
                 var historyMessages = historyMessages(context.turns());
                 String summary = context.summary() == null ? null : context.summary().content();
                 String question = request.question();
+                var attachmentContext=attachments.context(userId,registration.conversationId(),registration.userMessageId());
+                if (attachmentContext.present() && request.kbIds().isEmpty()) {
+                    answerAttachments(attachmentContext, summary, historyMessages);
+                    return;
+                }
+                if (Boolean.TRUE.equals(request.directChat())) {
+                    answerDirect("你是 DocuMind 助手。根据对话回答用户，明确表达不确定性。不要声称检索过知识库，也不要生成来源编号。",
+                            summary, historyMessages);
+                    return;
+                }
+
+                // 【业务节点 2: 专有名词与同义词映射归一化】
+                // 将用户口语化用词根据映射表替换为专业术语（如"报销" -> "差旅报销细则"）
                 try { question = terms.normalize(question); }
                 catch (RuntimeException failure) { log.warn("RAG task {} term mapping unavailable ({})", registration.taskId(), failure.getClass().getSimpleName()); }
                 var rewriteHistory = new ArrayList<ChatMessage>();
                 if (summary != null && !summary.isBlank()) rewriteHistory.add(new ChatMessage(ChatMessage.Role.USER, "对话摘要：" + prefix(summary, properties.getMaxSummaryChars())));
                 rewriteHistory.addAll(historyMessages);
+
+                // 【业务节点 3: 查询重写与子问题扩展】
+                // 结合历史多轮对话消除代词指代，发散生成多角度子查询以提升召回率
                 phase = "rewrite";
+                progress("understand");
                 var queries = rewrite.rewrite(question, rewriteHistory, models.getChat().getDefaultModel(), this::intermediate);
                 if (ended.get() || requested.get() != null) return;
+
+                // 【业务节点 4: 意图树路由决策】
+                // 根据意图分类判断：直答(reply)、专用Prompt分流(systemPrompt)或知识库检索
                 phase = "intent";
-                var decision = routing == null ? null : routing.route(request.kbIds(), queries, question, this::intermediate, models.getChat().getDefaultModel());
+                var decision = attachmentContext.present() ? null : routing.route(request.kbIds(), queries, question, this::intermediate, models.getChat().getDefaultModel());
                 if (ended.get() || requested.get() != null) return;
                 if (decision != null && decision.reply() != null) { delta(decision.reply()); succeed(); return; }
                 if (decision != null && decision.systemPrompt() != null) {
-                    phase = "model";
-                    var call = client.newCall(new ChatRequest(models.getChat().getDefaultModel(),
-                        prompts.systemMessages(request.question(), decision.systemPrompt(), summary, historyMessages), properties.getMaxOutputTokens()));
-                    modelCall.set(call);
-                    if (ended.get() || requested.get() != null) { call.cancel(); return; }
-                    call.execute(this::delta); succeed(); return;
+                    answerDirect(decision.systemPrompt(), summary, historyMessages);
+                    return;
                 }
+
+                // 【业务节点 5: 混合检索与证据召回】
+                // 向量相似度检索 (pgvector) + 知识图谱召回 (LightRAG) + 倒数排名融合 (RRF)
                 phase = "retrieval";
-                var result = decision != null ? retrieval.retrieveRouted(decision.targets(), () -> ended.get() || requested.get() != null)
-                    : queries.size() == 1 ? retrieval.retrieve(request.kbIds().get(0), queries.get(0))
-                    : retrieval.retrieveMany(request.kbIds().get(0), queries);
+                progress("retrieve");
+                var targets = decision != null ? decision.targets() : request.kbIds().stream()
+                        .distinct().map(id -> new RagRetrievalService.Target(id, queries, 0)).toList();
+                var result = retrieval.retrieveRouted(targets, () -> ended.get() || requested.get() != null);
                 if (ended.get() || requested.get() != null) return;
-                if (!result.hasEvidence()) {
+                if (result.isEmpty()) {
+                    if(attachmentContext.present()){answerAttachments(attachmentContext,summary,historyMessages);return;}
                     delta("知识库暂无足够依据回答这个问题，请尝试补充资料或调整问题。");
                     succeed();
                     return;
                 }
+
+                // 【业务节点 6: 上下文组装与溯源引用构建】
+                // 拼接证据片段、历史摘要并计算 Token 预算，生成结构化引用源 (Citations)
                 phase = "prompt";
-                var prepared = prompts.build(request.question(), result, summary, historyMessages, decision == null ? "" : decision.instructions());
+                var prepared = prompts.build(request.question(), result, summary, historyMessages, decision == null ? "" : decision.instructions(),attachmentContext.text());
                 sources = prepared.citations();
+
+                // 【业务节点 7: 大模型流式推断与 SSE 实时输出】
+                // 调用 ChatClient 流式获取模型 Token 并通过 SseEmitter 实时推送前端打字机效果
                 phase = "model";
+                progress("answer");
                 String modelId = models.getChat().getDefaultModel();
-                var call = client.newCall(new ChatRequest(modelId, prepared.messages(), properties.getMaxOutputTokens()));
+                var call = client.newCall(new ChatRequest(attachmentContext.imageRefs().isEmpty()?modelId:attachments.visionModel(), attachments.withImages(prepared.messages(),attachmentContext), properties.getMaxOutputTokens()));
                 modelCall.set(call);
                 if (ended.get() || requested.get() != null) { call.cancel(); return; }
                 call.execute(this::delta);
@@ -278,6 +311,34 @@ public class RagChatService {
                 }
                 requestEnd(ending);
             }
+        }
+
+        private void answerDirect(String system, String summary, List<ChatMessage> historyMessages) {
+            phase = "model";
+            progress("answer");
+            if (ended.get() || requested.get() != null) return;
+            var call = client.newCall(new ChatRequest(models.getChat().getDefaultModel(),
+                    prompts.systemMessages(request.question(), system, summary, historyMessages),
+                    properties.getMaxOutputTokens()));
+            modelCall.set(call);
+            if (ended.get() || requested.get() != null) {
+                call.cancel();
+                return;
+            }
+            call.execute(this::delta);
+            succeed();
+        }
+
+        private void answerAttachments(com.documind.rag.attachment.ChatAttachmentService.Context context,String summary,List<ChatMessage> historyMessages) {
+            phase="attachments";
+            progress("answer");
+            if (ended.get() || requested.get() != null) return;
+            var messages=prompts.attachmentMessages(request.question(),context.text(),summary,historyMessages);
+            String model=context.imageRefs().isEmpty()?models.getChat().getDefaultModel():attachments.visionModel();
+            var call=client.newCall(new ChatRequest(model,attachments.withImages(messages,context),properties.getMaxOutputTokens()));
+            modelCall.set(call);phase="model";
+            if(ended.get() || requested.get()!=null){call.cancel();return;}
+            call.execute(this::delta);succeed();
         }
 
         private RagHistoryStore.History maybeSummarize(RagHistoryStore.History context) {
@@ -491,12 +552,18 @@ public class RagChatService {
             return new RagEvents.Finish(registration.conversationId(), registration.taskId(), registration.messageId(), status);
         }
 
+        private void progress(String stage) {
+            if (ended.get() || requested.get() != null) return;
+            try { send(RagEvents.PROGRESS, new RagEvents.Progress(stage)); }
+            catch (IOException | IllegalStateException failure) { disconnected(); }
+        }
+
         private void send(String name, Object data) throws IOException {
             boolean acquired = false;
             try {
                 acquired = output.tryLock(100, TimeUnit.MILLISECONDS);
                 if (!acquired || !connected) throw new IOException("流连接不可写");
-                if (RagEvents.MESSAGE.equals(name) && (ended.get() || requested.get() != null)) return;
+                if ((RagEvents.MESSAGE.equals(name) || RagEvents.PROGRESS.equals(name)) && (ended.get() || requested.get() != null)) return;
                 emitter.send(SseEmitter.event().name(name).data(data));
             } catch (InterruptedException interrupted) {
                 Thread.currentThread().interrupt();

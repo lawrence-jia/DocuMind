@@ -27,6 +27,9 @@ public class RagStorageProperties {
      */
     private String assetBucket = "documind-assets";
 
+    /** Private resource objects; access only through authorized resource handles. */
+    private String resourceBucket = "documind-resources";
+
     /**
      * S3 兼容存储配置（type=s3 生效）
      */

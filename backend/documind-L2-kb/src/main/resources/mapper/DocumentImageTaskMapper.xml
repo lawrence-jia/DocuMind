@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.documind.kb.dao.mapper.DocumentImageTaskMapper">
+ <sql id="columns">id,doc_id,kb_id,task_id,parse_version,parent_chunk_id,image_ref,source_type,source_locators,cached_ocr,ocr_enabled,ocr_language,model_id,status,attempts,dispatched_at,available_at,lease_token,lease_until,error_message,result_json,create_time,update_time</sql>
+ <insert id="insert">INSERT INTO t_document_image_task(id,doc_id,kb_id,task_id,parse_version,parent_chunk_id,image_ref,image_key,source_type,source_locators,cached_ocr,ocr_enabled,ocr_language,model_id)
+ VALUES(#{t.id},#{t.docId},#{t.kbId},#{t.taskId},#{t.parseVersion},#{t.parentChunkId},#{t.imageRef},encode(sha256(convert_to(#{t.imageRef},'UTF8')),'hex'),#{t.sourceType},#{t.sourceLocators,typeHandler=com.documind.foundation.database.JsonbTypeHandler},#{t.cachedOcr},#{t.ocrEnabled},#{t.ocrLanguage},#{t.modelId}) ON CONFLICT(doc_id,parse_version,image_key) DO NOTHING</insert>
+ <select id="due" resultType="com.documind.kb.multimodal.ImageTask">SELECT <include refid="columns"/> FROM t_document_image_task WHERE (dispatched_at IS NULL OR dispatched_at &lt; CURRENT_TIMESTAMP-INTERVAL '30 seconds') AND ((status='pending' AND available_at &lt;= CURRENT_TIMESTAMP) OR (status='running' AND lease_until &lt; CURRENT_TIMESTAMP)) ORDER BY available_at,id LIMIT 20</select>
+ <update id="dispatched">UPDATE t_document_image_task SET dispatched_at=CURRENT_TIMESTAMP WHERE id=#{id} AND status IN ('pending','running')</update>
+ <select id="find" resultType="com.documind.kb.multimodal.ImageTask">SELECT <include refid="columns"/> FROM t_document_image_task WHERE id=#{id}</select>
+ <select id="lock" resultType="com.documind.kb.multimodal.ImageTask">SELECT <include refid="columns"/> FROM t_document_image_task WHERE id=#{id} FOR UPDATE</select>
+ <update id="claim">UPDATE t_document_image_task SET status='running',attempts=attempts+1,lease_token=#{token},lease_until=CURRENT_TIMESTAMP+#{seconds}*INTERVAL '1 second',update_time=CURRENT_TIMESTAMP
+ WHERE id=#{id} AND (status='pending' AND available_at &lt;= CURRENT_TIMESTAMP OR status='running' AND lease_until &lt; CURRENT_TIMESTAMP)</update>
+ <update id="finish">UPDATE t_document_image_task SET status=#{state},error_message=#{error},result_json=#{result,typeHandler=com.documind.foundation.database.JsonbTypeHandler},lease_until=NULL,update_time=CURRENT_TIMESTAMP WHERE id=#{t.id} AND status='running' AND lease_token=#{t.leaseToken}</update>
+ <update id="retry">UPDATE t_document_image_task SET status='pending',dispatched_at=NULL,error_message=#{error},lease_until=NULL,available_at=CURRENT_TIMESTAMP+LEAST(60,attempts*5)*INTERVAL '1 second',update_time=CURRENT_TIMESTAMP WHERE id=#{t.id} AND status='running' AND lease_token=#{t.leaseToken}</update>
+ <select id="unfinished" resultType="int">SELECT count(*) FROM t_document_image_task WHERE doc_id=#{doc} AND parse_version=#{version} AND status IN ('pending','running')</select>
+ <select id="failures" resultType="int">SELECT count(*) FROM t_document_image_task WHERE doc_id=#{doc} AND parse_version=#{version} AND status='failed'</select>
+ <update id="cancelOtherAttempts">UPDATE t_document_image_task SET status='cancelled',lease_until=NULL,update_time=CURRENT_TIMESTAMP WHERE doc_id=#{doc} AND parse_version&lt;&gt;#{version} AND status IN ('pending','running')</update>
+ <update id="cancelDocument">UPDATE t_document_image_task SET status='cancelled',lease_until=NULL,update_time=CURRENT_TIMESTAMP WHERE doc_id=#{doc} AND status IN ('pending','running')</update>
+ <select id="forDocument" resultType="com.documind.kb.multimodal.ImageTask">SELECT <include refid="columns"/> FROM t_document_image_task WHERE doc_id=#{doc} ORDER BY parse_version DESC,id LIMIT 500</select>
+</mapper>

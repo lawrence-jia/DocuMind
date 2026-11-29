@@ -34,4 +34,10 @@ public class CurrentUserVO {
      * 用户头像 URL
      */
     private String avatar;
+
+    private com.documind.identity.controller.dto.UserPreferences preferences;
+
+    public CurrentUserVO(String userId,String username,String role,String avatar) {
+        this(userId,username,role,avatar,com.documind.identity.controller.dto.UserPreferences.defaults());
+    }
 }

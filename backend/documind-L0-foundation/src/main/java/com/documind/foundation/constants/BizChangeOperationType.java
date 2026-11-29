@@ -37,6 +37,9 @@ public final class BizChangeOperationType {
      * 执行（如运行摄取任务）
      */
     public static final String RUN = "RUN";
+    public static final String TOGGLE = "TOGGLE";
+    public static final String PASSWORD = "PASSWORD";
+    public static final String PROCESS = "PROCESS";
 
     private BizChangeOperationType() {
     }

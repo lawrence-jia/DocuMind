@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { FileUp, LockKeyhole, RefreshCw, Server, SlidersHorizontal } from "lucide-react";
 
+import { SystemRuntimePanel } from "./SystemRuntimePanel";
 import { Button } from "@/components/ui/button";
 import type { ChatModelCandidate, ModelCandidate, SystemSettings } from "@/services/settingsService";
 import { getSystemSettings } from "@/services/settingsService";
@@ -19,7 +20,7 @@ function fileSize(bytes: number): string {
 
 function Enabled({ value }: { value: boolean | null | undefined }) {
   const active = value === true;
-  return <span className={active ? "text-[#356052]" : "text-muted-foreground"}>{active ? "已启用" : value === false ? "已停用" : "未配置"}</span>;
+  return <span className={active ? "text-[var(--accent-primary)]" : "text-muted-foreground"}>{active ? "已启用" : value === false ? "已停用" : "未配置"}</span>;
 }
 
 function Setting({ label, value, note }: { label: string; value: ReactNode; note?: string }) {
@@ -34,9 +35,9 @@ function Setting({ label, value, note }: { label: string; value: ReactNode; note
 
 function Section({ icon, title, description, children }: { icon: ReactNode; title: string; description: string; children: ReactNode }) {
   return (
-    <section className="overflow-hidden rounded-xl border border-border bg-white">
+    <section className="overflow-hidden rounded-xl border border-border bg-card">
       <div className="flex items-start gap-3 border-b border-border/70 px-5 py-4 sm:px-6">
-        <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-[#e4ede3] text-[#356052]" aria-hidden="true">{icon}</span>
+        <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-accent text-[var(--accent-primary)]" aria-hidden="true">{icon}</span>
         <div className="min-w-0">
           <h2 className="text-base font-semibold text-foreground">{title}</h2>
           <p className="mt-1 text-xs leading-5 text-muted-foreground">{description}</p>
@@ -51,7 +52,7 @@ function ModelHeader({ title, id, defaultId, enabled }: { title: string; id: str
   return (
     <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
       <h3 className="break-all text-sm font-semibold text-foreground">{title || "未命名模型"}</h3>
-      {id && id === defaultId ? <span className="text-xs font-medium text-[#356052]">默认模型</span> : null}
+      {id && id === defaultId ? <span className="text-xs font-medium text-[var(--accent-primary)]">默认模型</span> : null}
       <span className="text-xs"><Enabled value={enabled} /></span>
     </div>
   );
@@ -125,17 +126,18 @@ export function SystemSettingsPage() {
         </Button>
       </div>
 
+      <SystemRuntimePanel />
       {loading && !settings ? <p className="text-sm text-muted-foreground" role="status">正在读取系统配置…</p> : null}
       {error ? (
-        <div role="alert" className="rounded-xl border border-[#e8c5bf] bg-[#fff8f6] p-5">
-          <p className="text-sm font-semibold text-[#973f35]">配置读取失败</p>
-          <p className="mt-1 text-sm text-[#795a55]">{error}</p>
+        <div role="alert" className="rounded-xl border border-[#e8c5bf] bg-[var(--error-bg)] p-5">
+          <p className="text-sm font-semibold text-[var(--error)]">配置读取失败</p>
+          <p className="mt-1 text-sm text-muted-foreground">{error}</p>
           <Button variant="outline" className="mt-3" onClick={() => void loadSettings()} disabled={loading}>重试</Button>
         </div>
       ) : null}
       {settings ? (
         <>
-          <div className="flex items-start gap-3 rounded-xl border border-[#c4d5c6] bg-[#eef3ed] px-4 py-3 text-sm text-[#294d41]">
+          <div className="flex items-start gap-3 rounded-xl border border-border bg-accent px-4 py-3 text-sm text-[var(--accent-secondary)]">
             <LockKeyhole className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
             <p className="leading-6">API Key 只显示是否配置；服务地址仅显示主机。“已配置”不代表连接成功或密钥有效。</p>
           </div>

@@ -1,6 +1,11 @@
 package com.documind.console.controller;
 
 import cn.dev33.satoken.stp.StpUtil;
+import com.documind.console.service.QueryTermMappingService;
+import com.documind.console.service.QueryTermMappingService.Payload;
+import com.documind.rag.dao.mapper.QueryTermMappingMapper;
+import com.documind.rag.service.QueryTermNormalizer;
+import com.documind.foundation.constants.BizChangeLogContext;
 import com.documind.foundation.context.LoginUser;
 import com.documind.foundation.context.UserContext;
 import com.documind.foundation.exceptions.ClientException;
@@ -9,6 +14,10 @@ import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.mockito.MockedStatic;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
+import org.springframework.jdbc.datasource.DataSourceTransactionManager;
+import org.springframework.transaction.annotation.AnnotationTransactionAttributeSource;
+import org.springframework.transaction.interceptor.TransactionInterceptor;
+import org.springframework.aop.framework.ProxyFactory;
 
 import java.util.UUID;
 
@@ -22,8 +31,10 @@ class QueryTermMappingControllerTest {
     private JdbcTemplate jdbc;
     private QueryTermMappingController controller;
     private MockedStatic<StpUtil> auth;
+    private BizChangeLogContext audit;
+    private QueryTermNormalizer normalizer;
 
-    @BeforeEach void setup() {
+    @BeforeEach void setup() throws Exception {
         String url = System.getenv("DOCUMIND_TEST_JDBC_URL");
         String user = System.getenv().getOrDefault("DOCUMIND_TEST_DB_USER", "postgres");
         String password = System.getenv().getOrDefault("DOCUMIND_TEST_DB_PASSWORD", "postgres");
@@ -38,7 +49,13 @@ class QueryTermMappingControllerTest {
                   create_time timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP, update_time timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP,
                   deleted smallint NOT NULL DEFAULT 0)
                 """);
-        controller = new QueryTermMappingController(jdbc);
+        var mapper = MapperTestSupport.mapper(jdbc.getDataSource(), QueryTermMappingMapper.class);
+        audit = mock(BizChangeLogContext.class);
+        var proxy = new ProxyFactory(new QueryTermMappingService(mapper, audit));
+        proxy.addAdvice(new TransactionInterceptor(new DataSourceTransactionManager(jdbc.getDataSource()),
+                new AnnotationTransactionAttributeSource()));
+        controller = new QueryTermMappingController((QueryTermMappingService) proxy.getProxy());
+        normalizer = new QueryTermNormalizer(mapper);
         auth = mockStatic(StpUtil.class);
         UserContext.set(LoginUser.builder().username("admin").build());
     }
@@ -50,32 +67,44 @@ class QueryTermMappingControllerTest {
     }
 
     @Test void createListUpdateAndDeleteGlobalRules() {
-        var input = new QueryTermMappingController.Payload(" AI ", " 人工智能 ", 1, 10, true, null);
+        var input = new Payload(" AI ", " 人工智能 ", 1, 10, true, null);
         String id = controller.create(input).getData();
         var page = controller.page(1, 10, "ai").getData();
         assertEquals(1, page.total());
         assertEquals("AI", page.records().get(0).sourceTerm());
         assertEquals("人工智能", page.records().get(0).targetTerm());
-        controller.update(id, new QueryTermMappingController.Payload("AI", "智能", 1, 5, false, "测试"));
+        assertEquals("人工智能", normalizer.normalize("AI"));
+        assertEquals(0, controller.page(1, 10, "%").getData().total());
+        controller.update(id, new Payload("AI", "智能", 1, 5, false, "测试"));
         assertFalse(controller.page(1, 10, null).getData().records().get(0).enabled());
+        assertEquals("AI", normalizer.normalize("AI"));
         controller.delete(id);
         assertEquals(0, controller.page(1, 10, null).getData().total());
         assertThrows(ClientException.class, () -> controller.update(id, input));
-        auth.verify(() -> StpUtil.checkRole("admin"), times(7));
+        auth.verify(() -> StpUtil.checkRole("admin"), times(8));
     }
 
     @Test void rejectsUnsafeRulesAndDoesNotExposeDomainSpecificRules() {
-        assertThrows(ClientException.class, () -> controller.create(new QueryTermMappingController.Payload("x", "y", 3, 1, true, null)));
-        assertThrows(ClientException.class, () -> controller.create(new QueryTermMappingController.Payload(" ", "y", 1, 1, true, null)));
-        assertThrows(ClientException.class, () -> controller.create(new QueryTermMappingController.Payload("x", "y", 1, -1, true, null)));
+        assertThrows(ClientException.class, () -> controller.create(new Payload("x", "y", 3, 1, true, null)));
+        assertThrows(ClientException.class, () -> controller.create(new Payload(" ", "y", 1, 1, true, null)));
+        assertThrows(ClientException.class, () -> controller.create(new Payload("x", "y", 1, -1, true, null)));
         jdbc.update("INSERT INTO t_query_term_mapping(id,domain,source_term,target_term,match_type,priority,enabled) VALUES ('other','private','x','y',1,1,1)");
         assertEquals(0, controller.page(1, 10, null).getData().total());
         assertThrows(ClientException.class, () -> controller.delete("other"));
     }
 
+    @Test void rollsBackUpdateWhenSnapshotCannotBePrepared() {
+        var original = new Payload("old", "value", 1, 1, true, null);
+        String id = controller.create(original).getData();
+        doThrow(new IllegalStateException("audit snapshot failed")).when(audit).put(eq(id), anyList(), any());
+        assertThrows(IllegalStateException.class,
+                () -> controller.update(id, new Payload("new", "value", 1, 1, true, null)));
+        assertEquals("old", controller.page(1, 10, null).getData().records().get(0).sourceTerm());
+    }
+
     @Test void allOperationsCheckAdminBeforeDatabaseAccess() {
         auth.when(() -> StpUtil.checkRole("admin")).thenThrow(new IllegalStateException("not admin"));
-        var payload = new QueryTermMappingController.Payload("x", "y", 1, 1, true, null);
+        var payload = new Payload("x", "y", 1, 1, true, null);
         assertThrows(IllegalStateException.class, () -> controller.page(1, 10, null));
         assertThrows(IllegalStateException.class, () -> controller.create(payload));
         assertThrows(IllegalStateException.class, () -> controller.update("x", payload));

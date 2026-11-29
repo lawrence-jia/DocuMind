@@ -31,11 +31,12 @@ public class ChatTaskService {
     private final RagChatProperties properties;
     private final ObjectMapper json;
     private final Validator validator;
+    private final com.documind.rag.attachment.ChatAttachmentService attachments;
     private final TransactionTemplate transactions;
 
     public ChatTaskService(ConversationMapper conversations, ChatMessageMapper messages, ChatTaskMapper tasks,
                            KnowledgeBaseCatalog catalog, RagChatProperties properties, ObjectMapper json,
-                           Validator validator, PlatformTransactionManager transactionManager) {
+                           Validator validator, PlatformTransactionManager transactionManager,com.documind.rag.attachment.ChatAttachmentService attachments) {
         this.conversations = conversations;
         this.messages = messages;
         this.tasks = tasks;
@@ -43,6 +44,7 @@ public class ChatTaskService {
         this.properties = properties;
         this.json = json;
         this.validator = validator;
+        this.attachments=attachments;
         transactions = new TransactionTemplate(transactionManager);
         transactions.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
     }
@@ -50,10 +52,12 @@ public class ChatTaskService {
     public Registration begin(String userId, RagChatRequest request) {
         var violations = validator.validate(request);
         if (!violations.isEmpty()) throw new ClientException(violations.iterator().next().getMessage());
+        if (Boolean.TRUE.equals(request.directChat()) && !request.kbIds().isEmpty())
+            throw new ClientException("直接对话不能同时选择知识库");
         String fingerprint = DigestUtil.sha256Hex(encode(request));
         if (tasks.findRequest(userId, request.requestId()) != null)
             return transactions.execute(tx -> replay(userId, request.requestId(), fingerprint));
-        request.kbIds().forEach(catalog::requireReady);
+        request.kbIds().stream().distinct().forEach(catalog::requireReady);
         try {
             return transactions.execute(tx -> {
                 if (tasks.findRequest(userId, request.requestId()) != null)
@@ -78,6 +82,11 @@ public class ChatTaskService {
                 }
                 var question = newMessage(userId, conversation.getConversationId(), "user", request.question(), now);
                 var answer = newMessage(userId, conversation.getConversationId(), "assistant", "", now);
+                if(!request.attachmentIds().isEmpty()) {
+                    var bound=attachments.bindMessage(userId,request.attachmentIds(),conversation.getConversationId(),question.getId());
+                    question.setImages(encode(bound.stream().filter(a->a.kind().equals("image")).toList()));
+                    question.setAttachments(encode(bound.stream().filter(a->a.kind().equals("document")).toList()));
+                }
                 messages.insert(question);
                 messages.insert(answer);
                 var task = new ChatTaskDO();
@@ -86,7 +95,7 @@ public class ChatTaskService {
                 task.setConversationId(conversation.getConversationId());
                 task.setRequestId(request.requestId());
                 task.setRequestFingerprint(fingerprint);
-                task.setKbId(request.kbIds().isEmpty() ? null : request.kbIds().get(0));
+                task.setKbId(request.kbIds().size() == 1 ? request.kbIds().get(0) : null);
                 task.setUserMessageId(question.getId());
                 task.setAssistantMessageId(answer.getId());
                 task.setStatus("RUNNING");
@@ -220,6 +229,7 @@ public class ChatTaskService {
         message.setRole(role);
         message.setContent(content);
         message.setSources("[]");
+        message.setImages("[]");message.setAttachments("[]");
         message.setCreateTime(now);
         message.setUpdateTime(now);
         message.setDeleted(0);

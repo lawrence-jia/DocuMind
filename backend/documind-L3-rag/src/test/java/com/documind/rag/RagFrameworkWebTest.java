@@ -40,10 +40,10 @@ class RagFrameworkWebTest {
     }
     @Test void validChatStartsSseThroughTheOrchestrationBoundary() throws Exception {
         var result = mvc.perform(post("/rag/v3/chat").contentType(MediaType.APPLICATION_JSON)
-                .content("{\"question\":\"问题\",\"kbIds\":[\"kb\"],\"requestId\":\"request1\"}"))
+                .content("{\"question\":\"问题\",\"kbIds\":[\"kb1\",\"kb2\"],\"requestId\":\"request1\"}"))
                 .andExpect(request().asyncStarted()).andReturn();
         mvc.perform(asyncDispatch(result)).andExpect(status().isOk());
-        verify(chat).start(eq("user1"), any());
+        verify(chat).start(eq("user1"), argThat(request -> request.kbIds().equals(List.of("kb1", "kb2"))));
         verifyNoInteractions(catalog);
     }
     @Test void duplicateRequestReturnsExistingIdsWithoutStartingAnotherStream() throws Exception {
@@ -59,8 +59,8 @@ class RagFrameworkWebTest {
                 .andExpect(status().isOk()).andExpect(jsonPath("$.code").value("0"));
         verify(chat).stop("user1", "task");
     }
-    @Test void invalidOrMultiKbRequestIsRejectedBeforeExecution() throws Exception {
-        for (String body : List.of("{}", "{\"question\":\"q\",\"kbIds\":[\"a\",\"b\"],\"requestId\":\"id\"}"))
+    @Test void invalidOrOversizedScopeIsRejectedBeforeExecution() throws Exception {
+        for (String body : List.of("{}", "{\"question\":\"q\",\"kbIds\":[\"a\",\"b\",\"c\",\"d\",\"e\",\"f\",\"g\"],\"requestId\":\"id\"}"))
             mvc.perform(post("/rag/v3/chat").contentType(MediaType.APPLICATION_JSON).content(body)).andExpect(status().isBadRequest());
         verify(chat, never()).start(anyString(), any());
     }
@@ -78,4 +78,48 @@ class RagFrameworkWebTest {
         body = json.writeValueAsString(java.util.Map.of("question", "😀".repeat(2001), "kbIds", List.of("kb"), "requestId", "id"));
         mvc.perform(post("/rag/v3/chat").contentType(MediaType.APPLICATION_JSON).content(body)).andExpect(status().isBadRequest());
     }
+    @Test void directChatUsesConversationHistoryAndNeverEntersRetrieval() {
+        var json = new ObjectMapper();
+        var tasks = mock(ChatTaskService.class);
+        var routing = mock(IntentRoutingService.class);
+        var retrieval = mock(com.documind.rag.retrieval.RagRetrievalService.class);
+        var history = mock(com.documind.rag.history.RagHistoryStore.class);
+        var terms = mock(QueryTermNormalizer.class);
+        var rewrite = mock(QueryRewriteService.class);
+        var attachments = mock(com.documind.rag.attachment.ChatAttachmentService.class);
+        var client = mock(com.documind.repository.chat.ChatClient.class);
+        var models = new com.documind.repository.embedding.config.AiModelProperties();
+        var properties = new com.documind.rag.config.RagChatProperties();
+        var prompts = new com.documind.rag.prompt.RagPromptBuilder(properties, json);
+        var request = new com.documind.rag.controller.dto.RagChatRequest("Explain this", List.of(), "conv", "id", List.of(), true);
+        models.getChat().setDefaultModel("test-model");
+        when(tasks.begin("user1", request)).thenReturn(new ChatTaskService.Registration(
+                "conv", "task", "question", "answer", "RUNNING", true));
+        when(tasks.state("user1", "task")).thenReturn(new ChatTaskService.State(
+                "conv", "task", "answer", "RUNNING", System.currentTimeMillis() + 30000));
+        when(tasks.complete("user1", "task", "Direct answer", List.of())).thenReturn(true);
+        when(attachments.context("user1", "conv", "question")).thenReturn(
+                new com.documind.rag.attachment.ChatAttachmentService.Context("", List.of()));
+        when(history.load(eq("user1"), eq("conv"), eq("task"), anyInt())).thenReturn(
+                new com.documind.rag.history.RagHistoryStore.History(List.of(), null, List.of(), false));
+        when(client.newCall(any())).thenReturn(new com.documind.repository.chat.ChatClient.Call() {
+            public void execute(com.documind.repository.chat.ChatClient.DeltaListener listener) {
+                listener.onDelta("Direct answer");
+            }
+            public void cancel() {}
+        });
+        var scheduler = java.util.concurrent.Executors.newSingleThreadScheduledExecutor();
+        try {
+            var service = new RagChatService(routing, tasks, retrieval, prompts, history, terms, rewrite,
+                    json, client, models, properties, Runnable::run, scheduler, attachments);
+            service.start("user1", request);
+            verify(client).newCall(argThat(call -> call.modelId().equals("test-model")
+                    && call.messages().stream().anyMatch(message -> message.content().contains("Explain this"))));
+            verify(tasks).complete("user1", "task", "Direct answer", List.of());
+            verifyNoInteractions(routing, retrieval, terms, rewrite);
+        } finally {
+            scheduler.shutdownNow();
+        }
+    }
+
 }

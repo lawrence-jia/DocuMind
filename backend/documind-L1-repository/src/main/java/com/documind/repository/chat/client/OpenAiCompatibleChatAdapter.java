@@ -54,7 +54,16 @@ public class OpenAiCompatibleChatAdapter implements ChatProtocolAdapter {
         for (var message : request.messages()) {
             var item = new JsonObject();
             item.addProperty("role", message.role().name().toLowerCase(Locale.ROOT));
-            item.addProperty("content", message.content());
+            if(message.imageUrls().isEmpty())item.addProperty("content",message.content());
+            else {
+                if(!model.isSupportsImages())throw new ClientException("所选模型未配置图片能力");
+                var parts=new JsonArray();var textPart=new JsonObject();textPart.addProperty("type","text");textPart.addProperty("text",message.content());parts.add(textPart);
+                for(String image:message.imageUrls()) {
+                    if(!image.startsWith("data:image/") && !image.startsWith("https://") && !image.startsWith("http://"))throw new ClientException("视觉图片必须先解析为可访问的资源");
+                    var part=new JsonObject();part.addProperty("type","image_url");var url=new JsonObject();url.addProperty("url",image);part.add("image_url",url);parts.add(part);
+                }
+                item.add("content",parts);
+            }
             messages.add(item);
         }
         body.add("messages", messages);

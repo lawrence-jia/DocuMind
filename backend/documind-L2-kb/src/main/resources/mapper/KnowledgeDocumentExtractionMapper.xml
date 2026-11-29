@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.documind.kb.dao.mapper.KnowledgeDocumentExtractionMapper">
+    <insert id="saveResult">
+        INSERT INTO t_knowledge_document_extraction (id, doc_id, source_key, result_json, create_time)
+        VALUES (#{row.id}, #{row.docId}, #{row.sourceKey},
+            #{row.resultJson,typeHandler=com.documind.foundation.database.JsonbTypeHandler}, CURRENT_TIMESTAMP)
+        ON CONFLICT (id) DO UPDATE SET result_json = EXCLUDED.result_json, create_time = EXCLUDED.create_time
+    </insert>
+    <insert id="saveAsset">
+        INSERT INTO t_knowledge_document_asset (extraction_id, id, mime_type, content)
+        VALUES (#{extractionId}, #{id}, #{mime}, #{data})
+        ON CONFLICT (extraction_id, id) DO NOTHING
+    </insert>
+    <insert id="saveResourceAsset">
+        INSERT INTO t_knowledge_document_asset(extraction_id,id,mime_type,resource_ref)
+        VALUES(#{extractionId},#{id},#{mime},#{ref})
+        ON CONFLICT(extraction_id,id) DO UPDATE SET resource_ref=EXCLUDED.resource_ref,content=NULL,mime_type=EXCLUDED.mime_type
+    </insert>
+    <delete id="releaseKnowledgeBaseAssets">
+        DELETE FROM t_resource_binding WHERE owner_type='knowledge_document' AND owner_id IN
+            (SELECT id FROM t_knowledge_document WHERE kb_id=#{kbId})
+    </delete>
+    <select id="findAsset" resultType="com.documind.kb.dao.mapper.KnowledgeDocumentExtractionMapper$AssetRow">
+        SELECT a.mime_type, a.content,a.resource_ref FROM t_knowledge_document_asset a
+        JOIN t_knowledge_document_extraction e ON e.id = a.extraction_id
+        JOIN t_knowledge_document d ON d.id = e.doc_id
+        JOIN t_knowledge_base kb ON kb.id = d.kb_id
+        WHERE a.extraction_id = #{extractionId} AND e.doc_id = #{docId} AND a.id = #{id}
+          AND d.deleted = 0 AND kb.deleted = 0
+    </select>
+    <delete id="deleteDocument">
+        DELETE FROM t_knowledge_document_extraction WHERE doc_id = #{docId}
+    </delete>
+    <delete id="deleteKnowledgeBase">
+        DELETE FROM t_knowledge_document_extraction WHERE doc_id IN
+            (SELECT id FROM t_knowledge_document WHERE kb_id = #{kbId})
+    </delete>
+</mapper>

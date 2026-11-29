@@ -1,3 +1,5 @@
+import { ResourceError } from "@/components/common/ResourceError";
+import { useResourceRequest } from "@/hooks/useResourceRequest";
 import { useEffect, useMemo, useState } from "react";
 import { ChevronDown, ChevronRight, Pencil, Plus, RefreshCw, Trash2 } from "lucide-react";
 import { toast } from "sonner";
@@ -178,6 +180,8 @@ const resolveKindBadge = (value?: number | null) => {
 };
 
 export function IntentTreePage() {
+  const requests=useResourceRequest();
+  const [resourceError,setResourceError]=useState("");
   const [searchParams] = useSearchParams();
   const [tree, setTree] = useState<IntentNodeTree[]>([]);
   const [loading, setLoading] = useState(true);
@@ -199,9 +203,11 @@ export function IntentTreePage() {
   );
 
   const loadTree = async () => {
+    const ticket=requests.begin();setResourceError("");
     setLoading(true);
     try {
       const data = await getIntentTree();
+      if(!requests.current(ticket)) return;
       setTree(data || []);
       setSelectedCode((prev) => {
         if (focusIntentCode && findNodeByCode(data || [], focusIntentCode)) {
@@ -213,10 +219,10 @@ export function IntentTreePage() {
         return data?.[0]?.intentCode ?? null;
       });
     } catch (error) {
-      toast.error(getErrorMessage(error, "加载意图树失败"));
-      console.error(error);
+      if(!requests.current(ticket)) return;
+      setResourceError(getErrorMessage(error,"意图数据读取失败"));
     } finally {
-      setLoading(false);
+      if(requests.current(ticket))setLoading(false);
     }
   };
 
@@ -294,7 +300,7 @@ export function IntentTreePage() {
           <div
               className={cn(
                   "group flex cursor-pointer items-center justify-between rounded-xl px-3 py-2 transition-colors",
-                  isSelected ? "bg-slate-100 text-slate-900" : "hover:bg-slate-50"
+                  isSelected ? "bg-secondary text-foreground" : "hover:bg-muted"
               )}
               style={{ paddingLeft: `${depth * 16 + 12}px` }}
               onClick={() => setSelectedCode(node.intentCode)}
@@ -335,6 +341,7 @@ export function IntentTreePage() {
 
   return (
       <div className="admin-page">
+      <ResourceError message={resourceError} stale={tree.length>0} onRetry={()=>void loadTree()} />
         <div className="admin-page-header">
           <div>
             <h1 className="admin-page-title">意图树配置</h1>
@@ -359,9 +366,9 @@ export function IntentTreePage() {
               <CardDescription>点击节点查看详情或进行编辑</CardDescription>
             </CardHeader>
             <CardContent className="space-y-2">
-              {loading ? (
+              {loading && !tree.length ? (
                   <div className="py-10 text-center text-muted-foreground">加载中...</div>
-              ) : tree.length === 0 ? (
+              ) : resourceError && !tree.length ? null : tree.length === 0 ? (
                   <div className="py-10 text-center text-muted-foreground">暂无节点，请先创建</div>
               ) : (
                   tree.map((node) => renderNode(node))

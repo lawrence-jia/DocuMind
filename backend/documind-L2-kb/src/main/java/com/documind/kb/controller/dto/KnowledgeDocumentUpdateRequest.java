@@ -27,6 +27,9 @@ public class KnowledgeDocumentUpdateRequest {
      */
     private String docName;
 
+    private String parserEngine;
+    private String parserConfig;
+
     /**
      * 处理模式：chunk / pipeline
      */

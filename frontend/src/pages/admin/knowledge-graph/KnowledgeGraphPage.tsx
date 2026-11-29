@@ -1252,7 +1252,7 @@ export function KnowledgeGraphPage() {
             borderRadius: "12px",
             border: "1px solid #E2E8F0",
             boxShadow: "0 6px 16px rgba(15, 23, 42, 0.10)",
-            background: "rgba(255, 255, 255, 0.92)",
+            background: "var(--bg-primary)",
             overflow: "hidden"
           }
         },
@@ -1283,9 +1283,9 @@ export function KnowledgeGraphPage() {
               const type = escapeHtml(entityTypeLabel(String(datum.type ?? "")));
               const desc = escapeHtml(String(datum.description ?? ""));
               return `<div style="max-width:280px;padding:4px 2px">
-                <div style="font-weight:600;color:#0f172a;margin-bottom:2px">${name}</div>
+                <div style="font-weight:600;color:var(--text-primary);margin-bottom:2px">${name}</div>
                 ${type ? `<div style="font-size:12px;color:#356052;margin-bottom:4px">${type}</div>` : ""}
-                ${desc ? `<div style="font-size:12px;color:#475569;line-height:1.5;white-space:pre-line">${desc}</div>` : ""}
+                ${desc ? `<div style="font-size:12px;color:var(--text-secondary);line-height:1.5;white-space:pre-line">${desc}</div>` : ""}
               </div>`;
             }
             // 边卡片：关系两端 + 可读关系描述（描述缺失回退关键词），替代画布上难懂的英文标签
@@ -1295,8 +1295,8 @@ export function KnowledgeGraphPage() {
               const detail = escapeHtml(String(datum.description || datum.label || ""));
               return `<div style="max-width:280px;padding:4px 2px">
                 <div style="font-size:11px;color:#94a3b8;margin-bottom:2px">关系</div>
-                <div style="font-weight:600;color:#0f172a;margin-bottom:4px">${from} <span style="color:#356052">→</span> ${to}</div>
-                ${detail ? `<div style="font-size:12px;color:#475569;line-height:1.5;white-space:pre-line">${detail}</div>` : ""}
+                <div style="font-weight:600;color:var(--text-primary);margin-bottom:4px">${from} <span style="color:#356052">→</span> ${to}</div>
+                ${detail ? `<div style="font-size:12px;color:var(--text-secondary);line-height:1.5;white-space:pre-line">${detail}</div>` : ""}
               </div>`;
             }
             return "";
@@ -1673,15 +1673,15 @@ export function KnowledgeGraphPage() {
         ref={containerRef}
         className="h-full w-full"
         style={{
-          background: "#FAF9F6"
+          background: "hsl(var(--background))"
         }}
       />
 
       {/* 左上角悬浮控件：搜索 + 范围 + 全图 + 显示设置，以及聚焦态与图例 */}
       <div className="absolute left-4 top-4 z-10 flex max-w-[calc(100%-2rem)] flex-col gap-2">
-        <div className="graph-toolbar flex flex-wrap items-center gap-1 rounded-xl border border-border bg-white p-1.5 shadow-sm">
+        <div className="graph-toolbar flex flex-wrap items-center gap-1 rounded-xl border border-border bg-card p-1.5 shadow-sm">
           <div className="relative w-full sm:w-60" onFocus={handleSuggestFocus} onBlur={handleSuggestBlur}>
-            <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+            <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
             <Input
               value={keyword}
               onChange={(event) => setKeyword(event.target.value)}
@@ -1696,7 +1696,7 @@ export function KnowledgeGraphPage() {
             />
             {suggestOpen && (suggestions.length > 0 || suggestError) ? (
               <div
-                className="absolute z-20 mt-1 max-h-64 w-full overflow-auto rounded-xl border border-slate-200 bg-white py-1 shadow-lg"
+                className="absolute z-20 mt-1 max-h-64 w-full overflow-auto rounded-xl border border-border bg-card py-1 shadow-lg"
                 onMouseDown={(event) => event.preventDefault()}
               >
                 {suggestError ? <p className="px-3 py-1.5 text-xs text-red-600">{suggestError}</p> : null}
@@ -1708,7 +1708,7 @@ export function KnowledgeGraphPage() {
                       event.preventDefault();
                       handleSelectEntity(item);
                     }}
-                    className="block w-full truncate px-3 py-1.5 text-left text-sm text-slate-700 hover:bg-slate-50"
+                    className="block w-full truncate px-3 py-1.5 text-left text-sm text-foreground hover:bg-muted"
                   >
                     {item}
                   </button>
@@ -1723,8 +1723,8 @@ export function KnowledgeGraphPage() {
               variant="ghost"
               size="sm"
               className={cn(
-                "h-9 shrink-0 gap-1 rounded-xl px-2.5 text-slate-600",
-                scopeOpen && "bg-slate-100 text-slate-900"
+                "h-9 shrink-0 gap-1 rounded-xl px-2.5 text-muted-foreground",
+                scopeOpen && "bg-secondary text-foreground"
               )}
               onClick={() => setScopeOpen((open) => !open)}
               title="按知识库 / 文档筛选"
@@ -1733,9 +1733,9 @@ export function KnowledgeGraphPage() {
               <span className="max-w-[7rem] truncate">{scopeLabel}</span>
             </Button>
             {scopeOpen ? (
-              <div className="absolute left-0 top-full z-20 mt-2 w-64 space-y-3 rounded-2xl border border-slate-200 bg-white p-3 shadow-lg">
+              <div className="absolute left-0 top-full z-20 mt-2 w-64 space-y-3 rounded-2xl border border-border bg-card p-3 shadow-lg">
                 <div>
-                  <div className="mb-1.5 text-xs font-medium text-slate-500">知识库</div>
+                  <div className="mb-1.5 text-xs font-medium text-muted-foreground">知识库</div>
                   <div className="max-h-40 space-y-1 overflow-auto">
                     <button
                       type="button"
@@ -1744,13 +1744,13 @@ export function KnowledgeGraphPage() {
                         "block w-full truncate rounded-lg border px-2.5 py-1 text-left text-sm transition",
                         !activeKb
                           ? "border-brand-500 bg-brand-50 text-brand-600"
-                          : "border-slate-200 text-slate-600 hover:bg-slate-50"
+                          : "border-border text-muted-foreground hover:bg-muted"
                       )}
                     >
                       全部知识库
                     </button>
                     {kbError ? <p className="px-2.5 py-1 text-xs text-red-600">{kbError}</p> : null}
-                    {!kbError && kbs.length === 0 ? <p className="px-2.5 py-1 text-xs text-slate-400">暂无知识库</p> : null}
+                    {!kbError && kbs.length === 0 ? <p className="px-2.5 py-1 text-xs text-muted-foreground">暂无知识库</p> : null}
                     {kbs.map((kb) => (
                       <button
                         key={kb.id}
@@ -1760,7 +1760,7 @@ export function KnowledgeGraphPage() {
                           "block w-full truncate rounded-lg border px-2.5 py-1 text-left text-sm transition",
                           activeKb?.id === kb.id
                             ? "border-brand-500 bg-brand-50 text-brand-600"
-                            : "border-slate-200 text-slate-600 hover:bg-slate-50"
+                            : "border-border text-muted-foreground hover:bg-muted"
                         )}
                       >
                         {kb.name}
@@ -1770,7 +1770,7 @@ export function KnowledgeGraphPage() {
                 </div>
                 {activeKb ? (
                   <div>
-                    <div className="mb-1.5 flex items-center gap-1.5 text-xs font-medium text-slate-500">
+                    <div className="mb-1.5 flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
                       文档
                       {docsLoading ? <Loader2 className="h-3 w-3 animate-spin" /> : null}
                     </div>
@@ -1782,7 +1782,7 @@ export function KnowledgeGraphPage() {
                           "block w-full truncate rounded-lg border px-2.5 py-1 text-left text-sm transition",
                           !activeDoc
                             ? "border-brand-500 bg-brand-50 text-brand-600"
-                            : "border-slate-200 text-slate-600 hover:bg-slate-50"
+                            : "border-border text-muted-foreground hover:bg-muted"
                         )}
                       >
                         整个知识库
@@ -1797,14 +1797,14 @@ export function KnowledgeGraphPage() {
                             "block w-full truncate rounded-lg border px-2.5 py-1 text-left text-sm transition",
                             activeDoc?.id === doc.id
                               ? "border-brand-500 bg-brand-50 text-brand-600"
-                              : "border-slate-200 text-slate-600 hover:bg-slate-50"
+                              : "border-border text-muted-foreground hover:bg-muted"
                           )}
                         >
                           {doc.docName}
                         </button>
                       ))}
                       {!docsLoading && !docsError && docs.length === 0 ? (
-                        <div className="px-2.5 py-1 text-xs text-slate-400">该知识库暂无文档</div>
+                        <div className="px-2.5 py-1 text-xs text-muted-foreground">该知识库暂无文档</div>
                       ) : null}
                     </div>
                   </div>
@@ -1816,7 +1816,7 @@ export function KnowledgeGraphPage() {
           <Button
             variant="ghost"
             size="sm"
-            className="h-9 shrink-0 gap-1 rounded-xl px-2.5 text-slate-600"
+            className="h-9 shrink-0 gap-1 rounded-xl px-2.5 text-muted-foreground"
             onClick={handleReset}
             disabled={loading}
             title="重置为全图"
@@ -1830,8 +1830,8 @@ export function KnowledgeGraphPage() {
               variant="ghost"
               size="icon"
               className={cn(
-                "h-9 w-9 shrink-0 rounded-xl text-slate-500",
-                settingsOpen && "bg-slate-100 text-slate-900"
+                "h-9 w-9 shrink-0 rounded-xl text-muted-foreground",
+                settingsOpen && "bg-secondary text-foreground"
               )}
               onClick={() => setSettingsOpen((open) => !open)}
               title="显示设置"
@@ -1839,9 +1839,9 @@ export function KnowledgeGraphPage() {
               <Settings className="h-4 w-4" />
             </Button>
             {settingsOpen ? (
-              <div className="absolute right-0 top-full z-20 mt-2 w-56 space-y-3 rounded-2xl border border-slate-200 bg-white p-3 shadow-lg">
+              <div className="absolute right-0 top-full z-20 mt-2 w-56 space-y-3 rounded-2xl border border-border bg-card p-3 shadow-lg">
                 <div>
-                  <div className="mb-1.5 text-xs font-medium text-slate-500">主题</div>
+                  <div className="mb-1.5 text-xs font-medium text-muted-foreground">主题</div>
                   <div className="flex gap-1">
                     {(
                       [
@@ -1859,7 +1859,7 @@ export function KnowledgeGraphPage() {
                           "flex-1 rounded-lg border py-1 text-sm transition",
                           vizThemeState === opt.key
                             ? "border-brand-500 bg-brand-50 text-brand-600"
-                            : "border-slate-200 text-slate-600 hover:bg-slate-50"
+                            : "border-border text-muted-foreground hover:bg-muted"
                         )}
                       >
                         {opt.label}
@@ -1868,7 +1868,7 @@ export function KnowledgeGraphPage() {
                   </div>
                 </div>
                 <div>
-                  <div className="mb-1.5 text-xs font-medium text-slate-500">连线</div>
+                  <div className="mb-1.5 text-xs font-medium text-muted-foreground">连线</div>
                   <div className="flex gap-1">
                     {(
                       [
@@ -1884,7 +1884,7 @@ export function KnowledgeGraphPage() {
                           "flex-1 rounded-lg border py-1 text-sm transition",
                           edgeCurvedState === opt.curved
                             ? "border-brand-500 bg-brand-50 text-brand-600"
-                            : "border-slate-200 text-slate-600 hover:bg-slate-50"
+                            : "border-border text-muted-foreground hover:bg-muted"
                         )}
                       >
                         {opt.label}
@@ -1893,7 +1893,7 @@ export function KnowledgeGraphPage() {
                   </div>
                 </div>
                 <div>
-                  <div className="mb-1.5 text-xs font-medium text-slate-500">箭头</div>
+                  <div className="mb-1.5 text-xs font-medium text-muted-foreground">箭头</div>
                   <div className="flex gap-1">
                     {(
                       [
@@ -1909,7 +1909,7 @@ export function KnowledgeGraphPage() {
                           "flex-1 rounded-lg border py-1 text-sm transition",
                           edgeArrowState === opt.arrow
                             ? "border-brand-500 bg-brand-50 text-brand-600"
-                            : "border-slate-200 text-slate-600 hover:bg-slate-50"
+                            : "border-border text-muted-foreground hover:bg-muted"
                         )}
                       >
                         {opt.label}
@@ -1918,7 +1918,7 @@ export function KnowledgeGraphPage() {
                   </div>
                 </div>
                 <div>
-                  <div className="mb-1.5 text-xs font-medium text-slate-500">布局</div>
+                  <div className="mb-1.5 text-xs font-medium text-muted-foreground">布局</div>
                   <div className="flex gap-1">
                     {[
                       { key: "d3-force", label: "力导" },
@@ -1932,7 +1932,7 @@ export function KnowledgeGraphPage() {
                           "flex-1 rounded-lg border py-1 text-sm transition",
                           layoutType === opt.key
                             ? "border-brand-500 bg-brand-50 text-brand-600"
-                            : "border-slate-200 text-slate-600 hover:bg-slate-50"
+                            : "border-border text-muted-foreground hover:bg-muted"
                         )}
                       >
                         {opt.label}
@@ -1941,7 +1941,7 @@ export function KnowledgeGraphPage() {
                   </div>
                 </div>
                 <div>
-                  <div className="mb-1.5 text-xs font-medium text-slate-500">深度</div>
+                  <div className="mb-1.5 text-xs font-medium text-muted-foreground">深度</div>
                   <div className="flex gap-1">
                     {["1", "2", "3"].map((value) => (
                       <button
@@ -1952,7 +1952,7 @@ export function KnowledgeGraphPage() {
                           "flex-1 rounded-lg border py-1 text-sm transition",
                           depth === value
                             ? "border-brand-500 bg-brand-50 text-brand-600"
-                            : "border-slate-200 text-slate-600 hover:bg-slate-50"
+                            : "border-border text-muted-foreground hover:bg-muted"
                         )}
                       >
                         {value}
@@ -1961,7 +1961,7 @@ export function KnowledgeGraphPage() {
                   </div>
                 </div>
                 <div>
-                  <div className="mb-1.5 text-xs font-medium text-slate-500">节点上限</div>
+                  <div className="mb-1.5 text-xs font-medium text-muted-foreground">节点上限</div>
                   <div className="flex gap-1">
                     {["100", "200", "500"].map((value) => (
                       <button
@@ -1972,7 +1972,7 @@ export function KnowledgeGraphPage() {
                           "flex-1 rounded-lg border py-1 text-sm transition",
                           limit === value
                             ? "border-brand-500 bg-brand-50 text-brand-600"
-                            : "border-slate-200 text-slate-600 hover:bg-slate-50"
+                            : "border-border text-muted-foreground hover:bg-muted"
                         )}
                       >
                         {value}
@@ -1994,15 +1994,15 @@ export function KnowledgeGraphPage() {
 
       {/* 右上角统计：含截断提示，替代原琥珀横幅 */}
       {stats ? (
-        <div className="absolute right-4 top-36 sm:top-20 xl:top-4 z-10 rounded-lg border border-slate-200 bg-white/90 px-3 py-1 text-xs text-slate-500 shadow-sm backdrop-blur">
+        <div className="absolute right-4 top-36 sm:top-20 xl:top-4 z-10 rounded-lg border border-border bg-card/90 px-3 py-1 text-xs text-muted-foreground shadow-sm backdrop-blur">
           {stats.nodes} 实体 · {stats.edges} 关系
           {view?.truncated ? <span className="text-amber-600"> · 已截断</span> : null}
         </div>
       ) : null}
 
       {view && view.nodes.length > 0 ? (
-        <div className="graph-data absolute bottom-4 left-4 z-10 max-w-[calc(100%-5rem)] rounded-xl border bg-white p-3 shadow-sm">
-          <div className="flex max-h-24 flex-wrap gap-3 overflow-y-auto text-xs text-slate-600">
+        <div className="graph-data absolute bottom-4 left-4 z-10 max-w-[calc(100%-5rem)] rounded-xl border bg-card p-3 shadow-sm">
+          <div className="flex max-h-24 flex-wrap gap-3 overflow-y-auto text-xs text-muted-foreground">
             {Object.entries(buildTypeColors(view.nodes)).map(([type, color]) => (
               <span key={type} className="inline-flex items-center gap-1.5"><span className="h-2 w-2 rounded-full" style={{ background: color }} />{entityTypeLabel(type)}</span>
             ))}
@@ -2012,7 +2012,7 @@ export function KnowledgeGraphPage() {
           <div className="mt-3 max-h-56 max-w-[480px] overflow-auto">
             <table className="w-full text-left text-xs">
               <caption className="sr-only">知识图谱中的全部实体</caption>
-              <thead className="sticky top-0 bg-white"><tr><th className="p-2 font-medium">实体</th><th className="p-2 font-medium">类型</th><th className="p-2 font-medium">说明</th></tr></thead>
+              <thead className="sticky top-0 bg-card"><tr><th className="p-2 font-medium">实体</th><th className="p-2 font-medium">类型</th><th className="p-2 font-medium">说明</th></tr></thead>
               <tbody>{view.nodes.map((node) => <tr key={node.id} className="border-t border-border/60"><td className="p-2">{node.name}</td><td className="whitespace-nowrap p-2">{entityTypeLabel(node.type || "unknown")}</td><td className="p-2">{node.description || "—"}</td></tr>)}</tbody>
             </table>
           </div>
@@ -2022,17 +2022,17 @@ export function KnowledgeGraphPage() {
 
       {/* 底部聚焦提示：点击节点后出现，指引退出方式 */}
       {focusName ? (
-        <div className="absolute bottom-4 left-1/2 z-10 -translate-x-1/2 rounded-full border border-slate-200 bg-white/90 px-3 py-1 text-xs text-slate-500 shadow-sm backdrop-blur">
-          聚焦 <span className="font-medium text-slate-700">{focusName}</span> · Esc 或点击空白退出
+        <div className="absolute bottom-4 left-1/2 z-10 -translate-x-1/2 rounded-full border border-border bg-card/90 px-3 py-1 text-xs text-muted-foreground shadow-sm backdrop-blur">
+          聚焦 <span className="font-medium text-foreground">{focusName}</span> · Esc 或点击空白退出
         </div>
       ) : null}
 
       {/* 右下角缩放控制：叠在缩略图上方，手动放大 / 缩小 / 重置比例 */}
-      <div className="absolute bottom-40 right-4 z-10 flex w-9 flex-col overflow-hidden rounded-xl border border-slate-200 bg-white/90 shadow-sm backdrop-blur">
+      <div className="absolute bottom-40 right-4 z-10 flex w-9 flex-col overflow-hidden rounded-xl border border-border bg-card/90 shadow-sm backdrop-blur">
         <button
           type="button"
           onClick={handleZoomIn}
-          className="flex h-8 w-full items-center justify-center text-slate-600 transition hover:bg-slate-100"
+          className="flex h-8 w-full items-center justify-center text-muted-foreground transition hover:bg-secondary"
           title="放大"
         >
           <Plus className="h-4 w-4" />
@@ -2040,7 +2040,7 @@ export function KnowledgeGraphPage() {
         <button
           type="button"
           onClick={handleZoomReset}
-          className="w-full border-y border-slate-200 py-1 text-center text-[10px] tabular-nums text-slate-500 transition hover:bg-slate-100"
+          className="w-full border-y border-border py-1 text-center text-[10px] tabular-nums text-muted-foreground transition hover:bg-secondary"
           title="重置为 100%"
         >
           {zoomPct}%
@@ -2048,7 +2048,7 @@ export function KnowledgeGraphPage() {
         <button
           type="button"
           onClick={handleZoomOut}
-          className="flex h-8 w-full items-center justify-center text-slate-600 transition hover:bg-slate-100"
+          className="flex h-8 w-full items-center justify-center text-muted-foreground transition hover:bg-secondary"
           title="缩小"
         >
           <Minus className="h-4 w-4" />
@@ -2056,7 +2056,7 @@ export function KnowledgeGraphPage() {
       </div>
 
       {loading ? (
-        <div className="absolute inset-0 flex items-center justify-center bg-white/60">
+        <div className="absolute inset-0 flex items-center justify-center bg-card/60">
           <Loader2 className="h-6 w-6 animate-spin text-brand-500" />
         </div>
       ) : null}
@@ -2074,8 +2074,8 @@ export function KnowledgeGraphPage() {
       {isEmpty ? (
         <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 text-center">
           <Share2 className="h-10 w-10 text-slate-300" />
-          <p className="text-sm text-slate-500">暂无图谱数据</p>
-          <p className="text-xs text-slate-400">导入并索引文档后，图谱将自动构建；也可调整搜索条件或范围</p>
+          <p className="text-sm text-muted-foreground">暂无图谱数据</p>
+          <p className="text-xs text-muted-foreground">导入并索引文档后，图谱将自动构建；也可调整搜索条件或范围</p>
         </div>
       ) : null}
     </div>

@@ -47,6 +47,9 @@ services:
 
   # RocketMQ Broker：消息存储与分发，代理模式（--enable-proxy），依赖 namesrv 就绪
   broker:
+    volumes:
+      - broker_store:/home/rocketmq/store
+      - broker_logs:/home/rocketmq/logs
     image: apache/rocketmq:5.3.2
     container_name: documind-rmq-broker
     working_dir: /home/rocketmq/rocketmq-5.3.2/bin
@@ -75,7 +78,7 @@ services:
         fileReservedTime = 48
         brokerRole = ASYNC_MASTER
         flushDiskType = ASYNC_FLUSH
-        brokerIP1 = 127.0.0.1
+        brokerIP1 = ${ROCKETMQ_BROKER_IP:-127.0.0.1}
         timerMaxDelaySec = 31622400
         EOF
         ./mqbroker --enable-proxy -c /home/rocketmq/rocketmq-5.3.2/conf/broker.conf
@@ -107,6 +110,14 @@ services:
       broker:
         condition: service_started
     restart: unless-stopped
+
+volumes:
+  broker_store:
+    external: true
+    name: documind-rocketmq-store
+  broker_logs:
+    external: true
+    name: documind-rocketmq-logs
 
 networks:
   documind:

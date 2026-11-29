@@ -22,18 +22,19 @@ interface ChatState {
   inputFocusKey: number;
   isStreaming: boolean;
   isCreatingNew: boolean;
-  deepThinkingEnabled: boolean;
-  thinkingStartAt: number | null;
   streamTaskId: string | null;
   streamAbort: (() => void) | null;
   streamingMessageId: string | null;
   cancelRequested: boolean;
   knowledgeBases: KnowledgeBase[];
-  selectedKnowledgeBaseId: string | number | null;
+  selectedKnowledgeBaseIds: string[];
+  directChat: boolean;
   knowledgeBasesLoading: boolean;
   knowledgeBasesError: string | null;
   fetchKnowledgeBases: () => Promise<void>;
-  selectKnowledgeBase: (id: string) => void;
+  toggleKnowledgeBase: (id: string) => void;
+  clearKnowledgeBases: () => void;
+  enableDirectChat: () => void;
   fetchSessions: () => Promise<void>;
   createSession: () => Promise<string>;
   deleteSession: (sessionId: string) => Promise<void>;
@@ -42,8 +43,7 @@ interface ChatState {
   refreshCurrentSession: () => Promise<void>;
   disposeChat: () => void;
   updateSessionTitle: (sessionId: string, title: string) => void;
-  setDeepThinkingEnabled: (enabled: boolean) => void;
-  sendMessage: (content: string) => Promise<void>;
+  sendMessage: (content: string, attachments?: import("@/types").ChatAttachment[]) => Promise<boolean>;
   cancelGeneration: () => void;
   feedbackPendingIds: string[];
   submitFeedback: (messageId: string, feedback: FeedbackValue) => Promise<void>;
@@ -54,13 +54,14 @@ let sessionsVersion = 0;
 let knowledgeBasesVersion = 0;
 let stopTimer: ReturnType<typeof setTimeout> | undefined;
 let historyPollTimer: ReturnType<typeof setTimeout> | undefined;
-const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || "").replace(/\/$/, "");
+const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || "/api/documind").replace(/\/$/, "");
 
 export function mapHistoryMessage(item: ConversationMessageVO): Message {
   return {
     id: String(item.id),
     role: item.role === "assistant" ? "assistant" : "user",
     content: item.content || "",
+    images: item.images || [], attachments: item.attachments || [],
     thinking: item.thinkingContent || undefined,
     thinkingDuration: item.thinkingDuration ?? undefined,
     createdAt: item.createTime,
@@ -78,7 +79,7 @@ export const useChatStore = create<ChatState>((set, get) => {
     activeStop = null;
     clearTimeout(stopTimer);
     stopTimer = undefined;
-    return { isStreaming: false, streamTaskId: null, streamAbort: null, streamingMessageId: null, cancelRequested: false, thinkingStartAt: null };
+    return { isStreaming: false, streamTaskId: null, streamAbort: null, streamingMessageId: null, cancelRequested: false };
   };
   const abortStream = () => {
     clearTimeout(historyPollTimer);
@@ -111,24 +112,31 @@ export const useChatStore = create<ChatState>((set, get) => {
   };
   return {
     sessions: [], currentSessionId: null, sessionNavigation: null, clearSessionNavigation: () => set({ sessionNavigation: null }), messages: [], isLoading: false, sessionsLoaded: false,
-    inputFocusKey: 0, isStreaming: false, isCreatingNew: false, deepThinkingEnabled: false,
-    thinkingStartAt: null, streamTaskId: null, streamAbort: null, streamingMessageId: null,
-    cancelRequested: false, knowledgeBases: [], selectedKnowledgeBaseId: null,
+    inputFocusKey: 0, isStreaming: false, isCreatingNew: false,
+    streamTaskId: null, streamAbort: null, streamingMessageId: null,
+    cancelRequested: false, knowledgeBases: [], selectedKnowledgeBaseIds: [], directChat: false,
     knowledgeBasesLoading: false, knowledgeBasesError: null,
     fetchKnowledgeBases: async () => {
       const version = ++knowledgeBasesVersion;
-      set({ knowledgeBases: [], selectedKnowledgeBaseId: null, knowledgeBasesLoading: true, knowledgeBasesError: null });
+      set({ knowledgeBasesLoading: true, knowledgeBasesError: null });
       try {
         const data = await listKnowledgeBases();
-        if (version === knowledgeBasesVersion) set({ knowledgeBases: data, knowledgeBasesLoading: false });
+        if (version === knowledgeBasesVersion) set({
+          knowledgeBases: data,
+          knowledgeBasesLoading: false
+        });
       } catch (error) {
         if (version === knowledgeBasesVersion) set({ knowledgeBasesLoading: false, knowledgeBasesError: (error as Error).message || "加载知识库失败" });
       }
     },
-    selectKnowledgeBase: (id) => {
-      const kb = get().knowledgeBases.find((item) => String(item.id) === id);
-      set({ selectedKnowledgeBaseId: kb?.id ?? null });
-    },
+    toggleKnowledgeBase: (id) => set(state => {
+      const selected = state.selectedKnowledgeBaseIds;
+      if (selected.includes(id)) return { selectedKnowledgeBaseIds: selected.filter(value => value !== id) };
+      if (selected.length >= 6 || !state.knowledgeBases.some(kb => String(kb.id) === id)) return state;
+      return { selectedKnowledgeBaseIds: [...selected, id], directChat: false };
+    }),
+    clearKnowledgeBases: () => set({ selectedKnowledgeBaseIds: [], directChat: false }),
+    enableDirectChat: () => set({ selectedKnowledgeBaseIds: [], directChat: true }),
     fetchSessions: async () => {
       const version = ++sessionsVersion;
       try {
@@ -147,7 +155,7 @@ export const useChatStore = create<ChatState>((set, get) => {
     createSession: async () => {
       ++historyVersion;
       abortStream();
-      set({ currentSessionId: null, sessionNavigation: null, messages: [], isLoading: false, isCreatingNew: true, deepThinkingEnabled: false });
+      set({ currentSessionId: null, sessionNavigation: null, messages: [], isLoading: false, isCreatingNew: true });
       return "";
     },
     deleteSession: async (sessionId) => {
@@ -191,21 +199,21 @@ export const useChatStore = create<ChatState>((set, get) => {
       ++sessionsVersion;
       ++knowledgeBasesVersion;
       abortStream();
-      set({ messages: [], currentSessionId: null, sessionNavigation: null, isLoading: false, knowledgeBases: [], selectedKnowledgeBaseId: null, knowledgeBasesLoading: false });
+      set({ messages: [], currentSessionId: null, sessionNavigation: null, isLoading: false, knowledgeBases: [], selectedKnowledgeBaseIds: [], directChat: false, knowledgeBasesLoading: false });
     },
     updateSessionTitle: (sessionId, title) => set((state) => ({ sessions: state.sessions.map((session) => session.id === sessionId ? { ...session, title } : session) })),
-    setDeepThinkingEnabled: () => set({ deepThinkingEnabled: false }),
-    sendMessage: async (content) => {
+    sendMessage: async (content, attachments = []) => {
+      let accepted = false;
       const trimmed = content.trim();
-      const { selectedKnowledgeBaseId, knowledgeBases, currentSessionId } = get();
-      if (!trimmed || get().isStreaming || get().isLoading) return;
+      const { selectedKnowledgeBaseIds, directChat, knowledgeBases, currentSessionId } = get();
+      if (!trimmed || get().isStreaming || get().isLoading) return false;
       if (get().messages.some((message) => message.role === "assistant" && message.status === "streaming")) {
         toast.error("本会话仍有后台任务，请刷新状态或稍后再试");
-        return;
+        return false;
       }
-      if (selectedKnowledgeBaseId != null && !knowledgeBases.some((kb) => kb.id === selectedKnowledgeBaseId)) {
-        toast.error("请先选择知识库");
-        return;
+      if (selectedKnowledgeBaseIds.some(id => !knowledgeBases.some(kb => String(kb.id) === id))) {
+        toast.error("已选知识库不可用，请重新选择");
+        return false;
       }
       clearTimeout(historyPollTimer);
       ++historyVersion;
@@ -213,7 +221,7 @@ export const useChatStore = create<ChatState>((set, get) => {
       const assistantId = `assistant-${requestId}`;
       const now = new Date().toISOString();
       set((state) => ({
-        messages: [...state.messages, { id: `user-${requestId}`, role: "user", content: trimmed, status: "done", createdAt: now },
+        messages: [...state.messages, { id: `user-${requestId}`, role: "user", content: trimmed, images: attachments.filter(a => a.kind === "image"), attachments: attachments.filter(a => a.kind === "document"), status: "done", createdAt: now },
           { id: assistantId, role: "assistant", content: "", status: "streaming", createdAt: now }],
         isStreaming: true, streamingMessageId: assistantId, inputFocusKey: Date.now(), streamTaskId: null, cancelRequested: false
       }));
@@ -236,11 +244,12 @@ export const useChatStore = create<ChatState>((set, get) => {
       const token = storage.getToken();
       const stream = createStreamResponse({
         url: `${API_BASE_URL}/rag/v3/chat`,
-        body: { question: trimmed, kbIds: selectedKnowledgeBaseId == null ? [] : [selectedKnowledgeBaseId], requestId, ...(currentSessionId ? { conversationId: currentSessionId } : {}) },
+        body: { question: trimmed, ...(attachments.length ? { attachmentIds: attachments.map(a => a.id) } : {}), kbIds: selectedKnowledgeBaseIds, ...(directChat ? { directChat: true } : {}), requestId, ...(currentSessionId ? { conversationId: currentSessionId } : {}) },
         headers: token ? { Authorization: token } : undefined
       }, {
         onMeta: (payload) => {
           if (!isCurrent()) return;
+          accepted = true;
           if (payload.messageId != null) {
             const id = String(payload.messageId);
             updateMessage((message) => ({ ...message, id, taskId: payload.taskId }));
@@ -255,6 +264,10 @@ export const useChatStore = create<ChatState>((set, get) => {
           }));
           void get().fetchSessions();
           if (get().cancelRequested) requestStop();
+        },
+        onProgress: (payload) => {
+          if (!isCurrent() || !["understand", "retrieve", "answer"].includes(payload?.stage)) return;
+          updateMessage(message => ({ ...message, ragStage: payload.stage }));
         },
         onMessage: (payload) => {
           if (!isCurrent() || payload?.type !== "response" || typeof payload.delta !== "string") return;
@@ -303,7 +316,7 @@ export const useChatStore = create<ChatState>((set, get) => {
       try {
         await stream.start();
       } catch (error) {
-        if (!isCurrent()) return;
+        if (!isCurrent()) return accepted;
         if (error instanceof StreamRequestError && error.code === "RAG_REQUEST_EXISTS") {
           const data = error.data as { conversationId?: string } | undefined;
           const id = data?.conversationId;
@@ -321,6 +334,7 @@ export const useChatStore = create<ChatState>((set, get) => {
       } finally {
         if (isCurrent()) finish("error", "连接已结束，但未收到生成终态");
       }
+      return accepted;
     },
     cancelGeneration: () => activeStop?.(),
     feedbackPendingIds: [],

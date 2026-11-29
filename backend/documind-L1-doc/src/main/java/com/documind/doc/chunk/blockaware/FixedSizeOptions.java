@@ -21,7 +21,7 @@ public record FixedSizeOptions(
     }
 
     @Override
-    public Map<String, Integer> toConfigMap(){
+    public Map<String,Object> toConfigMap(){
         return Map.of("chunkSize", chunkSize, "overlapSize", overlapSize);
     }
 }

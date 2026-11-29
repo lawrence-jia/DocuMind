@@ -18,6 +18,10 @@ public class ChatMessageDO {
     private Integer thinkingDuration;
     @TableField(typeHandler = JsonbTypeHandler.class)
     private String sources;
+    @TableField(typeHandler = JsonbTypeHandler.class)
+    private String images;
+    @TableField(typeHandler = JsonbTypeHandler.class)
+    private String attachments;
     private Date createTime;
     private Date updateTime;
     @TableLogic

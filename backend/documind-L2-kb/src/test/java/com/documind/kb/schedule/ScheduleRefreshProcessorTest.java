@@ -31,7 +31,7 @@ class ScheduleRefreshProcessorTest {
     @Mock ScheduleStateManager states;
     @Mock KnowledgeDocumentTaskService tasks;
     @Mock KnowledgeFileCleanupJob cleanup;
-    @Mock com.documind.doc.parser.TikaDocumentParser documentParser;
+    @Mock com.documind.doc.parser.DocumentExtractor documentParser;
     @InjectMocks ScheduleRefreshProcessor processor;
     final ScheduleLockLease lease = new ScheduleLockLease("schedule", "token");
     ScheduleStateManager.Started started;
@@ -39,7 +39,7 @@ class ScheduleRefreshProcessorTest {
     Path temp;
 
     @BeforeEach void setup() throws Exception {
-        when(documentParser.detectSupportedType(any())).thenReturn("text/plain");
+        when(documentParser.detectSupportedType(any(), any(), any())).thenReturn("text/plain");
         var document = KnowledgeDocumentDO.builder().id("doc").kbId("kb").docName("old.txt")
                 .sourceLocation("https://example.test/file").build();
         var schedule = KnowledgeDocumentScheduleDO.builder().id("schedule").cronExpr("0 */5 * * * *").build();

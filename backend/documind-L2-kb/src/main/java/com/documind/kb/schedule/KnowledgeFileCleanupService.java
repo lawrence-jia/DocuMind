@@ -3,10 +3,11 @@ package com.documind.kb.schedule;
 import cn.hutool.core.util.IdUtil;
 import com.documind.foundation.exceptions.ClientException;
 import com.documind.kb.config.KnowledgeScheduleProperties;
+import com.documind.kb.dao.mapper.KnowledgeFileCleanupMapper;
+import com.documind.kb.dao.mapper.KnowledgeFileCleanupMapper.Claim;
 import com.documind.repository.storage.FileStorageService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Propagation;
@@ -22,7 +23,7 @@ import java.util.Objects;
 @Service
 @RequiredArgsConstructor
 public class KnowledgeFileCleanupService {
-    private final JdbcTemplate jdbc;
+    private final KnowledgeFileCleanupMapper cleanupMapper;
     private final FileStorageService files;
     private final PlatformTransactionManager transactions;
     private final KnowledgeScheduleProperties properties;
@@ -30,8 +31,7 @@ public class KnowledgeFileCleanupService {
     @Transactional
     public String stage(String docId, String execId, String namespace) {
         String key = namespace + "/refresh-" + execId;
-        jdbc.update("INSERT INTO t_knowledge_file_cleanup(id,doc_id,file_url,exec_id,state,next_attempt_time) VALUES (?,?,?,?, 'staged',CURRENT_TIMESTAMP)",
-                IdUtil.getSnowflakeNextIdStr(), docId, key, execId);
+        cleanupMapper.insertStaged(IdUtil.getSnowflakeNextIdStr(), docId, key, execId, null);
         return key;
     }
 
@@ -39,36 +39,25 @@ public class KnowledgeFileCleanupService {
     @Transactional
     public String stageUpload(String docId, String namespace) {
         String key = namespace + "/upload-" + docId;
-        jdbc.update("INSERT INTO t_knowledge_file_cleanup(id,doc_id,file_url,exec_id,state,deadline,next_attempt_time) VALUES (?,?,?,?,'staged',?,CURRENT_TIMESTAMP)",
-                IdUtil.getSnowflakeNextIdStr(), docId, key, docId,
-                new Date(System.currentTimeMillis() + properties.getRunningTimeoutMinutes() * 60_000L));
+        Date deadline = new Date(System.currentTimeMillis() + properties.getRunningTimeoutMinutes() * 60_000L);
+        cleanupMapper.insertStaged(IdUtil.getSnowflakeNextIdStr(), docId, key, docId, deadline);
         return key;
     }
 
     /** 与文档删除同事务登记；实际存储删除只会在提交后发生。 */
     @Transactional
     public void retire(String docId, String fileUrl) {
-        jdbc.update("""
-                INSERT INTO t_knowledge_file_cleanup(id,doc_id,file_url,state,next_attempt_time)
-                VALUES (?,?,?,'pending',CURRENT_TIMESTAMP)
-                ON CONFLICT (file_url) DO UPDATE SET state='pending',next_attempt_time=CURRENT_TIMESTAMP,update_time=CURRENT_TIMESTAMP
-                """, IdUtil.getSnowflakeNextIdStr(), docId, fileUrl);
+        cleanupMapper.upsertPending(IdUtil.getSnowflakeNextIdStr(), docId, fileUrl, false);
     }
 
     /** 与文档/索引发布同事务，不能在提交前删除旧文件。 */
     @Transactional
     public void published(String docId, String execId, String candidate, String oldFile) {
-        List<String> states = jdbc.queryForList("SELECT state FROM t_knowledge_file_cleanup WHERE file_url=? AND exec_id=? AND doc_id=? AND (deadline IS NULL OR deadline>CURRENT_TIMESTAMP) FOR UPDATE", String.class,
-                candidate, execId, docId);
-        if (states.isEmpty() || !"staged".equals(states.get(0))) throw new ClientException("候选文件已失效或正在回收");
-        jdbc.update("DELETE FROM t_knowledge_file_cleanup WHERE file_url=?", candidate);
+        String state = cleanupMapper.lockCandidate(docId, execId, candidate);
+        if (!"staged".equals(state)) throw new ClientException("候选文件已失效或正在回收");
+        cleanupMapper.deleteCandidate(candidate);
         if (oldFile != null && !Objects.equals(candidate, oldFile)) {
-            jdbc.update("""
-                    INSERT INTO t_knowledge_file_cleanup(id,doc_id,file_url,state,next_attempt_time)
-                    VALUES (?,?,?,'pending',CURRENT_TIMESTAMP)
-                    ON CONFLICT (file_url) DO UPDATE SET state='pending',exec_id=NULL,
-                    next_attempt_time=CURRENT_TIMESTAMP,update_time=CURRENT_TIMESTAMP
-                    """, IdUtil.getSnowflakeNextIdStr(), docId, oldFile);
+            cleanupMapper.upsertPending(IdUtil.getSnowflakeNextIdStr(), docId, oldFile, true);
         }
     }
 
@@ -78,17 +67,8 @@ public class KnowledgeFileCleanupService {
     @Transactional(propagation = Propagation.NOT_SUPPORTED)
     public int cleanDocument(String docId) { return clean(docId); }
 
-    private static final String ELIGIBLE = """
-            q.next_attempt_time <= CURRENT_TIMESTAMP AND
-            (q.state IN ('pending','deleting','deleted') OR
-             (q.state='staged' AND ((e.id IS NULL AND (q.deadline IS NULL OR q.deadline <= CURRENT_TIMESTAMP)) OR e.status <> 'running' OR e.deadline <= CURRENT_TIMESTAMP)))
-            """;
-
     private int clean(String docId) {
-        String filter = docId == null ? "" : " AND q.doc_id=?";
-        Object[] args = docId == null ? new Object[]{properties.getCleanupBatchSize()} : new Object[]{docId, properties.getCleanupBatchSize()};
-        List<String> ids = jdbc.queryForList("SELECT q.id FROM t_knowledge_file_cleanup q LEFT JOIN t_knowledge_document_schedule_exec e ON e.id=q.exec_id WHERE "
-                + ELIGIBLE + filter + " ORDER BY q.next_attempt_time,q.id LIMIT ?", String.class, args);
+        List<String> ids = cleanupMapper.selectDue(docId, properties.getCleanupBatchSize());
         int deleted = 0;
         for (String id : ids) {
             Claim claim = new TransactionTemplate(transactions).execute(status -> claim(id));
@@ -108,27 +88,19 @@ public class KnowledgeFileCleanupService {
     }
 
     private Claim claim(String id) {
-        var rows = jdbc.query("SELECT q.id,q.file_url,q.exec_id,q.attempts FROM t_knowledge_file_cleanup q LEFT JOIN t_knowledge_document_schedule_exec e ON e.id=q.exec_id WHERE q.id=? AND "
-                        + ELIGIBLE + " FOR UPDATE OF q SKIP LOCKED",
-                (rs,n) -> new Claim(rs.getString(1),rs.getString(2),rs.getString(3),rs.getInt(4)+1), id);
-        if (rows.isEmpty()) return null;
-        Claim claim = rows.get(0);
-        boolean referenced = Boolean.TRUE.equals(jdbc.queryForObject(
-                "SELECT EXISTS(SELECT 1 FROM t_knowledge_document WHERE file_url=? AND deleted=0)", Boolean.class, claim.url()));
-        if (referenced) {
-            jdbc.update("UPDATE t_knowledge_file_cleanup SET next_attempt_time=?,last_error='文件仍被文档引用' WHERE id=?",
-                    later(properties.getCleanupRescanSeconds()), id);
+        Claim claim = cleanupMapper.selectClaim(id);
+        if (claim == null) return null;
+        if (cleanupMapper.isReferenced(claim.url())) {
+            cleanupMapper.deferReferenced(id, later(properties.getCleanupRescanSeconds()));
             return null;
         }
-        jdbc.update("UPDATE t_knowledge_file_cleanup SET state='deleting',attempts=?,next_attempt_time=?,update_time=CURRENT_TIMESTAMP WHERE id=?",
-                claim.attempt(), later(properties.getCleanupClaimSeconds()), id);
+        cleanupMapper.markDeleting(id, claim.attempt(), later(properties.getCleanupClaimSeconds()));
         return claim;
     }
 
     private void finish(Claim claim, String state, Date next, String error) {
-        jdbc.update("UPDATE t_knowledge_file_cleanup SET state=?,next_attempt_time=?,last_error=?,update_time=CURRENT_TIMESTAMP WHERE id=? AND state='deleting' AND attempts=?",
-                state, next, error, claim.id(), claim.attempt());
+        cleanupMapper.finish(claim.id(), claim.attempt(), state, next, error);
     }
+
     private Date later(int seconds) { return new Date(System.currentTimeMillis() + seconds * 1000L); }
-    private record Claim(String id, String url, String execId, int attempt) { }
 }

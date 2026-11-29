@@ -18,8 +18,11 @@ import org.springframework.scheduling.annotation.EnableScheduling;
         "com.documind.identity.dao.mapper",
         "com.documind.kb.dao.mapper",
         "com.documind.rag.dao.mapper",
+        "com.documind.rag.attachment",
+        "com.documind.repository.resource",
         "com.documind.repository.audit.dao.mapper",
-        "com.documind.console.sample.dao.mapper"
+        "com.documind.console.sample.dao.mapper",
+        "com.documind.console.dao.mapper"
 })
 @SpringBootApplication(scanBasePackages = "com.documind")
 public class DocumindApplication {

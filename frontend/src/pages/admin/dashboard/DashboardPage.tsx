@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState, type ComponentType } from "react";
 import { Activity, AlertCircle, Clock3, Database, FileText, Info, MessageSquare, RefreshCw, Users } from "lucide-react";
 import { toast } from "sonner";
 
+import { useThemeStore } from "@/stores/themeStore";
 import { SimpleLineChart, type TrendSeries } from "@/components/admin/SimpleLineChart";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
@@ -41,6 +42,7 @@ function MetricRail({ overview, loading }: { overview: DashboardOverview | null;
 function ChartBody({ series, loading, failed, height = 238, duration = false, percent = false, timeWindow }: {
   series: TrendSeries[]; loading: boolean; failed: boolean; height?: number; duration?: boolean; percent?: boolean; timeWindow: DashboardTimeWindow;
 }) {
+  const theme=useThemeStore(state=>state.theme);
   if (loading) return <div className="dashboard-chart-state" style={{ minHeight: height + 50 }} role="status">正在加载趋势数据</div>;
   if (failed || !series.some((item) => item.data.some((point) => point.value != null && Number.isFinite(point.value)))) {
     return <div className="dashboard-chart-state" style={{ minHeight: height + 50 }}>
@@ -49,7 +51,7 @@ function ChartBody({ series, loading, failed, height = 238, duration = false, pe
       {failed ? <span>可使用页面上方的刷新重试。</span> : <span>缺失的数据点不会显示为零。</span>}
     </div>;
   }
-  return <SimpleLineChart series={series} height={height} xAxisMode={timeWindow === "24h" ? "hour" : "date"} yAxisType={duration ? "duration" : percent ? "percent" : "number"} yAxisTickCount={4} />;
+  return <SimpleLineChart theme={theme} series={series} height={height} xAxisMode={timeWindow === "24h" ? "hour" : "date"} yAxisType={duration ? "duration" : percent ? "percent" : "number"} yAxisTickCount={4} />;
 }
 
 function ServiceQuality({ performance, loading }: { performance: DashboardPerformance | null; loading: boolean }) {

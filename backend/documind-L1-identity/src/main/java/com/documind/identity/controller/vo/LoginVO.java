@@ -40,5 +40,9 @@ public class LoginVO {
      * 用户头像 URL
      */
     private String avatar;
+    private com.documind.identity.controller.dto.UserPreferences preferences;
+    public LoginVO(String userId,String role,String token,String avatar) {
+        this(userId,role,token,avatar,com.documind.identity.controller.dto.UserPreferences.defaults());
+    }
 }
 

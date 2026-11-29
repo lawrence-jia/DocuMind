@@ -3,6 +3,7 @@ package com.documind.rag;
 import com.documind.kb.service.*;
 import com.documind.repository.chat.ChatClient;
 import com.documind.repository.embedding.EmbeddingService;
+import com.documind.repository.rerank.ConfiguredReranker;
 import com.documind.rag.config.RagChatProperties;
 import com.documind.rag.controller.RagChatController;
 import com.documind.rag.prompt.RagPromptBuilder;
@@ -24,6 +25,7 @@ class RagFrameworkWiringTest {
         @Bean KnowledgeBaseCatalog catalog() { return mock(KnowledgeBaseCatalog.class); }
         @Bean EmbeddingService embeddings() { return mock(EmbeddingService.class); }
         @Bean KnowledgeVectorSearchService search() { return mock(KnowledgeVectorSearchService.class); }
+        @Bean ConfiguredReranker reranker() { return mock(ConfiguredReranker.class); }
         @Bean ObjectMapper json() { return new ObjectMapper(); }
     }
     @Test void skeletonWiresWithoutDatabaseBrokerOrFakeChatClient() {

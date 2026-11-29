@@ -1,73 +1,274 @@
-# DocuMind 后端模块架构
+# DocuMind 系统架构
 
-沿用项目现有编号：L1～L5 是五层业务架构，L0 是所有层共享的公共地基。新增 RAG 放在 L3，不改动已有层级或整体重命名模块。
+DocuMind 是一款基于 **RAG（检索增强生成）** 与 **知识图谱** 的专业知识库问答系统，采用前后端分离架构、DDD 领域分层思想与基于事件的异步处理体系。
 
-本页按 2026-11-04 当前源码更新，区分代码已存在与业务闭环已完成。
+---
 
-## 各层任务
+## 一、 系统总体架构全景
 
-| 层 | 当前模块 | 任务与边界 |
-|---|---|---|
-| L0 公共地基 | documind-L0-foundation | Result、异常、用户上下文、HTTP、事务消息、MyBatis 通用配置；不感知知识库或对话业务 |
-| L1 能力层 | documind-L1-repository | 对象存储、pgvector、Embedding、ChatClient 契约；处理技术协议，不决定会话权限和 RAG 流程 |
-| L1 能力层 | documind-L1-doc | MIME 检测、解析与分块；不负责对话编排 |
-| L1 能力层 | documind-L1-identity | 登录、用户和角色、请求身份上下文 |
-| L2 业务域 | documind-L2-kb | 知识库/文档/分块管理、启停与归属规则、任务与资源生命周期；向 L3 提供只读目录和统一检索接口 |
-| L3 对话域 | documind-L3-rag | RAG 入口、检索编排、Prompt/引用、SSE 契约，以及会话/消息/任务持久化；真实模型生成和流传输待接入 |
-| L4 管理域 | documind-L4-console | 管理配置和统计聚合；当前主要实现设置读取，不能把看板页面算作已有后端统计业务 |
-| L5 启动装配 | documind-L5-app | 启动类、模块依赖与环境配置；不在启动模块实现 RAG 业务 |
+系统逻辑划分为客户端展示、接入与控制、核心业务编排、数据存储与基础设施、外部大模型服务五大层次：
 
-依赖只向下，不允许向上或平级循环。L0 作为公共地基可被各层直接依赖；L5 可以装配多个下层模块，不要求请求逐层经过 L4。
+```mermaid
+flowchart TB
+    subgraph LayerClient["① 客户端接入层 (Presentation)"]
+        UI["Web SPA 前端<br/>React 18 + TS + Vite + Tailwind + shadcn/ui"]
+    end
 
-## 当前主要依赖
+    subgraph LayerGateway["② 接入控制与会话 (Gateway & Session)"]
+        AuthGuard["Sa-Token 鉴权与安全上下文 (UserContext)"]
+        Transport["HTTP REST API / SSE 打字机流式通道"]
+    end
+
+    subgraph LayerApp["③ 核心业务编排层 (Application Engines)"]
+        direction TB
+        subgraph RAGCore["RAG 检索问答引擎 (L3)"]
+            Router["意图识别与库路由"]
+            Retrieval["多路召回 (向量 + 图谱)"]
+            RRF["RRF 排名融合与上下文重排"]
+            Prompt["结构化 Prompt 组装"]
+            StreamEngine["SSE 流式编排与推送"]
+        end
+
+        subgraph KBCore["知识库与文档引擎 (L2)"]
+            DocParser["多格式文档解析 (L1-doc)"]
+            Chunker["规则分块与清洗"]
+            TaskMgr["任务调度与生命周期 (L2-kb)"]
+        end
+
+        subgraph ManageCore["控制台与管理服务 (L4)"]
+            ConfigMgr["系统配置与诊断"]
+            AuditMgr["业务变更审计与差异记录"]
+        end
+    end
+
+    subgraph LayerData["④ 数据持久与中间件层 (Data & Middleware)"]
+        PG[("PostgreSQL 16<br/>核心业务数据与元数据")]
+        VectorDB[("pgvector 扩展<br/>768 维 HNSW 向量索引")]
+        Redis[("Redis<br/>分布式登录态与并发锁")]
+        RustFS[("RustFS / S3<br/>对象存储 (文档/头像)")]
+        RocketMQ[["RocketMQ<br/>异步解耦与任务消息中枢"]]
+        Neo4j[("Neo4j + LightRAG<br/>实体关系知识图谱 (可选)")]
+    end
+
+    subgraph LayerModel["⑤ AI 基础模型服务 (Model Services)"]
+        ChatModel["Chat Completions LLM<br/>大语言模型 (OpenAI 兼容协议)"]
+        EmbedModel["Embedding 向量模型<br/>768 维文本向量服务"]
+    end
+
+    %% 客户端与接入
+    UI -->|HTTP / SSE| Transport
+    Transport --> AuthGuard
+    AuthGuard --> RAGCore
+    AuthGuard --> KBCore
+    AuthGuard --> ManageCore
+
+    %% RAG 内部数据流
+    Router --> Retrieval --> RRF --> Prompt --> StreamEngine
+
+    %% RAG 与存储/模型通信
+    Retrieval --> VectorDB
+    Retrieval -.-> Neo4j
+    Retrieval --> EmbedModel
+    StreamEngine --> ChatModel
+    AuthGuard --> Redis
+    AuthGuard --> PG
+
+    %% 知识摄取流
+    KBCore --> RustFS
+    KBCore --> RocketMQ
+    RocketMQ --> DocParser
+    DocParser --> Chunker
+    Chunker --> EmbedModel
+    Chunker --> VectorDB
+    Chunker -.-> Neo4j
+
+    %% 管理与审计
+    ManageCore --> PG
+    ManageCore --> RocketMQ
+```
+
+---
+
+## 二、 后端分层架构与依赖边界
+
+后端代码严格实施 **单向向下依赖** 规则，各层职责边界清晰，禁止跨层反向调用与平级循环依赖：
 
 ```mermaid
 flowchart TD
-    App[L5 app 启动装配] --> Console[L4 console 管理配置]
-    App --> Rag[L3 rag 对话编排]
-    App --> KB[L2 kb 知识库]
-    App --> Identity[L1 identity 身份]
+    subgraph L5["L5 应用启动与装配层 (documind-L5-app)"]
+        App["Spring Boot 引导启动 / Flyway 结构迁移 / 运维诊断 CLI"]
+    end
+
+    subgraph L4["L4 运营管理层 (documind-L4-console)"]
+        Console["系统监控 / 运行诊断 / 变更审计 / 样例问题 / 资产回收"]
+    end
+
+    subgraph L3["L3 问答与检索编排层 (documind-L3-rag)"]
+        RAG["会话生命周期 / 意图识别 / 多库路由 / Prompt 组装 / SSE 推流 / 异步反馈"]
+    end
+
+    subgraph L2["L2 知识库领域层 (documind-L2-kb)"]
+        KB["知识库 / 文档生命周期 / 分块任务管理 / 调度租约 / 文件清理"]
+    end
+
+    subgraph L1["L1 领域基础设施与技术适配层"]
+        Identity["documind-L1-identity<br/>账号认证 / 权限拦截 / 用户偏好"]
+        Doc["documind-L1-doc<br/>MIME 检测 / 文档解析 / 分块算法"]
+        Repository["documind-L1-repository<br/>S3 适配器 / pgvector 客户端 / ChatClient 协议网关"]
+    end
+
+    subgraph L0["L0 通用公共基础设施层 (documind-L0-foundation)"]
+        Foundation["公共统一响应 / 全局异常 / UserContext 线程上下文 / 事务消息基础支持"]
+    end
+
+    L5 --> Console
+    L5 --> RAG
+    L5 --> KB
+    L5 --> Identity
+
     Console --> KB
-    Console --> Repository[L1 repository 存取与模型协议]
-    Rag --> KB
-    Rag --> Repository
+    Console --> Repository
+
+    RAG --> KB
+    RAG --> Repository
+
+    KB --> Doc
     KB --> Repository
-    KB --> Doc[L1 doc 解析分块]
-    Repository --> Foundation[L0 foundation 公共地基]
-    Doc --> Foundation
+
     Identity --> Foundation
+    Doc --> Foundation
+    Repository --> Foundation
 ```
 
-图省略各层到 L0 的重复箭头，完整直接依赖以各模块 POM 为准。
+---
 
-## RAG 模块内部职责
+### 数据访问约定
 
-| 包/接口 | 本轮职责 |
-|---|---|
-| rag.controller | HTTP 参数、登录身份和返回结构；只读共享库选项已实现，POST chat 预留明确返回 501 |
-| rag.controller.dto / vo | 请求与对外响应；不把知识库 DO、模型地址或 Collection 暴露给普通用户 |
-| rag.config | TopK、余弦距离阈值、证据字符预算和输出 Token 上限 |
-| rag.retrieval | 用所选知识库的模型计算问题向量，调用 L2 检索并筛选相关性 |
-| rag.prompt | 证据裁剪、引用编号和模型消息组装 |
-| rag.stream | meta/message/sources/finish/error/cancel 的名称及载荷契约，本轮不发送虚假 SSE |
-| kb.service.KnowledgeBaseCatalog | L2 只读业务边界，过滤未初始化和已删除的共享库 |
-| kb.service.KnowledgeVectorSearchService | 复用已有启停、删除、空间/文档归属过滤，不在 L3 重写 SQL |
-| repository.chat.ChatClient | L1 流式模型契约；ConfiguredChatClient 按配置路由，OpenAI 兼容适配器负责 HTTP、流解析、超时与取消，不负责 SSE 和持久化 |
+Controller 处理权限和 HTTP 请求，Service 管理业务、缓存和事务，调度 Job 发起任务。持久化操作通过 Mapper 或存储适配器执行。简单查询使用 MyBatis-Plus，业务联表、复杂聚合和动态 SQL 放到 Mapper XML。查询显式声明返回列，用 `#{...}` 绑定参数，动态排序使用固定 SQL 分支。pgvector 批量写入和空间管理在 `repository.vector.pg` 适配器内使用 Spring JDBC。
 
-本轮 ChatClient 与既有 Embedding 一样暂驻 repository，避免为了骨架拆迁所有模型代码。未来独立 L1-ai-engine 时可整体迁移模型能力，不能让两个 L1 模块互相依赖。
+`python3 scripts/check-persistence-boundaries.py` 检查直接引入 Spring JDBC、通配投影、Mapper XML 文本替换和 `.last()` 字符串拼接。产品 CI 使用隔离的 PostgreSQL 与 pgvector 执行定向查询回归。
 
-## 本轮实际完成范围
+## 三、 核心业务数据流转
 
-- 新增 L3-rag Maven 模块，在父模块和 L5-app 中装配，能从启动模块编译整个依赖链。
-- 新增普通登录用户共享库选项接口，保留知识库管理 HTTP 接口的管理员边界。
-- 已有可单独调用/测试的基础检索和 Prompt 组装服务。
-- 固定 ChatClient、请求和 SSE 载荷契约；会话/消息/任务持久化已实现，L1 已有配置驱动 OpenAI 兼容流式适配，L3 生成编排尚未接入。
-- POST /rag/v3/chat 仍返回 HTTP 501，不登记无人执行的任务；旧前端仍需后续同步改造。
+### 1. RAG 在线问答全链路流
 
-L3 的 DO、Mapper、会话与任务服务均位于 rag 模块，由 L5 增加扫描 `com.documind.rag.dao.mapper`。旧数据库需执行 `20261103_rag_conversations.sql`；迁移文件不会自动执行。
+从用户提问到流式打字机响应的完整端到端数据流转：
 
-## 后续预留
+```mermaid
+flowchart LR
+    Q["用户发起提问<br/>(POST /rag/v3/chat)"] --> Auth["鉴权与会话校验<br/>(绑定 UserContext)"]
+    Auth --> Router["意图识别与库路由<br/>(确定目标知识库集合)"]
 
-L1-ai-engine、audit、mcp、L2-ingest 尚未作为独立模块实现。L3 对话能力统一使用当前的 documind-L3-rag 名称，历史文档中的 L3-chat 是早期规划名。
+    subgraph MultiRecall["多路并行检索与融合"]
+        Router --> VSearch["pgvector 向量检索<br/>(余弦相似度 Top-K)"]
+        Router -.-> GSearch["LightRAG 图谱检索<br/>(实体多跳关系拓扑)"]
+        VSearch --> Fusion["RRF 排名融合算法<br/>(Reciprocal Rank Fusion)"]
+        GSearch -.-> Fusion
+    end
 
-会话/任务持久化和 L1 模型协议适配已具备，下一步由 L3 串联生成与 SSE，并验证实际供应商；不要把 L4 管理接口当作聊天的必经层。
+    Fusion --> PromptBuild["上下文与证据拼接<br/>(历史摘要 + 证据溯源快照)"]
+    PromptBuild --> LLMStream["调用外部 LLM<br/>(ChatClient 协议适配)"]
+    LLMStream --> SSEOutput["SSE 渐进式推流<br/>(正文 / 思维链 / 引用来源)"]
+    SSEOutput --> AsyncEvent["异步事件解耦<br/>(RocketMQ 审计与反馈处理)"]
+```
+
+### 2. 知识库摄取与构建流水线
+
+文档从上传、解析切分到向量入库的异步解耦流水线：
+
+```mermaid
+flowchart LR
+    Upload["用户上传文档"] --> StoreObj["持久化到 RustFS 私有桶"]
+    StoreObj --> CreateTask["创建知识摄取任务<br/>(DB 状态置为 PENDING)"]
+    CreateTask --> Enqueue["投递至 RocketMQ 任务队列"]
+
+    subgraph AsyncWorker["异步后台消费处理"]
+        Enqueue --> Consume["Worker 消费任务<br/>(状态置为 RUNNING)"]
+        Consume --> Parse["多格式解析 (L1-doc)<br/>PDF / DOCX / TXT / Excel"]
+        Parse --> Chunk["语义规则分块 (Chunking)"]
+        Chunk --> Vectorize["调用 Embedding 服务<br/>(生成 768 维向量)"]
+    end
+
+    Vectorize --> BatchSave[("PostgreSQL 事务写入<br/>• 分块正文与元数据<br/>• pgvector 向量索引")]
+    BatchSave -.-> GraphSync["同步构建实体图谱<br/>(LightRAG 异步抽取)"]
+    BatchSave --> Done["更新任务状态为 SUCCESS"]
+```
+
+### 3. 会话认证与访问控制流
+
+无状态 REST API 与分布式 Session 的鉴权校验时序：
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor Client as 浏览器端
+    participant Gateway as Sa-Token 拦截器
+    participant Identity as L1-identity 模块
+    participant Redis as Redis (Session 存储)
+    participant DB as PostgreSQL (用户表)
+
+    Client->>Identity: 登录请求 (username, password)
+    Identity->>DB: 验证用户凭证 (BCrypt 密码比对)
+    Identity->>Redis: 创建分布式会话并生成 Token
+    Identity-->>Client: 返回 Token (客户端持久化保存)
+
+    Client->>Gateway: 业务请求 (请求头携带 Authorization Token)
+    Gateway->>Redis: 校验 Token 真实性与时效性
+    Gateway->>DB: 查询当前账号角色并注入 UserContext 上下文
+    Gateway-->>Client: 鉴权通过，执行业务并响应结果
+```
+
+### 4. 知识库定时刷新与文件版本回收流
+
+针对外部数据源的周期性变动，通过分布式租约、预切分暂存与事务原子切换，保证检索服务无中断并回收失效对象：
+
+```mermaid
+flowchart TD
+    Cron["定时调度器触发 / 手工触发刷新"] --> Lease["抢占分布式调度租约<br/>(lock_token + deadline 租期锁)"]
+    Lease --> CheckRemote["探测目标源文件<br/>(对比 ETag / Last-Modified / 内容 Hash)"]
+    CheckRemote -->|内容无变更| Skip["记录执行日志，结束"]
+    CheckRemote -->|检测到内容更新| TempUpload["预上传新版至 RustFS 临时候选区<br/>(登记 t_knowledge_file_cleanup)"]
+    TempUpload --> ReChunk["触发后台异步重切分与向量化"]
+    ReChunk -->|生成成功| AtomicSwap["事务级原子替换<br/>• 发布新版文档正文与 768 维向量<br/>• 旧文件标记为待清理状态"]
+    AtomicSwap --> GCWorker["后台 GC 清理 Worker 领取任务"]
+    GCWorker --> DeleteOldS3["从 RustFS 私有桶物理清理淘汰旧对象"]
+```
+
+### 5. 业务变更审计与消息反馈异步流
+
+管理操作审计（AOP + 事务监听）与用户评价反馈（RocketMQ 削峰）的异步解耦流：
+
+```mermaid
+flowchart LR
+    subgraph AuditBranch["业务变更审计流"]
+        Op["管理员操作业务对象<br/>(增/删/改/启停)"] --> Snap["AOP 抓取变更前后数据快照"]
+        Snap --> Diff["计算 JSON Diff 差异并脱敏<br/>(过滤密码、向量与私密字段)"]
+        Diff --> CommitCheck{"主业务事务<br/>是否成功 Commit？"}
+        CommitCheck -->|成功| SaveAudit[("写入 t_biz_change_log<br/>(支持防注入 CSV 导出)")]
+        CommitCheck -->|回滚| DropAudit["丢弃审计记录，不记假成功"]
+    end
+
+    subgraph FeedbackBranch["消息反馈异步流"]
+        Vote["用户对消息点赞 / 点踩 / 取消"] --> MQPub["投递反馈事件至 RocketMQ<br/>(携带服务端 event_version)"]
+        MQPub --> MQSub["消费者按版本号幂等消费"]
+        MQSub --> UpsertFeedback[("更新 t_message_feedback<br/>(取消操作写墓碑，与会话删除共用锁)")]
+    end
+```
+
+### 6. 意图识别、术语归一化与动态路由流
+
+在正式发起向量与图谱多路检索之前，对输入 Query 开展词法规范、指代消解与意图收敛：
+
+```mermaid
+flowchart TD
+    UserQuery["用户原始提问 Query"] --> TermMapping["领域术语归一化 (L4 Mappings)<br/>(根据词表执行同义词/行话精确或模糊替换)"]
+    TermMapping --> Rewrite["基于近期对话历史的 Query 改写<br/>(补齐指代与上下文信息)"]
+    Rewrite --> IntentMatch["意图树语义匹配 (L3 IntentTree)<br/>(层级匹配: DOMAIN → CATEGORY → TOPIC)"]
+
+    IntentMatch --> RouteDecision{"意图路由判定"}
+    RouteDecision -->|系统/直答类意图| DirectReply["直接调用系统预设 Prompt 响应<br/>(无需进入检索链路，节省算力)"]
+    RouteDecision -->|知识库检索意图| FilterKB["自动收敛目标知识库范围<br/>(只圈定该意图绑定的有效知识库)"]
+    RouteDecision -->|意图模糊不清| Clarify["触发智能反问与澄清引导"]
+
+    FilterKB --> EnterRAG["进入 RAG 多路检索与 RRF 融合流"]
+```

@@ -84,4 +84,5 @@ public class KnowledgeDocumentChunkLogVO {
     private Date endTime;
 
     private Date createTime;
+    private String chunkingDiagnostics;
 }

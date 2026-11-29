@@ -1,8 +1,9 @@
-import type { CompletionPayload, MessageDeltaPayload, Source, StreamMetaPayload } from "@/types";
+import type { CompletionPayload, MessageDeltaPayload, RagStage, Source, StreamMetaPayload } from "@/types";
 
 export interface StreamHandlers {
   onMeta?: (payload: StreamMetaPayload) => void;
   onMessage?: (payload: MessageDeltaPayload) => void;
+  onProgress?: (payload: { stage: RagStage }) => void;
   onSources?: (payload: { sources: Source[] }) => void;
   onFinish?: (payload: CompletionPayload) => void;
   onCancel?: (payload: CompletionPayload) => void;
@@ -17,7 +18,7 @@ export class StreamRequestError extends Error {
 
 export interface StreamOptions {
   url: string;
-  body: { question: string; kbIds: (string | number)[]; requestId: string; conversationId?: string };
+  body: { question: string; kbIds: (string | number)[]; requestId: string; conversationId?: string; attachmentIds?: string[]; directChat?: boolean };
   headers?: Record<string, string>;
 }
 
@@ -59,6 +60,7 @@ export function createStreamResponse(options: StreamOptions, handlers: StreamHan
         switch (eventName) {
           case "meta": handlers.onMeta?.(payload as StreamMetaPayload); break;
           case "message": handlers.onMessage?.(payload as MessageDeltaPayload); break;
+          case "progress": handlers.onProgress?.(payload as { stage: RagStage }); break;
           case "sources": handlers.onSources?.(payload as { sources: Source[] }); break;
           case "finish": terminal = true; handlers.onFinish?.(payload as CompletionPayload); break;
           case "cancel": terminal = true; handlers.onCancel?.(payload as CompletionPayload); break;

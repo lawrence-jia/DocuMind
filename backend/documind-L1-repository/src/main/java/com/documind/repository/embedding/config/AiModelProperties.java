@@ -29,6 +29,7 @@ public class AiModelProperties {
     @Data
     public static class ChatModelGroup {
         private String defaultModel;
+        private String visionModel;
         private List<ChatModelCandidate> candidates = new ArrayList<>();
     }
 
@@ -42,6 +43,7 @@ public class AiModelProperties {
         @ToString.Exclude
         private transient String apiKey;
         private Boolean enabled = true;
+        private boolean supportsImages=false;
         private int connectTimeoutSeconds = 10;
         private int readTimeoutSeconds = 60;
         private int callTimeoutSeconds = 240;
@@ -58,6 +60,7 @@ public class AiModelProperties {
 
     @Data
     public static class ModelCandidate {
+        @JsonIgnore @ToString.Exclude private transient String apiKey;
         private String id;
         private String provider;
         private String model;

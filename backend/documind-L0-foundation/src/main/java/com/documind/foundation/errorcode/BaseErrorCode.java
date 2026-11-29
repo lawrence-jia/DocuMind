@@ -24,6 +24,9 @@ public enum BaseErrorCode implements IErrorCode {
      */
     CLIENT_ERROR("A000001", "用户端错误"),
 
+    UNAUTHENTICATED("A000401", "登录已失效，请重新登录"),
+    FORBIDDEN("A000403", "权限不足"),
+
     // ========== A01 用户注册错误 ==========
 
     /**

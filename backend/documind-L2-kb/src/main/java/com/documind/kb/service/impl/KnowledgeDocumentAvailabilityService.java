@@ -35,7 +35,8 @@ public class KnowledgeDocumentAvailabilityService {
         KnowledgeDocumentDO document = documentMapper.selectOne(Wrappers.lambdaQuery(KnowledgeDocumentDO.class)
                 .eq(KnowledgeDocumentDO::getId, docId).last("FOR UPDATE"));
         if (document == null) throw new ClientException("文档不存在");
-        if (DocumentStatus.RUNNING.getCode().equals(document.getStatus())) {
+        if (DocumentStatus.RUNNING.getCode().equals(document.getStatus())
+                || DocumentStatus.FINALIZING.getCode().equals(document.getStatus())) {
             throw new ClientException("文档正在分块处理中，请处理结束后再切换启停状态");
         }
         KnowledgeBaseDO kb = knowledgeBaseMapper.selectOne(Wrappers.lambdaQuery(KnowledgeBaseDO.class)
@@ -47,7 +48,6 @@ public class KnowledgeDocumentAvailabilityService {
         int updated = documentMapper.update(Wrappers.lambdaUpdate(KnowledgeDocumentDO.class)
                 .eq(KnowledgeDocumentDO::getId, docId)
                 .set(KnowledgeDocumentDO::getEnabled, target)
-                .set(KnowledgeDocumentDO::getChunkVersion, Objects.requireNonNullElse(document.getChunkVersion(), 0L) + 1)
                 .set(KnowledgeDocumentDO::getUpdatedBy, UserContext.getUsername())
                 // Wrapper 更新不会自动填充时间，显式刷新以便在途人工编辑识别文档变化。
                 .set(KnowledgeDocumentDO::getUpdateTime, new Date()));

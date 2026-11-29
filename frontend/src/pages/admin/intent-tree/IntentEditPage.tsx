@@ -1,3 +1,5 @@
+import { ResourceError } from "@/components/common/ResourceError";
+import { useResourceRequest } from "@/hooks/useResourceRequest";
 import { useEffect, useMemo, useState } from "react";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { zodResolver } from "@hookform/resolvers/zod";
@@ -160,6 +162,9 @@ const emptyDefaults: FormValues = {
 };
 
 export function IntentEditPage() {
+  const requests=useResourceRequest();
+  const [resourceError,setResourceError]=useState("");
+  const [reload,setReload]=useState(0);
   const navigate = useNavigate();
   const { id: routeId } = useParams<{ id: string }>();
   const [searchParams] = useSearchParams();
@@ -253,23 +258,25 @@ export function IntentEditPage() {
 
   useEffect(() => {
     const loadTree = async () => {
+      const ticket=requests.begin();setResourceError("");
       try {
         setLoading(true);
         const [treeData, knowledgeBaseData] = await Promise.all([
           getIntentTree(),
           getKnowledgeBases()
         ]);
+        if(!requests.current(ticket))return;
         setTree(treeData || []);
         setKnowledgeBases(knowledgeBaseData || []);
       } catch (error) {
-        toast.error(getErrorMessage(error, "加载意图节点失败"));
-        console.error(error);
+        if(!requests.current(ticket))return;
+        setResourceError(getErrorMessage(error,"加载意图节点失败"));
       } finally {
-        setLoading(false);
+        if(requests.current(ticket))setLoading(false);
       }
     };
     loadTree();
-  }, []);
+  }, [reload]);
 
   useEffect(() => {
     form.reset(resolvedDefaults);
@@ -336,6 +343,8 @@ export function IntentEditPage() {
       </div>
     );
   }
+
+  if(resourceError) return <div className="admin-page"><h1 className="admin-page-title">编辑意图</h1><ResourceError message={resourceError} onRetry={()=>setReload(value=>value+1)} /></div>;
 
   if (!currentNode) {
     return (

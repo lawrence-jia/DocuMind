@@ -124,9 +124,15 @@ public class GlobalExceptionHandler {
      * 统一返回「未登录或登录已过期」的客户端错误。
      */
     @ExceptionHandler(value = NotLoginException.class)
-    public Result<Void> notLoginException(HttpServletRequest request, NotLoginException ex) {
-        log.warn("[{}] {} [auth] not-login: {}", request.getMethod(), getUrl(request), ex.getMessage());
-        return Results.failure(BaseErrorCode.CLIENT_ERROR.code(), "未登录或登录已过期");
+    public ResponseEntity<Result<Void>> notLoginException(HttpServletRequest request, NotLoginException ex) {
+        log.warn("[{}] {} [auth] not-login", request.getMethod(), request.getRequestURI());
+        return unauthenticated();
+    }
+
+    @ExceptionHandler(UnauthenticatedException.class)
+    public ResponseEntity<Result<Void>> unauthenticated() {
+        return ResponseEntity.status(HttpStatus.UNAUTHORIZED)
+                .body(Results.failure(BaseErrorCode.UNAUTHENTICATED.code(), BaseErrorCode.UNAUTHENTICATED.message()));
     }
 
     /**
@@ -136,9 +142,10 @@ public class GlobalExceptionHandler {
      * 统一返回「权限不足」的客户端错误。
      */
     @ExceptionHandler(value = NotRoleException.class)
-    public Result<Void> notRoleException(HttpServletRequest request, NotRoleException ex) {
-        log.warn("[{}] {} [auth] no-role: {}", request.getMethod(), getUrl(request), ex.getMessage());
-        return Results.failure(BaseErrorCode.CLIENT_ERROR.code(), "权限不足");
+    public ResponseEntity<Result<Void>> notRoleException(HttpServletRequest request, NotRoleException ex) {
+        log.warn("[{}] {} [auth] no-role", request.getMethod(), request.getRequestURI());
+        return ResponseEntity.status(HttpStatus.FORBIDDEN)
+                .body(Results.failure(BaseErrorCode.FORBIDDEN.code(), BaseErrorCode.FORBIDDEN.message()));
     }
 
     /**

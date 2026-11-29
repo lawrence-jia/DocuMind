@@ -89,7 +89,7 @@ export function FeedbackButtons({
         size="icon"
         onClick={handleCopy}
         aria-label="复制内容"
-        className="h-8 w-8 text-[#74776C] hover:bg-[#F0EFEB] hover:text-[#5D6257]"
+        className="h-8 w-8 text-muted-foreground hover:bg-secondary hover:text-muted-foreground"
       >
         <Copy className="h-4 w-4" />
       </Button>
@@ -101,7 +101,7 @@ export function FeedbackButtons({
         aria-pressed={feedback === "like"}
         aria-label="点赞"
         className={cn(
-          "h-8 w-8 text-[#74776C] hover:text-[#10B981] hover:bg-[#F0EFEB]",
+          "h-8 w-8 text-muted-foreground hover:text-[#10B981] hover:bg-secondary",
           feedback === "like" && "text-[#10B981]"
         )}
       >
@@ -115,7 +115,7 @@ export function FeedbackButtons({
         aria-pressed={feedback === "dislike"}
         aria-label="点踩"
         className={cn(
-          "h-8 w-8 text-[#74776C] hover:text-[#EF4444] hover:bg-[#F0EFEB]",
+          "h-8 w-8 text-muted-foreground hover:text-[#EF4444] hover:bg-secondary",
           feedback === "dislike" && "text-[#EF4444]"
         )}
       >

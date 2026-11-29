@@ -1,5 +1,5 @@
 import * as React from "react";
-import { ArrowUp, ArrowUpRight, BookOpen, Brain, Square } from "lucide-react";
+import { ArrowUp, ArrowUpRight, BookOpen, Square } from "lucide-react";
 
 import { listSampleQuestions } from "@/services/sampleQuestionService";
 import { BrandMark } from "@/components/common/BrandMark";
@@ -37,7 +37,8 @@ export function WelcomeScreen() {
     sendMessage,
     isStreaming,
     cancelGeneration,
-    selectedKnowledgeBaseId,
+    selectedKnowledgeBaseIds,
+    directChat,
     cancelRequested,
     isLoading
   } = useChatStore();
@@ -128,16 +129,7 @@ export function WelcomeScreen() {
             }}
             aria-label="发送消息"
           />
-          <div className="flex items-center justify-between gap-3 px-1 pb-1 pt-3">
-            <button
-              type="button"
-              disabled
-              title="深度思考暂未开放"
-              className="composer-toggle"
-            >
-              <Brain className="h-4 w-4" />
-              深度思考
-            </button>
+          <div className="flex items-center justify-end px-1 pb-1 pt-3">
             <button
               type="button"
               onClick={handleSubmit}
@@ -150,7 +142,7 @@ export function WelcomeScreen() {
             </button>
           </div>
         </div>
-        {selectedKnowledgeBaseId == null ? <p className="mt-3 text-xs text-muted-foreground">自动路由会按意图匹配知识库，也可在上方手动选库。</p> : null}
+        {!directChat && selectedKnowledgeBaseIds.length === 0 ? <p className="mt-3 text-xs text-muted-foreground">自动路由会按意图匹配知识库，也可在上方手动选库。</p> : null}
         <div className="mt-8 sm:mt-10">
           <p className="mb-3 text-xs text-muted-foreground">不妨从这里开始</p>
           <div className="grid gap-2 sm:grid-cols-3 sm:gap-3">
@@ -166,13 +158,13 @@ export function WelcomeScreen() {
                   onClick={() => applyPreset(preset.prompt)}
                   disabled={isStreaming}
                   className={cn(
-                    "group flex flex-col items-start rounded-xl border border-border/80 bg-transparent p-4 text-left transition-colors hover:border-brand-300 hover:bg-white",
+                    "group flex flex-col items-start rounded-xl border border-border/80 bg-transparent p-4 text-left transition-colors hover:border-brand-300 hover:bg-card",
                     isStreaming && "opacity-60"
                   )}
                 >
                   <div className="mb-3 flex w-full items-center justify-between">
                     <Icon className="h-[18px] w-[18px] text-brand-700" />
-                    <ArrowUpRight className="h-3.5 w-3.5 text-slate-400 group-hover:text-brand-700" />
+                    <ArrowUpRight className="h-3.5 w-3.5 text-muted-foreground group-hover:text-brand-700" />
                   </div>
                   <span className="text-[13px] font-medium">{preset.title}</span>
                   <span className="mt-1 text-xs leading-6 text-muted-foreground">

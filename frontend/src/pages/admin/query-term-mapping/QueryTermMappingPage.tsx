@@ -1,3 +1,6 @@
+import { ResourceError } from "@/components/common/ResourceError";
+import { useResourceRequest } from "@/hooks/useResourceRequest";
+import { useDefaultPageSize } from "@/hooks/useDefaultPageSize";
 import { EmptyState } from "@/components/common/EmptyState";
 import { useEffect, useState } from "react";
 import { Pencil, Plus, RefreshCw, Trash2 } from "lucide-react";
@@ -43,7 +46,6 @@ import {
 import { getErrorMessage } from "@/utils/error";
 import { RelativeTime } from "@/components/RelativeTime";
 
-const PAGE_SIZE = 10;
 
 const MATCH_TYPE_OPTIONS = [
   { value: 1, label: "字面子串匹配" }
@@ -63,11 +65,16 @@ const emptyForm = {
 };
 
 export function QueryTermMappingPage() {
+  const [refreshRevision,setRefreshRevision]=useState(0);
+  const [mutating,setMutating]=useState(false);
+  const requests=useResourceRequest();
+  const PAGE_SIZE = useDefaultPageSize();
   const [pageData, setPageData] = useState<PageResult<QueryTermMapping> | null>(null);
   const [loading, setLoading] = useState(true);
-  const [loadError, setLoadError] = useState("");
+  const [resourceError, setResourceError] = useState("");
   const [deleteTarget, setDeleteTarget] = useState<QueryTermMapping | null>(null);
   const [pageNo, setPageNo] = useState(1);
+  useEffect(() => { setPageNo(1); }, [PAGE_SIZE]);
   const [searchKeyword, setSearchKeyword] = useState("");
   const [keyword, setKeyword] = useState("");
   const [dialogState, setDialogState] = useState<{
@@ -78,24 +85,25 @@ export function QueryTermMappingPage() {
   const [form, setForm] = useState(emptyForm);
 
   const loadData = async (current = pageNo, keywordValue = keyword) => {
+    const ticket=requests.begin();setResourceError("");
     try {
       setLoading(true);
-      setLoadError("");
+      setResourceError("");
       const data = await getQueryTermMappingsPage(current, PAGE_SIZE, keywordValue || undefined);
+      if(!requests.current(ticket)) return;
+      if(data.current>Math.max(1,data.pages)) {setPageNo(Math.max(1,data.pages));return;}
       setPageData(data);
     } catch (error) {
-      setPageData(null);
-      setLoadError(getErrorMessage(error, "加载映射规则失败"));
-      toast.error(getErrorMessage(error, "加载映射规则失败"));
-      console.error(error);
+      if(!requests.current(ticket)) return;
+      setResourceError(getErrorMessage(error,"加载映射规则失败"));
     } finally {
-      setLoading(false);
+      if(requests.current(ticket)) setLoading(false);
     }
   };
 
   useEffect(() => {
     loadData();
-  }, [pageNo, keyword]);
+  }, [pageNo, keyword, PAGE_SIZE, refreshRevision]);
 
   useEffect(() => {
     if (!dialogState.open) {
@@ -135,6 +143,7 @@ export function QueryTermMappingPage() {
   };
 
   const handleSubmit = async () => {
+    if(mutating)return;
     const payload = {
       sourceTerm: form.sourceTerm.trim(),
       targetTerm: form.targetTerm.trim(),
@@ -161,37 +170,41 @@ export function QueryTermMappingPage() {
       return;
     }
 
+    setMutating(true);
     try {
       if (dialogState.mode === "create") {
         await createQueryTermMapping(payload);
         toast.success("创建成功");
         setPageNo(1);
-        await loadData(1, keyword);
+        setRefreshRevision(value=>value+1);
       } else if (dialogState.item) {
         await updateQueryTermMapping(dialogState.item.id, payload);
         toast.success("更新成功");
-        await loadData(pageNo, keyword);
+        setRefreshRevision(value=>value+1);
       }
       setDialogState({ open: false, mode: "create", item: null });
     } catch (error) {
       toast.error(getErrorMessage(error, "保存失败"));
       console.error(error);
-    }
+    } finally {setMutating(false);}
   };
 
   const handleDelete = async () => {
+    if(mutating)return;
     if (!deleteTarget) return;
 
+    setMutating(true);
     try {
       await deleteQueryTermMapping(deleteTarget.id);
       toast.success("删除成功");
       setDeleteTarget(null);
       setPageNo(1);
-      await loadData(1, keyword);
+      setRefreshRevision(value=>value+1);
     } catch (error) {
       toast.error(getErrorMessage(error, "删除失败"));
       console.error(error);
     } finally {
+      setMutating(false);
       setDeleteTarget(null);
     }
   };
@@ -200,13 +213,14 @@ export function QueryTermMappingPage() {
 
   return (
     <div className="admin-page">
+      <ResourceError message={resourceError} stale={Boolean(pageData)} onRetry={()=>void loadData()} />
       <div className="admin-page-header">
         <div>
           <h1 className="admin-page-title">关键词映射管理</h1>
           <p className="admin-page-subtitle">配置查询归一化的关键词映射规则</p>
         </div>
         <div className="admin-page-actions">
-          <Input
+          <Input disabled={mutating}
             value={searchKeyword}
             onChange={(event) => setSearchKeyword(event.target.value)}
             onKeyDown={(event) => event.key === "Enter" && handleSearch()}
@@ -229,11 +243,9 @@ export function QueryTermMappingPage() {
 
       <Card>
         <CardContent className="pt-6">
-          {loading ? (
+          {loading && !pageData ? (
             <div className="text-center py-8 text-muted-foreground">加载中...</div>
-          ) : loadError ? (
-            <div role="alert" className="text-center py-8 text-destructive">{loadError}</div>
-          ) : records.length === 0 ? (
+          ) : resourceError && !pageData ? null : resourceError && records.length === 0 ? null : records.length === 0 ? (
             <EmptyState title="还没有关键词映射" description="添加规则，让不同表达都能找到同一份知识。" />
           ) : (
             <Table className="min-w-[980px]">
@@ -303,7 +315,7 @@ export function QueryTermMappingPage() {
       </Card>
 
       {pageData ? (
-        <div className="mt-4 flex flex-wrap items-center justify-between gap-2 text-sm text-slate-500">
+        <div className="mt-4 flex flex-wrap items-center justify-between gap-2 text-sm text-muted-foreground">
           <span>共 {pageData.total} 条</span>
           <div className="flex items-center gap-2">
             <Button
@@ -315,7 +327,7 @@ export function QueryTermMappingPage() {
               上一页
             </Button>
             <span>
-              {pageData.current} / {pageData.pages}
+              {pageData.current} / {Math.max(1,pageData.pages)}
             </span>
             <Button
               variant="outline"
@@ -339,7 +351,7 @@ export function QueryTermMappingPage() {
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>取消</AlertDialogCancel>
-            <AlertDialogAction onClick={handleDelete} className="bg-destructive text-destructive-foreground">
+            <AlertDialogAction disabled={mutating} onClick={handleDelete} className="bg-destructive text-destructive-foreground">
               删除
             </AlertDialogAction>
           </AlertDialogFooter>
@@ -360,7 +372,7 @@ export function QueryTermMappingPage() {
           <div className="space-y-4">
             <div className="space-y-2">
               <label className="text-sm font-medium">原始词 *</label>
-              <Input
+              <Input disabled={mutating}
                 value={form.sourceTerm}
                 onChange={(event) => setForm((prev) => ({ ...prev, sourceTerm: event.target.value }))}
                 placeholder="用户输入的原始关键词"
@@ -368,7 +380,7 @@ export function QueryTermMappingPage() {
             </div>
             <div className="space-y-2">
               <label className="text-sm font-medium">目标词 *</label>
-              <Input
+              <Input disabled={mutating}
                 value={form.targetTerm}
                 onChange={(event) => setForm((prev) => ({ ...prev, targetTerm: event.target.value }))}
                 placeholder="归一化后的目标关键词"
@@ -377,7 +389,7 @@ export function QueryTermMappingPage() {
             <div className="grid grid-cols-2 gap-4">
               <div className="space-y-2">
                 <label className="text-sm font-medium">匹配类型</label>
-                <Select
+                <Select disabled={mutating}
                   value={String(form.matchType)}
                   onValueChange={(value) => setForm((prev) => ({ ...prev, matchType: Number(value) }))}
                 >
@@ -395,7 +407,7 @@ export function QueryTermMappingPage() {
               </div>
               <div className="space-y-2">
                 <label className="text-sm font-medium">优先级</label>
-                <Input
+                <Input disabled={mutating}
                   type="number"
                   value={form.priority}
                   onChange={(event) => setForm((prev) => ({ ...prev, priority: Number(event.target.value) }))}
@@ -406,7 +418,7 @@ export function QueryTermMappingPage() {
             <div className="grid grid-cols-2 gap-4">
               <div className="space-y-2">
                 <label className="text-sm font-medium">启用状态</label>
-                <Select
+                <Select disabled={mutating}
                   value={form.enabled ? "true" : "false"}
                   onValueChange={(value) => setForm((prev) => ({ ...prev, enabled: value === "true" }))}
                 >
@@ -422,7 +434,7 @@ export function QueryTermMappingPage() {
             </div>
             <div className="space-y-2">
               <label className="text-sm font-medium">备注</label>
-              <Input
+              <Input disabled={mutating}
                 value={form.remark}
                 onChange={(event) => setForm((prev) => ({ ...prev, remark: event.target.value }))}
                 placeholder="可选备注信息"
@@ -436,7 +448,7 @@ export function QueryTermMappingPage() {
             >
               取消
             </Button>
-            <Button onClick={handleSubmit}>保存</Button>
+            <Button disabled={mutating} onClick={handleSubmit}>{mutating?"保存中…":"保存"}</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>

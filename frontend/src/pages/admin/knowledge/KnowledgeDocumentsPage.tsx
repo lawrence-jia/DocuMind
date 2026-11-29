@@ -1,3 +1,9 @@
+import { DocumentProcessingPanel } from "./DocumentProcessingPanel";
+import { AdaptiveChunkConfig, adaptiveConfig, adaptiveDefaults, configString, isAdaptiveStrategy } from "./AdaptiveChunkConfig";
+import { DocumentExtractionDialog } from "./DocumentExtractionDialog";
+import { ResourceError } from "@/components/common/ResourceError";
+import { useResourceRequest } from "@/hooks/useResourceRequest";
+import { useDefaultPageSize } from "@/hooks/useDefaultPageSize";
 import { EmptyState } from "@/components/common/EmptyState";
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { useLocation, useNavigate, useParams } from "react-router-dom";
@@ -49,11 +55,13 @@ const SpreadsheetPreview = lazy(() =>
 );
 import { getErrorMessage } from "@/utils/error";
 
-const PAGE_SIZE = 10;
 
 const STATUS_OPTIONS = [
   { value: "pending", label: "pending" },
   { value: "running", label: "running" },
+  { value: "finalizing", label: "增强处理中" },
+  { value: "completed", label: "已完成" },
+  { value: "cancelled", label: "已取消" },
   { value: "failed", label: "failed" },
   { value: "success", label: "success" }
 ];
@@ -71,6 +79,7 @@ const NO_CHUNK_VALUE = -1;
 
 // 上传和详情编辑共用规则；后端再次校验，避免绕过界面保存非法配置。
 const buildChunkConfig = (strategy: string | undefined, values: Record<string, unknown>) => {
+  if (isAdaptiveStrategy(strategy)) return adaptiveConfig(values);
   const keys = strategy === "fixed_size" ? ["chunkSize", "overlapSize"]
     : strategy === "structure_aware" ? ["targetChars", "maxChars", "minChars", "overlapChars"] : null;
   if (!keys) throw new Error("请选择已支持的分块策略");
@@ -107,9 +116,9 @@ const parseChunkConfig = (raw?: string | null): Record<string, unknown> => {
 const statusDotClass = (status?: string | null) => {
   if (!status) return "bg-muted-foreground/40";
   const normalized = status.toLowerCase();
-  if (normalized === "success") return "bg-emerald-500";
+  if (["success","completed"].includes(normalized)) return "bg-emerald-500";
   if (normalized === "failed") return "bg-red-500";
-  if (normalized === "running") return "bg-amber-500";
+  if (["running","finalizing"].includes(normalized)) return "bg-amber-500";
   if (normalized === "pending") return "bg-slate-400";
   return "bg-muted-foreground/40";
 };
@@ -175,12 +184,14 @@ const ProcessModeCell = ({ doc, pipelineMap }: { doc: KnowledgeDocument; pipelin
 
 const formatChunkStrategy = (strategy?: string | null) => {
   const normalized = strategy?.toLowerCase();
+  const names: Record<string,string> = { auto: "自动结构切分", heading: "标题优先", heuristic: "版式与章节线索", recursive: "递归分隔符", legacy: "递归兼容" };
+  if (normalized && names[normalized]) return names[normalized];
   if (normalized === "fixed_size") return "固定大小";
   if (normalized === "structure_aware") return "文本边界（Markdown 友好）";
   return strategy || "-";
 };
 
-// 表格扩展名只用于预览识别；分块目前统一使用 Tika 提取后的文本。
+// 表格扩展名用于预览识别；各解析引擎统一输出 Markdown 后再分块。
 const TABLE_FILE_EXTS = ["xlsx", "xls", "csv"];
 const isTableExt = (ext?: string | null) => !!ext && TABLE_FILE_EXTS.includes(ext.toLowerCase());
 // xlsx/xls 走 @js-preview/excel 在线预览(保留样式)，csv 转 markdown 复用 MarkdownRenderer
@@ -194,7 +205,7 @@ const FILE_TYPE_MAP: Record<string, { icon: typeof FileText; color: string }> = 
   md:          { icon: FileText, color: "text-brand-500" },
   doc:         { icon: FileText, color: "text-brand-600" },
   docx:        { icon: FileText, color: "text-brand-600" },
-  txt:         { icon: FileText, color: "text-slate-500" },
+  txt:         { icon: FileText, color: "text-muted-foreground" },
   xlsx:        { icon: FileSpreadsheet, color: "text-green-600" },
   xls:         { icon: FileSpreadsheet, color: "text-green-600" },
   csv:         { icon: FileSpreadsheet, color: "text-emerald-500" },
@@ -216,10 +227,15 @@ const renderFileTypeIcon = (fileType?: string | null, sourceType?: string | null
   if (sourceType?.toLowerCase() === "url") {
     return <LinkIcon className="h-4 w-4 shrink-0 text-purple-500" />;
   }
-  return <FileText className="h-4 w-4 shrink-0 text-slate-400" />;
+  return <FileText className="h-4 w-4 shrink-0 text-muted-foreground" />;
 };
 
 export function KnowledgeDocumentsPage() {
+  const [refreshRevision,setRefreshRevision]=useState(0);
+  const [mutating,setMutating]=useState(false);
+  const requests=useResourceRequest();
+  const [resourceError,setResourceError]=useState("");
+  const PAGE_SIZE = useDefaultPageSize();
   const { kbId } = useParams();
   const navigate = useNavigate();
   const [kb, setKb] = useState<KnowledgeBase | null>(null);
@@ -234,15 +250,23 @@ export function KnowledgeDocumentsPage() {
       state: { ...(location.state as object | null), page: value }
     });
   };
+  const previousPageSize = useRef(PAGE_SIZE);
+  useEffect(() => { if (previousPageSize.current !== PAGE_SIZE) { previousPageSize.current=PAGE_SIZE; setCurrent(1); } }, [PAGE_SIZE]);
   const [loading, setLoading] = useState(false);
   const [statusFilter, setStatusFilter] = useState<string | undefined>();
   const [keyword, setKeyword] = useState("");
   const [searchInput, setSearchInput] = useState("");
   const [uploadOpen, setUploadOpen] = useState(false);
+  const [processingTarget, setProcessingTarget] = useState<KnowledgeDocument | null>(null);
+  const [extractionTarget, setExtractionTarget] = useState<KnowledgeDocument | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<KnowledgeDocument | null>(null);
   const [chunkTarget, setChunkTarget] = useState<KnowledgeDocument | null>(null);
   const [detailTarget, setDetailTarget] = useState<KnowledgeDocument | null>(null);
   const [detailName, setDetailName] = useState("");
+  const [detailParserEngine, setDetailParserEngine] = useState("auto");
+  const [detailOcrMode, setDetailOcrMode] = useState("auto");
+  const [detailOcrLanguage, setDetailOcrLanguage] = useState("chi_sim+eng");
+  const [detailParsing, setDetailParsing] = useState<DocumentParsingCapabilities | null>(null);
   const [detailSaving, setDetailSaving] = useState(false);
   const [detailProcessMode, setDetailProcessMode] = useState("chunk");
   const [detailChunkStrategy, setDetailChunkStrategy] = useState("fixed_size");
@@ -295,7 +319,7 @@ export function KnowledgeDocumentsPage() {
       }
       toast.success(`已触发 ${done} 个文档分块`);
       setSelectedIds(new Set());
-      await loadDocuments(current, statusFilter, keyword);
+      setRefreshRevision(value=>value+1);
     } catch (error) {
       toast.error(getErrorMessage(error, `已处理 ${done}/${selectedIds.size}，操作中断`));
     } finally {
@@ -315,7 +339,7 @@ export function KnowledgeDocumentsPage() {
       toast.success(`已删除 ${done} 个文档`);
       setSelectedIds(new Set());
       setCurrent(1);
-      await loadDocuments(1, statusFilter, keyword);
+      setRefreshRevision(value=>value+1);
     } catch (error) {
       toast.error(getErrorMessage(error, `已处理 ${done}/${selectedIds.size}，操作中断`));
     } finally {
@@ -329,14 +353,15 @@ export function KnowledgeDocumentsPage() {
       const data = await getKnowledgeBase(kbId);
       setKb(data);
     } catch (error) {
-      toast.error(getErrorMessage(error, "加载知识库失败"));
+      setResourceError(getErrorMessage(error,"加载知识库失败"));
       console.error(error);
     }
   };
 
-  const loadDocuments = async (page = current, status = statusFilter, keywordValue = keyword) => {
+  const loadDocuments = async (page = current, status = statusFilter, keywordValue = keyword, quiet = false) => {
+    const ticket=requests.begin();setResourceError("");
     if (!kbId) return;
-    setLoading(true);
+    if(!quiet)setLoading(true);
     try {
       const data = await getDocumentsPage(kbId, {
         current: page,
@@ -344,12 +369,14 @@ export function KnowledgeDocumentsPage() {
         status,
         keyword: keywordValue || undefined
       });
+      if(!requests.current(ticket)) return;
+      if(data.current>Math.max(1,data.pages)) {setCurrent(Math.max(1,data.pages));return;}
       setPageData(data);
     } catch (error) {
-      toast.error(getErrorMessage(error, "加载文档失败"));
-      console.error(error);
+      if(!requests.current(ticket)) return;
+      setResourceError(getErrorMessage(error,"加载文档失败"));
     } finally {
-      setLoading(false);
+      if(requests.current(ticket)) setLoading(false);
     }
   };
 
@@ -359,14 +386,26 @@ export function KnowledgeDocumentsPage() {
 
   useEffect(() => {
     loadDocuments();
-  }, [kbId, current, statusFilter, keyword]);
+  }, [kbId, current, statusFilter, keyword, PAGE_SIZE, refreshRevision]);
+
+  const hasProcessing=documents.some(doc => ["running","finalizing"].includes(doc.status ?? ""));
+  useEffect(() => {
+    if(!hasProcessing)return;
+    const timer=setInterval(() => void loadDocuments(current,statusFilter,keyword,true),5000);
+    return () => clearInterval(timer);
+  },[hasProcessing,kbId,current,statusFilter,keyword,PAGE_SIZE]);
 
   useEffect(() => {
     if (detailTarget) {
       setDetailName(detailTarget.docName || "");
+      setDetailParserEngine(detailTarget.parserEngine || "auto");
+      const parserConfig = parseChunkConfig(detailTarget.parserConfig);
+      setDetailOcrMode(String(parserConfig.ocr_mode || "auto"));
+      setDetailOcrLanguage(String(parserConfig.ocr_language || "chi_sim+eng"));
+      getDocumentParsingCapabilities().then(setDetailParsing).catch(() => {});
       const mode = "chunk"; // 历史 Pipeline 文档需保存为直接分块后执行。
       setDetailProcessMode(mode);
-      setDetailChunkStrategy((detailTarget.chunkStrategy || "fixed_size").toLowerCase());
+      setDetailChunkStrategy((detailTarget.chunkStrategy || "auto").toLowerCase());
       setDetailSourceLocation(detailTarget.sourceLocation || "");
       setDetailScheduleEnabled(Boolean(detailTarget.scheduleEnabled));
       setDetailScheduleCron(detailTarget.scheduleCron || "");
@@ -375,7 +414,7 @@ export function KnowledgeDocumentsPage() {
       const config = parseChunkConfig(detailTarget.chunkConfig);
       const values: Record<string, string> = {};
       for (const [k, v] of Object.entries(config)) {
-        values[k] = String(v);
+        values[k] = configString(v);
       }
       setDetailConfigValues(values);
 
@@ -390,7 +429,7 @@ export function KnowledgeDocumentsPage() {
       }
 
       // 加载策略列表和管道列表
-      getChunkStrategies().then(setDetailStrategies).catch(() => {});
+      getChunkStrategies().then(setDetailStrategies).catch(()=>toast.error("分块策略加载失败，请关闭后重试"));
 
     } else {
       setDetailName("");
@@ -416,17 +455,19 @@ export function KnowledgeDocumentsPage() {
   };
 
   const handleDelete = async () => {
+    if(mutating)return;
     if (!deleteTarget) return;
+    setMutating(true);
     try {
       await deleteDocument(String(deleteTarget.id));
       toast.success("删除成功");
       setDeleteTarget(null);
       setCurrent(1);
-      await loadDocuments(1, statusFilter, keyword);
+      setRefreshRevision(value=>value+1);
     } catch (error) {
       toast.error(getErrorMessage(error, "删除失败"));
       console.error(error);
-    }
+    } finally {setMutating(false);}
   };
 
   const handleChunk = async () => {
@@ -435,7 +476,7 @@ export function KnowledgeDocumentsPage() {
       await startDocumentChunk(String(chunkTarget.id));
       toast.success("已开始分块");
       setChunkTarget(null);
-      await loadDocuments(current, statusFilter, keyword);
+      setRefreshRevision(value=>value+1);
     } catch (error) {
       toast.error(getErrorMessage(error, "分块失败"));
       console.error(error);
@@ -447,7 +488,7 @@ export function KnowledgeDocumentsPage() {
     try {
       await enableDocument(String(doc.id), !enabled);
       toast.success(!enabled ? "已启用" : "已禁用");
-      await loadDocuments(current, statusFilter, keyword);
+      setRefreshRevision(value=>value+1);
     } catch (error) {
       toast.error(getErrorMessage(error, "操作失败"));
       console.error(error);
@@ -465,12 +506,14 @@ export function KnowledgeDocumentsPage() {
     try {
       const data: Parameters<typeof updateDocument>[1] = {
         docName: nextName,
+        parserEngine: detailParserEngine,
+        parserConfig: JSON.stringify({ocr_mode: detailParserEngine === "simple" ? "off" : detailOcrMode, ocr_language: detailOcrLanguage}),
         processMode: detailProcessMode,
       };
       if (detailProcessMode === "chunk") {
         data.chunkStrategy = detailChunkStrategy;
         const strategy = detailStrategies.find(s => s.value === detailChunkStrategy);
-        const defaults = Object.fromEntries(Object.entries(strategy?.defaultConfig ?? {}).map(([key, value]) => [key, String(value)]));
+        const defaults = Object.fromEntries(Object.entries(strategy?.defaultConfig ?? {}).map(([key, value]) => [key, configString(value)]));
         data.chunkConfig = JSON.stringify(buildChunkConfig(detailChunkStrategy, { ...defaults, ...detailConfigValues }));
       }
       // 添加定时调度相关字段（仅 URL 类型）
@@ -482,7 +525,7 @@ export function KnowledgeDocumentsPage() {
       }
       await updateDocument(String(detailTarget.id), data);
       toast.success("更新成功");
-      await loadDocuments(current, statusFilter, keyword);
+      setRefreshRevision(value=>value+1);
       setDetailTarget(null);
     } catch (error) {
       toast.error(getErrorMessage(error, "更新失败"));
@@ -576,8 +619,10 @@ export function KnowledgeDocumentsPage() {
   };
 
   const formatLogStatus = (status?: string) => {
-    if (status === "success") return "成功";
+    if (status === "success" || status === "completed") return "成功";
     if (status === "failed") return "失败";
+    if (status === "finalizing") return "增强处理中";
+    if (status === "cancelled") return "已取消";
     if (status === "running") return "进行中";
     if (status === "pending") return "等待执行";
     return status || "-";
@@ -594,7 +639,7 @@ export function KnowledgeDocumentsPage() {
     if (strategy) {
       const values: Record<string, string> = {};
       for (const [k, v] of Object.entries(strategy.defaultConfig)) {
-        values[k] = String(v);
+        values[k] = configString(v);
       }
       setDetailConfigValues(values);
       setDetailNoChunk(false);
@@ -631,6 +676,7 @@ export function KnowledgeDocumentsPage() {
 
   return (
     <div className="admin-page">
+      <ResourceError message={resourceError} stale={Boolean(pageData)} onRetry={()=>void loadDocuments()} />
       <div className="admin-page-header">
         <div>
           <h1 className="admin-page-title">文档管理</h1>
@@ -693,9 +739,9 @@ export function KnowledgeDocumentsPage() {
           </div>
         </CardHeader>
         <CardContent>
-          {loading ? (
+          {loading && !pageData ? (
             <div className="py-8 text-center text-muted-foreground">加载中...</div>
-          ) : documents.length === 0 ? (
+          ) : resourceError && documents.length === 0 ? null : documents.length === 0 ? (
             <EmptyState title="还没有文档" description="上传文档后，即可在这里查看处理状态和管理分块。" />
           ) : (
             <Table className="min-w-[910px]">
@@ -732,7 +778,7 @@ export function KnowledgeDocumentsPage() {
                           <div className="flex items-center gap-1.5 min-w-0">
                             <button
                               type="button"
-                              className="block truncate min-w-0 text-left font-medium text-slate-900 transition-colors hover:text-brand-600 hover:underline underline-offset-4"
+                              className="block truncate min-w-0 text-left font-medium text-foreground transition-colors hover:text-brand-600 hover:underline underline-offset-4"
                               title={doc.docName || ""}
                               onClick={() => navigate(`/admin/knowledge/${kbId}/docs/${doc.id}`)}
                             >
@@ -758,10 +804,10 @@ export function KnowledgeDocumentsPage() {
                       </div>
                     </TableCell>
                     <TableCell>
-                      <div className="inline-flex items-center gap-2 text-xs text-muted-foreground">
+                      <button type="button" title="查看入库进度" onClick={() => setProcessingTarget(doc)} className="inline-flex items-center gap-2 text-xs text-muted-foreground hover:text-foreground hover:underline">
                         <span className={cn("h-2 w-2 rounded-full", statusDotClass(doc.status))} />
-                        <span>{doc.status || "-"}</span>
-                      </div>
+                        <span>{({pending:"等待中",running:"处理中",finalizing:"增强处理中",completed:"已完成",success:"已完成",failed:"失败",cancelled:"已取消"} as Record<string,string>)[doc.status ?? ""] || doc.status || "-"}{doc.status === "finalizing" && ` · 剩余 ${doc.pendingSubtasksCount ?? 0} 项`}</span>
+                      </button>
                     </TableCell>
                     <TableCell>
                       {(() => {
@@ -773,11 +819,11 @@ export function KnowledgeDocumentsPage() {
                             aria-checked={enabled}
                             aria-label={enabled ? "已启用，点击禁用" : "已禁用，点击启用"}
                             title="文档启停只控制检索可见性，保留分块个人选择和已有索引"
-                            disabled={doc.status === "running"}
+                            disabled={["running","finalizing"].includes(doc.status ?? "")}
                             onClick={() => handleToggleEnabled(doc)}
                             className={cn(
                               "relative inline-flex h-5 w-9 items-center rounded-full transition-colors focus:outline-none focus:ring-2 focus:ring-ring focus:ring-offset-2 focus:ring-offset-background",
-                              enabled ? "bg-brand-600" : "bg-slate-200"
+                              enabled ? "bg-brand-600" : "bg-muted"
                             )}
                           >
                             <span
@@ -805,6 +851,7 @@ export function KnowledgeDocumentsPage() {
                     </TableCell>
                     <TableCell>
                       <div className="flex items-center gap-2">
+                        <Button size="sm" variant="outline" onClick={() => setExtractionTarget(doc)}>提取结果</Button>
                         {(doc.fileType === "markdown" || doc.fileType === "pdf" || isTableExt(doc.fileType) || isImageType(doc.fileType)) ? (
                           <Button
                             size="sm"
@@ -851,7 +898,7 @@ export function KnowledgeDocumentsPage() {
                             </DropdownMenuItem>
                             <DropdownMenuItem onClick={() => handleOpenChunkLogs(doc)}>
                               <FileBarChart className="mr-2 h-4 w-4" />
-                              分块详情
+                              历史处理记录
                             </DropdownMenuItem>
                             <DropdownMenuItem
                               className="text-destructive focus:text-destructive"
@@ -871,14 +918,14 @@ export function KnowledgeDocumentsPage() {
           )}
 
           {pageData ? (
-            <div className="mt-4 flex flex-wrap items-center justify-between gap-2 text-sm text-slate-500">
+            <div className="mt-4 flex flex-wrap items-center justify-between gap-2 text-sm text-muted-foreground">
               <span>共 {pageData.total} 条</span>
               <div className="flex items-center gap-2">
                 <Button variant="outline" size="sm" onClick={() => setCurrent((prev) => Math.max(1, prev - 1))} disabled={pageData.current <= 1}>
                   上一页
                 </Button>
                 <span>
-                  {pageData.current} / {pageData.pages}
+                  {pageData.current} / {Math.max(1,pageData.pages)}
                 </span>
                 <Button
                   variant="outline"
@@ -894,13 +941,29 @@ export function KnowledgeDocumentsPage() {
         </CardContent>
       </Card>
 
+      <Dialog open={Boolean(processingTarget)} onOpenChange={(open) => { if (!open) setProcessingTarget(null); }}>
+        <DialogContent className="max-h-[85vh] max-w-2xl overflow-y-auto">
+          <DialogHeader>
+            <DialogTitle>入库进度 · {processingTarget?.docName}</DialogTitle>
+            <DialogDescription>第几次处理、当前阶段及任务结果</DialogDescription>
+          </DialogHeader>
+          {processingTarget && (
+            <DocumentProcessingPanel
+              key={processingTarget.id}
+              docId={processingTarget.id}
+              onStatusChange={() => setRefreshRevision((revision) => revision + 1)}
+            />
+          )}
+        </DialogContent>
+      </Dialog>
+      <DocumentExtractionDialog document={extractionTarget} onClose={() => setExtractionTarget(null)} />
       <UploadDialog
         open={uploadOpen}
         onOpenChange={setUploadOpen}
         onSubmit={async (payload) => {
           if (!kbId) return;
           await uploadDocument(kbId, payload);
-          toast.success("上传成功");
+          toast.success("上传成功，已加入后台处理队列");
           setUploadOpen(false);
           setCurrent(1);
           await loadDocuments(1, statusFilter, keyword);
@@ -917,7 +980,7 @@ export function KnowledgeDocumentsPage() {
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>取消</AlertDialogCancel>
-            <AlertDialogAction onClick={handleDelete} className="bg-destructive text-destructive-foreground">
+            <AlertDialogAction disabled={mutating} onClick={handleDelete} className="bg-destructive text-destructive-foreground">
               删除
             </AlertDialogAction>
           </AlertDialogFooter>
@@ -1003,6 +1066,23 @@ export function KnowledgeDocumentsPage() {
                 <Input value={detailName} onChange={(event) => setDetailName(event.target.value)} />
               </div>
 
+              <div className="space-y-3 rounded-lg border p-3">
+                <label className="block text-sm font-medium">文档解析</label>
+                <Select value={detailParserEngine} onValueChange={setDetailParserEngine}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent>
+                  <SelectItem value="auto">自动选择</SelectItem>
+                  {(detailParsing?.engines || []).map(engine => <SelectItem key={engine.name} value={engine.name} disabled={!engine.available}>{engine.description}{!engine.available ? "（未就绪）" : ""}</SelectItem>)}
+                </SelectContent></Select>
+                {detailParsing?.ocr && detailParserEngine !== "simple" && <div className="grid grid-cols-2 gap-3">
+                  <Select value={detailOcrMode} onValueChange={setDetailOcrMode}><SelectTrigger aria-label="图片文字识别"><SelectValue /></SelectTrigger><SelectContent>
+                    <SelectItem value="auto">自动识别</SelectItem><SelectItem value="always">PDF 全页识别</SelectItem><SelectItem value="off">关闭 OCR</SelectItem>
+                  </SelectContent></Select>
+                  <Select value={detailOcrLanguage} onValueChange={setDetailOcrLanguage}><SelectTrigger aria-label="识别语言"><SelectValue /></SelectTrigger><SelectContent>
+                    <SelectItem value="chi_sim+eng">简体中文和英文</SelectItem><SelectItem value="eng">英文</SelectItem>
+                  </SelectContent></Select>
+                </div>}
+                <p className="text-xs text-muted-foreground">保存后可在“提取结果”查看新配置的解析结果。</p>
+              </div>
+
               {detailIsUrlSource ? (
                 <>
                   <div>
@@ -1063,6 +1143,7 @@ export function KnowledgeDocumentsPage() {
                     <Select value={detailChunkStrategy} onValueChange={handleDetailStrategyChange}>
                       <SelectTrigger><SelectValue /></SelectTrigger>
                       <SelectContent>
+                        {!detailStrategies.some(s => s.value === detailChunkStrategy) && detailChunkStrategy && <SelectItem value={detailChunkStrategy}>{formatChunkStrategy(detailChunkStrategy)}（历史配置）</SelectItem>}
                         {detailStrategies.map(s => (
                           <SelectItem key={s.value} value={s.value}>{s.label || s.value}</SelectItem>
                         ))}
@@ -1070,7 +1151,7 @@ export function KnowledgeDocumentsPage() {
                     </Select>
                   </div>
 
-                  {detailChunkStrategy === "fixed_size" ? (
+                  {isAdaptiveStrategy(detailChunkStrategy) ? <AdaptiveChunkConfig values={detailConfigValues} onChange={(key, value) => setDetailConfigValues(v => ({ ...v, [key]: value }))} /> : detailChunkStrategy === "fixed_size" ? (
                     <div className="grid gap-4 md:grid-cols-3">
                       <div>
                         <div className="text-sm font-medium mb-2">块大小</div>
@@ -1093,7 +1174,7 @@ export function KnowledgeDocumentsPage() {
                             onClick={handleDetailNoChunkToggle}
                             className={cn(
                               "relative inline-flex h-5 w-9 items-center rounded-full transition-colors focus:outline-none focus:ring-2 focus:ring-ring focus:ring-offset-2 focus:ring-offset-background",
-                              detailNoChunk ? "bg-brand-600" : "bg-slate-200"
+                              detailNoChunk ? "bg-brand-600" : "bg-muted"
                             )}
                           >
                             <span
@@ -1190,7 +1271,7 @@ export function KnowledgeDocumentsPage() {
               return (
                 <div className="flex-1 overflow-y-auto sidebar-scroll">
                   {head ? (
-                    <pre className="mx-6 mt-4 overflow-auto rounded-lg border bg-slate-50 px-4 py-3 font-mono text-xs leading-relaxed text-slate-600 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-400">
+                    <pre className="mx-6 mt-4 overflow-auto rounded-lg border bg-muted px-4 py-3 font-mono text-xs leading-relaxed text-muted-foreground dark:border-slate-800 dark:bg-slate-950 dark:text-muted-foreground">
                       {head}
                     </pre>
                   ) : null}
@@ -1244,26 +1325,26 @@ export function KnowledgeDocumentsPage() {
                   {/* 耗时指标卡片 */}
                   <div className={cn("grid gap-3", isPipelineLog ? "grid-cols-2 md:grid-cols-3" : "grid-cols-2 md:grid-cols-3 lg:grid-cols-4")}>
                     {!isPipelineLog && (
-                      <div className="rounded-lg border bg-slate-50/50 p-3">
+                      <div className="rounded-lg border bg-muted/50 p-3">
                         <div className="text-xs text-muted-foreground mb-1">文本提取</div>
                         <div className="text-lg font-semibold tabular-nums">{formatDuration(log.extractDuration)}</div>
                       </div>
                     )}
-                    <div className="rounded-lg border bg-slate-50/50 p-3">
+                    <div className="rounded-lg border bg-muted/50 p-3">
                       <div className="text-xs text-muted-foreground mb-1">{chunkLabel}</div>
                       <div className="text-lg font-semibold tabular-nums">{formatDuration(log.chunkDuration)}</div>
                     </div>
                     {!isPipelineLog && (
-                      <div className="rounded-lg border bg-slate-50/50 p-3">
+                      <div className="rounded-lg border bg-muted/50 p-3">
                         <div className="text-xs text-muted-foreground mb-1">向量化</div>
                         <div className="text-lg font-semibold tabular-nums">{formatDuration(log.embedDuration)}</div>
                       </div>
                     )}
-                    <div className="rounded-lg border bg-slate-50/50 p-3">
+                    <div className="rounded-lg border bg-muted/50 p-3">
                       <div className="text-xs text-muted-foreground mb-1">持久化</div>
                       <div className="text-lg font-semibold tabular-nums">{formatDuration(log.persistDuration)}</div>
                     </div>
-                    <div className="rounded-lg border bg-slate-50/50 p-3">
+                    <div className="rounded-lg border bg-muted/50 p-3">
                       <div className="text-xs text-muted-foreground mb-1">其他</div>
                       <div className="text-lg font-semibold tabular-nums">{formatDuration(log.otherDuration)}</div>
                     </div>
@@ -1274,14 +1355,15 @@ export function KnowledgeDocumentsPage() {
                   </div>
 
                   {/* 执行时间 */}
-                  <div className="flex items-center gap-2 text-sm text-slate-500">
+                  <div className="flex items-center gap-2 text-sm text-muted-foreground">
                     <span>执行时间</span>
-                    <span className="tabular-nums text-slate-700">{formatFullDateTime(log.startTime)}</span>
+                    <span className="tabular-nums text-foreground">{formatFullDateTime(log.startTime)}</span>
                     <span>~</span>
-                    <span className="tabular-nums text-slate-700">{log.endTime ? formatFullDateTime(log.endTime) : "进行中"}</span>
+                    <span className="tabular-nums text-foreground">{log.endTime ? formatFullDateTime(log.endTime) : "进行中"}</span>
                   </div>
 
                   {/* 错误信息 */}
+                  {log.chunkingDiagnostics && <details className="text-xs"><summary className="cursor-pointer">查看分块策略选择记录</summary><pre className="whitespace-pre-wrap overflow-auto rounded bg-muted p-2 mt-2">{JSON.stringify(parseChunkConfig(log.chunkingDiagnostics), null, 2)}</pre></details>}
                   {log.stage && <div className="text-xs text-muted-foreground">执行阶段：{({ validate: "配置校验", extract: "正文提取", chunk: "分块", embed: "向量计算", persist: "数据库发布" } as Record<string, string>)[log.stage] ?? log.stage}</div>}
                   {log.errorMessage && (
                     <div className="rounded-lg bg-red-50 p-3 text-sm text-red-600">
@@ -1311,12 +1393,12 @@ export function KnowledgeDocumentsPage() {
               <span className="tabular-nums font-medium">
                 已选 {selectedIds.size} 项
               </span>
-              <div className="mx-1 h-5 w-px bg-white/20" />
+              <div className="mx-1 h-5 w-px bg-card/20" />
               <button
                 type="button"
                 onClick={handleBatchChunk}
                 disabled={batchOperating}
-                className="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-sm font-medium text-white/80 transition-colors hover:bg-white/10 hover:text-white disabled:opacity-50"
+                className="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-sm font-medium text-white/80 transition-colors hover:bg-card/10 hover:text-white disabled:opacity-50"
               >
                 <PlayCircle className="h-4 w-4" />
                 批量分块
@@ -1325,16 +1407,16 @@ export function KnowledgeDocumentsPage() {
                 type="button"
                 onClick={() => setBatchDeleteOpen(true)}
                 disabled={batchOperating}
-                className="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-sm font-medium text-red-400 transition-colors hover:bg-white/10 hover:text-red-300 disabled:opacity-50"
+                className="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-sm font-medium text-red-400 transition-colors hover:bg-card/10 hover:text-red-300 disabled:opacity-50"
               >
                 <Trash2 className="h-4 w-4" />
                 删除
               </button>
-              <div className="mx-1 h-5 w-px bg-white/20" />
+              <div className="mx-1 h-5 w-px bg-card/20" />
               <button
                 type="button"
                 onClick={() => setSelectedIds(new Set())}
-                className="rounded-lg p-1.5 text-white/50 transition-colors hover:bg-white/10 hover:text-white/80"
+                className="rounded-lg p-1.5 text-white/50 transition-colors hover:bg-card/10 hover:text-white/80"
               >
                 <X className="h-4 w-4" />
               </button>
@@ -1354,6 +1436,9 @@ interface UploadDialogProps {
 
 const uploadSchema = z
   .object({
+    parserEngine: z.string(),
+    ocrMode: z.enum(["auto", "always", "off"]),
+    ocrLanguage: z.string(),
     sourceType: z.enum(["file", "url"]),
     sourceLocation: z.string().optional(),
     scheduleEnabled: z.boolean(),
@@ -1365,7 +1450,8 @@ const uploadSchema = z
     targetChars: z.string().optional(),
     maxChars: z.string().optional(),
     minChars: z.string().optional(),
-    overlapChars: z.string().optional()
+    overlapChars: z.string().optional(),
+    tokenLimit: z.string().optional(), enableParentChild: z.string().optional(), parentChunkSize: z.string().optional(), childChunkSize: z.string().optional(), separators: z.string().optional(), languages: z.string().optional()
   })
   .superRefine((values, ctx) => {
     const isBlank = (value?: string) => !value || value.trim() === "";
@@ -1417,12 +1503,14 @@ function UploadDialog({ open, onOpenChange, onSubmit }: UploadDialogProps) {
   const form = useForm<UploadFormValues>({
     resolver: zodResolver(uploadSchema),
     defaultValues: {
+      parserEngine: "auto", ocrMode: "auto", ocrLanguage: "chi_sim+eng",
       sourceType: "file",
       sourceLocation: "",
       scheduleEnabled: false,
       scheduleCron: "",
       processMode: "chunk",
-      chunkStrategy: "fixed_size",
+      ...adaptiveDefaults,
+      chunkStrategy: "auto",
       chunkSize: "512",
       overlapSize: "128",
       targetChars: "1400",
@@ -1445,12 +1533,14 @@ function UploadDialog({ open, onOpenChange, onSubmit }: UploadDialogProps) {
     if (open) {
       setFile(null);
       form.reset({
-        sourceType: "file",
+        parserEngine: "auto", ocrMode: "auto", ocrLanguage: "chi_sim+eng",
+      sourceType: "file",
         sourceLocation: "",
         scheduleEnabled: false,
         scheduleCron: "",
         processMode: "chunk",
-        chunkStrategy: "fixed_size",
+        ...adaptiveDefaults,
+      chunkStrategy: "auto",
         chunkSize: "512",
         overlapSize: "128",
         targetChars: "1400",
@@ -1486,11 +1576,12 @@ function UploadDialog({ open, onOpenChange, onSubmit }: UploadDialogProps) {
       targetChars: (v) => form.setValue("targetChars", v),
       maxChars: (v) => form.setValue("maxChars", v),
       minChars: (v) => form.setValue("minChars", v),
+      tokenLimit: (v) => form.setValue("tokenLimit", v), enableParentChild: (v) => form.setValue("enableParentChild", v), parentChunkSize: (v) => form.setValue("parentChunkSize", v), childChunkSize: (v) => form.setValue("childChunkSize", v), separators: (v) => form.setValue("separators", v), languages: (v) => form.setValue("languages", v),
       overlapChars: (v) => form.setValue("overlapChars", v)
     };
     for (const key of Object.keys(strategy.defaultConfig)) {
       if (defaults[key] !== undefined && formAccessors[key]) {
-        formAccessors[key](String(defaults[key]));
+        formAccessors[key](configString(defaults[key]));
       }
     }
     if (defaults["chunkSize"] !== undefined) {
@@ -1536,6 +1627,8 @@ function UploadDialog({ open, onOpenChange, onSubmit }: UploadDialogProps) {
     setSaving(true);
     try {
       const payload: KnowledgeDocumentUploadPayload = {
+        parserEngine: values.parserEngine,
+        parserConfig: JSON.stringify({ocr_mode: values.parserEngine === "simple" ? "off" : values.ocrMode, ocr_language: values.ocrLanguage}),
         sourceType: values.sourceType,
         file: values.sourceType === "file" ? file : null,
         sourceLocation: values.sourceType === "url" ? (values.sourceLocation?.trim() ?? "") : null,
@@ -1574,6 +1667,25 @@ function UploadDialog({ open, onOpenChange, onSubmit }: UploadDialogProps) {
         </DialogHeader>
         <Form {...form}>
           <form className="space-y-4" onSubmit={form.handleSubmit(handleSubmit)}>
+            <div className="space-y-3 rounded-lg border p-3">
+              <FormField control={form.control} name="parserEngine" render={({field}) => <FormItem>
+                <FormLabel>文档解析</FormLabel><Select value={field.value} onValueChange={field.onChange}>
+                  <SelectTrigger><SelectValue /></SelectTrigger><SelectContent>
+                    <SelectItem value="auto">自动选择</SelectItem>
+                    {(parsingCapabilities?.engines || []).map(engine => <SelectItem key={engine.name} value={engine.name} disabled={!engine.available}>{engine.description}{!engine.available ? "（未就绪）" : ""}</SelectItem>)}
+                  </SelectContent></Select>
+                <FormDescription>{parsingCapabilities?.ocr ? "按文件格式选择引擎，统一提取正文、表格和图片文字。" : "轻量文本可直接解析；复杂文档需配置通用解析或外部增强服务。"}</FormDescription>
+              </FormItem>} />
+              {parsingCapabilities?.ocr && form.watch("parserEngine") !== "simple" && <div className="grid grid-cols-2 gap-3">
+                <FormField control={form.control} name="ocrMode" render={({field}) => <FormItem><FormLabel>图片文字识别</FormLabel>
+                  <Select value={field.value} onValueChange={field.onChange}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent>
+                    <SelectItem value="auto">自动识别</SelectItem><SelectItem value="always">PDF 全页识别</SelectItem><SelectItem value="off">关闭</SelectItem>
+                  </SelectContent></Select></FormItem>} />
+                <FormField control={form.control} name="ocrLanguage" render={({field}) => <FormItem><FormLabel>识别语言</FormLabel><Select value={field.value} onValueChange={field.onChange}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent>
+                  <SelectItem value="chi_sim+eng">简体中文和英文</SelectItem><SelectItem value="eng">英文</SelectItem>
+                </SelectContent></Select></FormItem>} />
+              </div>}
+            </div>
             <FormField
               control={form.control}
               name="sourceType"
@@ -1664,7 +1776,7 @@ function UploadDialog({ open, onOpenChange, onSubmit }: UploadDialogProps) {
                       <>
                         <FileUp className="h-7 w-7 text-muted-foreground" />
                         <div className="text-sm font-medium">拖拽文件到此处，或点击选择</div>
-                        <div className="text-xs text-muted-foreground">支持文本 PDF、Markdown、Office、CSV、HTML、TXT；图片和扫描 PDF 暂不支持 OCR</div>
+                        <div className="text-xs text-muted-foreground">{parsingCapabilities?.ocr ? "支持 PDF、Word、Excel、PPT、图片等；自动识别扫描页与图片文字" : "支持文本 PDF、Office、Markdown 等；OCR 解析服务尚未启用"}</div>
                       </>
                     )}
                   </div>
@@ -1736,7 +1848,7 @@ function UploadDialog({ open, onOpenChange, onSubmit }: UploadDialogProps) {
 
               {isChunkMode ? (
                 <div className="space-y-3">
-                  <p className="text-xs text-muted-foreground">大小按字符计数；表格按提取后的文本切分。文本边界策略优先保留段落、换行和句末。</p>
+                  <p className="text-xs text-muted-foreground">大小按 Unicode 字符计数；自动策略优先保留标题与章节，保护表格行、公式、代码和图片引用。</p>
                   <>
                   <FormField
                     control={form.control}
@@ -1763,7 +1875,7 @@ function UploadDialog({ open, onOpenChange, onSubmit }: UploadDialogProps) {
                     )}
                   />
 
-              {isFixedSize ? (
+              {isAdaptiveStrategy(chunkStrategy) ? <AdaptiveChunkConfig values={form.watch()} onChange={(key, value) => form.setValue(key as "chunkSize" | "overlapSize" | "tokenLimit" | "enableParentChild" | "parentChunkSize" | "childChunkSize" | "separators" | "languages", value)} /> : isFixedSize ? (
                 <>
                   <div className="grid gap-4 md:grid-cols-3">
                     <FormField
@@ -1803,7 +1915,7 @@ function UploadDialog({ open, onOpenChange, onSubmit }: UploadDialogProps) {
                             onClick={handleNoChunkToggle}
                             className={cn(
                               "relative inline-flex h-5 w-9 items-center rounded-full transition-colors focus:outline-none focus:ring-2 focus:ring-ring focus:ring-offset-2 focus:ring-offset-background",
-                              noChunk ? "bg-brand-600" : "bg-slate-200"
+                              noChunk ? "bg-brand-600" : "bg-muted"
                             )}
                           >
                             <span

@@ -1,6 +1,7 @@
 package com.documind.console.controller;
 
 import cn.dev33.satoken.stp.StpUtil;
+import com.documind.console.service.DashboardService;
 import com.documind.foundation.dto.Result;
 import com.documind.foundation.dto.Results;
 import lombok.RequiredArgsConstructor;

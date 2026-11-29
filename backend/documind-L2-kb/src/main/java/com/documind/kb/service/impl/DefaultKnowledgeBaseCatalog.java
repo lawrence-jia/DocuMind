@@ -29,6 +29,6 @@ public class DefaultKnowledgeBaseCatalog implements KnowledgeBaseCatalog {
     }
 
     private Scope scope(KnowledgeBaseDO kb) {
-        return new Scope(kb.getId(), kb.getName(), kb.getCollectionName(), kb.getEmbeddingModel());
+        return new Scope(kb.getId(), kb.getName(), kb.getCollectionName(), kb.getEmbeddingModel(),!Boolean.FALSE.equals(kb.getVectorEnabled()),!Boolean.FALSE.equals(kb.getKeywordEnabled()));
     }
 }

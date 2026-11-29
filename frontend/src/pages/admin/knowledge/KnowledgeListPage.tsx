@@ -1,3 +1,7 @@
+import { KnowledgeProcessingDialog } from "./KnowledgeProcessingDialog";
+import { ResourceError } from "@/components/common/ResourceError";
+import { useResourceRequest } from "@/hooks/useResourceRequest";
+import { useDefaultPageSize } from "@/hooks/useDefaultPageSize";
 import { EmptyState } from "@/components/common/EmptyState";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Database, FileBarChart, FolderOpen, Layers, Pencil, Plus, RefreshCw, Trash2 } from "lucide-react";
@@ -35,10 +39,15 @@ import { CreateKnowledgeBaseDialog } from "@/components/admin/CreateKnowledgeBas
 import { getErrorMessage } from "@/utils/error";
 import { cn } from "@/lib/utils";
 
-const PAGE_SIZE = 10;
 const STATS_PAGE_SIZE = 200;
 
 export function KnowledgeListPage() {
+  const [processingBase,setProcessingBase]=useState<KnowledgeBase|null>(null);
+  const [refreshRevision,setRefreshRevision]=useState(0);
+  const [mutating,setMutating]=useState(false);
+  const requests=useResourceRequest();
+  const [resourceError,setResourceError]=useState("");
+  const PAGE_SIZE = useDefaultPageSize();
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const nameFromQuery = searchParams.get("name") || "";
@@ -49,6 +58,7 @@ export function KnowledgeListPage() {
   const [searchName, setSearchName] = useState(nameFromQuery);
   const [keyword, setKeyword] = useState(nameFromQuery);
   const [pageNo, setPageNo] = useState(1);
+  useEffect(() => { setPageNo(1); }, [PAGE_SIZE]);
   const [renameDialog, setRenameDialog] = useState<{ open: boolean; kb: KnowledgeBase | null }>({
     open: false,
     kb: null
@@ -61,27 +71,31 @@ export function KnowledgeListPage() {
     creatorCount: 0
   });
   const [statsLoading, setStatsLoading] = useState(true);
+  const [statsError,setStatsError]=useState("");
   const statsRequestId = useRef(0);
 
   const knowledgeBases = pageData?.records || [];
 
   const loadKnowledgeBases = async (current = pageNo, name = keyword) => {
+    const ticket=requests.begin();setResourceError("");
     try {
       setLoading(true);
       const data = await getKnowledgeBasesPage(current, PAGE_SIZE, name || undefined);
+      if(!requests.current(ticket)) return;
+      if(data.current>Math.max(1,data.pages)) {setPageNo(Math.max(1,data.pages));return;}
       setPageData(data);
     } catch (error) {
-      toast.error(getErrorMessage(error, "加载知识库列表失败"));
-      console.error(error);
+      if(!requests.current(ticket)) return;
+      setResourceError(getErrorMessage(error,"加载知识库列表失败"));
     } finally {
-      setLoading(false);
+      if(requests.current(ticket)) setLoading(false);
     }
   };
 
   const loadStats = useCallback(async (name = keyword) => {
     const requestId = ++statsRequestId.current;
     const normalized = name.trim();
-    setStatsLoading(true);
+    setStatsLoading(true);setStatsError("");
     try {
       const firstPage = await getKnowledgeBasesPage(1, STATS_PAGE_SIZE, normalized || undefined);
       if (statsRequestId.current !== requestId) return;
@@ -124,12 +138,7 @@ export function KnowledgeListPage() {
     } catch (error) {
       if (statsRequestId.current !== requestId) return;
       console.error(error);
-      setStats({
-        totalCount: 0,
-        documentCount: 0,
-        activeCount: 0,
-        creatorCount: 0
-      });
+      setStatsError("知识库统计读取失败");
     } finally {
       if (statsRequestId.current === requestId) {
         setStatsLoading(false);
@@ -139,7 +148,7 @@ export function KnowledgeListPage() {
 
   useEffect(() => {
     loadKnowledgeBases();
-  }, [pageNo, keyword]);
+  }, [pageNo, keyword, PAGE_SIZE, refreshRevision]);
 
   useEffect(() => {
     loadStats(keyword);
@@ -172,25 +181,28 @@ export function KnowledgeListPage() {
   };
 
   const handleDelete = async () => {
+    if(mutating)return;
     if (!deleteTarget) return;
 
+    setMutating(true);
     try {
       await deleteKnowledgeBase(deleteTarget.id);
       toast.success("删除成功");
       setDeleteTarget(null);
       setPageNo(1);
-      await loadKnowledgeBases(1, keyword);
+      setRefreshRevision(value=>value+1);
       await loadStats(keyword);
     } catch (error) {
       toast.error(getErrorMessage(error, "删除失败"));
       console.error(error);
     } finally {
+      setMutating(false);
       setDeleteTarget(null);
     }
   };
 
   const formatStatValue = (value: number) => {
-    if (statsLoading) return "--";
+    if (statsLoading || statsError) return "—";
     return value.toLocaleString("zh-CN");
   };
 
@@ -198,13 +210,13 @@ export function KnowledgeListPage() {
     if (!model) return "-";
     const parts = model.split("-");
     if (parts.length < 2) {
-      return <span className="text-sm text-slate-700">{model}</span>;
+      return <span className="text-sm text-foreground">{model}</span>;
     }
     const head = parts.slice(0, -1).join("-");
     const tail = parts[parts.length - 1];
     return (
-      <div className="flex flex-col text-xs text-slate-500">
-        <span className="font-medium text-slate-700">{head}</span>
+      <div className="flex flex-col text-xs text-muted-foreground">
+        <span className="font-medium text-foreground">{head}</span>
         <span>{tail}</span>
       </div>
     );
@@ -218,10 +230,11 @@ export function KnowledgeListPage() {
     if (value.includes("group")) {
       return "border-purple-200 bg-purple-50 text-purple-700";
     }
-    return "border-slate-200 bg-slate-100 text-slate-600";
+    return "border-border bg-secondary text-muted-foreground";
   };
 
   const handleRename = async () => {
+    if(mutating)return;
     if (!renameDialog.kb) return;
     const nextName = renameValue.trim();
     if (!nextName) {
@@ -232,19 +245,21 @@ export function KnowledgeListPage() {
       setRenameDialog({ open: false, kb: null });
       return;
     }
+    setMutating(true);
     try {
       await renameKnowledgeBase(renameDialog.kb.id, nextName);
       toast.success("重命名成功");
       setRenameDialog({ open: false, kb: null });
-      await loadKnowledgeBases(pageNo, keyword);
+      setRefreshRevision(value=>value+1);
     } catch (error) {
       toast.error(getErrorMessage(error, "重命名失败"));
       console.error(error);
-    }
+    } finally {setMutating(false);}
   };
 
   return (
     <div className="admin-page">
+      <ResourceError message={resourceError || statsError} stale={Boolean(pageData)} onRetry={()=>{void loadKnowledgeBases();void loadStats();}} />
       <div className="admin-page-header">
         <div>
           <h1 className="admin-page-title">知识库管理</h1>
@@ -298,9 +313,9 @@ export function KnowledgeListPage() {
 
       <Card>
         <CardContent className="pt-6">
-          {loading ? (
+          {loading && !pageData ? (
             <div className="text-center py-8 text-muted-foreground">加载中...</div>
-          ) : knowledgeBases.length === 0 ? (
+          ) : resourceError && knowledgeBases.length === 0 ? null : knowledgeBases.length === 0 ? (
             <EmptyState title="还没有知识库" description="创建一个知识库，将文档整理为可检索的知识。" />
           ) : (
             <Table className="min-w-[980px]">
@@ -358,6 +373,7 @@ export function KnowledgeListPage() {
                     </TableCell>
                     <TableCell className="text-center">
                       <div className="flex justify-center gap-2">
+                        <Button variant="outline" size="sm" onClick={() => setProcessingBase(kb)}>文档处理</Button>
                         <Button
                           variant="outline"
                           size="sm"
@@ -398,7 +414,7 @@ export function KnowledgeListPage() {
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>取消</AlertDialogCancel>
-            <AlertDialogAction onClick={handleDelete} className="bg-destructive text-destructive-foreground">
+            <AlertDialogAction disabled={mutating} onClick={handleDelete} className="bg-destructive text-destructive-foreground">
               删除
             </AlertDialogAction>
           </AlertDialogFooter>
@@ -413,19 +429,19 @@ export function KnowledgeListPage() {
           </DialogHeader>
           <div className="space-y-2">
             <label className="text-sm font-medium">名称</label>
-            <Input value={renameValue} onChange={(event) => setRenameValue(event.target.value)} />
+            <Input disabled={mutating} value={renameValue} onChange={(event) => setRenameValue(event.target.value)} />
           </div>
           <DialogFooter>
             <Button variant="outline" onClick={() => setRenameDialog({ open: false, kb: null })}>
               取消
             </Button>
-            <Button onClick={handleRename}>保存</Button>
+            <Button disabled={mutating} onClick={handleRename}>保存</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
 
       {pageData ? (
-        <div className="mt-4 flex flex-wrap items-center justify-between gap-2 text-sm text-slate-500">
+        <div className="mt-4 flex flex-wrap items-center justify-between gap-2 text-sm text-muted-foreground">
           <span>共 {pageData.total} 条</span>
           <div className="flex items-center gap-2">
             <Button
@@ -437,7 +453,7 @@ export function KnowledgeListPage() {
               上一页
             </Button>
             <span>
-              {pageData.current} / {pageData.pages}
+              {pageData.current} / {Math.max(1,pageData.pages)}
             </span>
             <Button
               variant="outline"
@@ -452,6 +468,7 @@ export function KnowledgeListPage() {
       ) : null}
 
       {/* 创建知识库对话框 */}
+      <KnowledgeProcessingDialog kb={processingBase} onClose={() => setProcessingBase(null)} onSaved={() => setRefreshRevision(v => v+1)} />
       <CreateKnowledgeBaseDialog
         open={createDialogOpen}
         onOpenChange={setCreateDialogOpen}

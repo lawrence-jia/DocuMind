@@ -19,6 +19,10 @@ package com.documind.console.sample.dao.mapper;
 
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
 import com.documind.console.sample.dao.entity.SampleQuestionDO;
+import org.apache.ibatis.annotations.Param;
+
+import java.util.List;
 
 public interface SampleQuestionMapper extends BaseMapper<SampleQuestionDO> {
+    List<SampleQuestionDO> selectRandom(@Param("limit") int limit);
 }

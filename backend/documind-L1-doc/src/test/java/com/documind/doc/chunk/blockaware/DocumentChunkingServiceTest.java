@@ -63,7 +63,7 @@ class DocumentChunkingServiceTest {
 
     @Test void missingValuesUseStrategyDefaultsAndAreSavedExplicitly() {
         var fixed = service.resolve(null, null);
-        assertEquals(new FixedSizeOptions(512, 128), fixed.options());
+        assertEquals(AdaptiveOptions.from("auto",java.util.Map.of()), fixed.options());
         var boundary = service.resolve("structure_aware", "{\"targetChars\":1000,\"overlapChars\":0}");
         assertEquals(new TextBoundaryOptions(1000, 0, 1800, 600), boundary.options());
         assertEquals(boundary.options(), service.resolve("structure_aware", boundary.json()).options());

@@ -1,0 +1,28 @@
+services:
+  docreader:
+    image: ${DOCREADER_IMAGE:-documind/docreader:3}
+    build: ../../backend/docreader
+    expose:
+      - "50051"
+    networks:
+      - documind-internal
+    ports:
+      - "127.0.0.1:50051:50051"
+    environment:
+      DOCREADER_API_KEY: ${DOCREADER_API_KEY:-}
+      DOCREADER_TIMEOUT_SECONDS: 300
+      DOCREADER_MAX_WORKERS: 2
+      DOCREADER_MAX_PAGES: 500
+      MAX_FILE_SIZE_MB: 50
+    restart: unless-stopped
+    mem_limit: 2g
+    cpus: 2
+    healthcheck:
+      test: ["CMD", "/app/.venv/bin/python", "-c", "import grpc; from grpc_health.v1 import health_pb2,health_pb2_grpc; r=health_pb2_grpc.HealthStub(grpc.insecure_channel('localhost:50051')).Check(health_pb2.HealthCheckRequest(),timeout=3); assert r.status==1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+networks:
+  documind-internal:
+    name: ${DOCUMIND_NETWORK:-documind-internal}

@@ -8,5 +8,5 @@ public interface KnowledgeBaseCatalog {
     Scope requireReady(String kbId);
 
     /** Collection 和 Embedding 模型由服务端确定；HTTP 选择列表只展示 id/name。 */
-    record Scope(String id, String name, String collectionName, String embeddingModel) { }
+    record Scope(String id, String name, String collectionName, String embeddingModel, boolean vectorEnabled, boolean keywordEnabled) { public Scope(String id,String name,String collectionName,String embeddingModel){this(id,name,collectionName,embeddingModel,true,true);} }
 }

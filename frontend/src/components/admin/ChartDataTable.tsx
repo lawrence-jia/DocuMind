@@ -20,10 +20,10 @@ export function ChartDataTable({
       <summary className="w-fit cursor-pointer rounded text-muted-foreground hover:text-foreground">
         查看数据表
       </summary>
-      <div className="mt-3 max-h-64 overflow-auto rounded-lg border bg-white">
+      <div className="mt-3 max-h-64 overflow-auto rounded-lg border bg-card">
         <table className="w-full border-collapse text-left text-xs">
           <caption className="sr-only">图表的完整数据，按时间排列</caption>
-          <thead className="sticky top-0 bg-slate-50">
+          <thead className="sticky top-0 bg-muted">
             <tr>
               <th scope="col" className="whitespace-nowrap px-3 py-2 font-medium">
                 时间

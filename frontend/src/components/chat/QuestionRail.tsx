@@ -35,7 +35,7 @@ export function QuestionRail({ items, activeId, onSelect }: QuestionRailProps) {
         className={cn(
           "transition-all duration-200 ease-out",
           expanded
-            ? "w-[260px] rounded-2xl border border-[#DEDFD6] bg-white px-1.5 py-2 shadow-lg"
+            ? "w-[260px] rounded-2xl border border-border bg-card px-1.5 py-2 shadow-lg"
             : "w-[28px] bg-transparent"
         )}
       >
@@ -59,7 +59,7 @@ export function QuestionRail({ items, activeId, onSelect }: QuestionRailProps) {
                   className={cn(
                     "flex w-full items-center transition-colors",
                     expanded
-                      ? "gap-3 rounded-md px-3 py-1.5 hover:bg-[#F0EFEB]"
+                      ? "gap-3 rounded-md px-3 py-1.5 hover:bg-secondary"
                       : "justify-end"
                   )}
                   aria-label={item.text}
@@ -69,8 +69,8 @@ export function QuestionRail({ items, activeId, onSelect }: QuestionRailProps) {
                       className={cn(
                         "flex-1 truncate text-left text-[13px] transition-colors",
                         isActive
-                          ? "font-medium text-[#356052]"
-                          : "text-[#5D6257]"
+                          ? "font-medium text-[var(--accent-primary)]"
+                          : "text-muted-foreground"
                       )}
                     >
                       {item.text}

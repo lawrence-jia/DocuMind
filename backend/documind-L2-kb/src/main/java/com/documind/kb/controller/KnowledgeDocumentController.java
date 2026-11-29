@@ -36,8 +36,10 @@ public class KnowledgeDocumentController {
 
     private final KnowledgeDocumentService documentService;
     private final FileStorageService fileStorageService;
-    private final com.documind.doc.parser.TikaDocumentParser documentParser;
+    private final com.documind.doc.parser.DocumentExtractor documentParser;
     private final com.documind.kb.dao.mapper.KnowledgeDocumentScheduleExecMapper scheduleExecutions;
+    private final com.documind.kb.dao.mapper.KnowledgeDocumentMapper documents;
+    private final com.documind.kb.service.impl.KnowledgeDocumentExtractionService extractions;
 
     /** 仅返回管理诊断字段，不暴露租约令牌和文件对象键。 */
     @GetMapping("/knowledge-base/docs/{docId}/schedule-executions")
@@ -61,7 +63,7 @@ public class KnowledgeDocumentController {
 
 
     /** 仅允许已知被动格式内联；HTML/SVG 和未知格式默认下载。 */
-    private static final java.util.Set<String> INLINE_FILE_TYPES = java.util.Set.of("pdf", "png", "jpg", "jpeg", "gif", "webp");
+    private static final java.util.Set<String> INLINE_FILE_TYPES = java.util.Set.of("pdf", "png", "jpg", "jpeg", "gif", "webp", "bmp");
 
     private static final Map<String, String> CONTENT_TYPE_MAP = Map.ofEntries(
             Map.entry("pdf", "application/pdf"),
@@ -83,6 +85,9 @@ public class KnowledgeDocumentController {
             Map.entry("png", "image/png"),
             Map.entry("jpg", "image/jpeg"),
             Map.entry("jpeg", "image/jpeg"),
+            Map.entry("gif", "image/gif"), Map.entry("webp", "image/webp"),
+            Map.entry("bmp", "image/bmp"), Map.entry("tiff", "image/tiff"),
+            Map.entry("json", "application/json"), Map.entry("epub", "application/epub+zip"),
             Map.entry("svg", "image/svg+xml")
     );
 
@@ -175,6 +180,49 @@ public class KnowledgeDocumentController {
     @GetMapping("/knowledge-base/docs/{docId}/preview")
     public Result<String> preview(@PathVariable String docId) {
         return Results.success(documentService.preview(docId));
+    }
+
+    public record ChunkPreviewRequest(String strategy,String config) {}
+    public record PreviewSlice(String content,int start,int end,String contextHeader,int parentIndex,String contextBody,java.util.List<java.util.Map<String,Object>> sourceLocators) {}
+    public record ChunkPreview(java.util.List<PreviewSlice> children,java.util.List<PreviewSlice> parents,int childCount,int parentCount,com.documind.doc.chunk.blockaware.AdaptiveSplitter.Diagnostics diagnostics) {}
+    @PostMapping("/knowledge-base/docs/{docId}/chunk-preview")
+    public Result<ChunkPreview> chunkPreview(@PathVariable String docId,@RequestBody(required=false) ChunkPreviewRequest request) {
+        documentService.get(docId);var document=documents.selectById(docId);
+        if(document==null)throw new com.documind.foundation.exceptions.ClientException("文档不存在");
+        var chunker=new com.documind.doc.chunk.blockaware.DocumentChunkingService(new com.fasterxml.jackson.databind.ObjectMapper());
+        var config=chunker.resolve(request==null || request.strategy()==null?document.getChunkStrategy():request.strategy(),request==null || request.config()==null?document.getChunkConfig():request.config());
+        var result=chunker.splitDocument(extractions.extract(document,false).document(),config.options());
+        var source=new com.documind.doc.parser.SourceIndex(result.document());
+        java.util.function.Function<com.documind.doc.chunk.blockaware.DocumentChunkingService.Slice,PreviewSlice> view=row->new PreviewSlice(row.content(),row.start(),row.end(),row.contextHeader(),row.parentIndex(),row.contextBody(),source.locators(row.start(),row.end()));
+        return Results.success(new ChunkPreview(result.slices().stream().limit(200).map(view).toList(),result.parents().stream().limit(200).map(view).toList(),result.slices().size(),result.parents().size(),result.diagnostics()));
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.documind.kb.service.impl.DocumentPostprocessingService postprocessing;
+    @GetMapping("/knowledge-base/docs/{docId}/enrichment-jobs")
+    public Result<java.util.List<java.util.Map<String,Object>>> enrichmentJobs(@PathVariable String docId){documentService.get(docId);return Results.success(postprocessing.status(docId));}
+
+    /** Inspect extraction independently of chunking and embedding. */
+    @PostMapping("/knowledge-base/docs/{docId}/parse")
+    public Result<com.documind.kb.service.impl.KnowledgeDocumentExtractionService.View> parse(
+            @PathVariable String docId, @RequestParam(defaultValue="false") boolean force) {
+        documentService.get(docId);
+        var document = documents.selectById(docId);
+        if (document == null) throw new com.documind.foundation.exceptions.ClientException("文档不存在");
+        if (force && ("running".equals(document.getStatus()) || "finalizing".equals(document.getStatus()))) throw new com.documind.foundation.exceptions.ClientException("处理中的文档暂不能重新提取");
+        return Results.success(extractions.extract(document, force));
+    }
+
+    @GetMapping("/knowledge-base/docs/{docId}/extractions/{extractionId}/assets/{assetId}")
+    public void asset(@PathVariable String docId, @PathVariable String extractionId,
+                      @PathVariable String assetId, HttpServletResponse response) throws Exception {
+        documentService.get(docId);
+        var asset = extractions.asset(docId, extractionId, assetId);
+        response.setContentType(asset.mimeType());
+        response.setHeader("X-Content-Type-Options", "nosniff");
+        response.setHeader("Content-Security-Policy", "sandbox; default-src 'none'");
+        response.setHeader("Cache-Control", "private, no-store");
+        response.getOutputStream().write(asset.content());
     }
 
     /**

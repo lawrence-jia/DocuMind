@@ -56,6 +56,16 @@ const CHART_COLOR_VARS: CSSProperties = {
   ["--chart-neutral" as string]: "#74776c"
 };
 
+const DARK_CHART_COLOR_VARS: CSSProperties = {
+  ["--chart-brand" as string]: "#5caa85",
+  ["--chart-primary" as string]: "#3987e5",
+  ["--chart-success" as string]: "#199e70",
+  ["--chart-warning" as string]: "#d95926",
+  ["--chart-danger" as string]: "#e66767",
+  ["--chart-info" as string]: "#3987e5",
+  ["--chart-neutral" as string]: "#a0b3a4"
+};
+
 const TONE_STROKE: Record<ChartTone, string> = {
   brand: "var(--chart-brand)",
   primary: "var(--chart-primary)",
@@ -82,14 +92,14 @@ const CHART_THEME = {
   dark: {
     grid: "rgba(148,163,184,0.12)",
     axis: "rgba(148,163,184,0.35)",
-    label: "#74776c",
-    legend: "#94a3b8",
+    label: "var(--text-tertiary)",
+    legend: "var(--text-secondary)",
     hoverLine: "rgba(148,163,184,0.45)",
-    pointStroke: "#0f172a",
-    tooltipBg: "rgba(15,23,42,0.95)",
-    tooltipBorder: "rgba(71,85,105,0.65)",
-    tooltipText: "#e2e8f0",
-    tooltipSecondary: "#94a3b8"
+    pointStroke: "var(--bg-primary)",
+    tooltipBg: "var(--bg-primary)",
+    tooltipBorder: "var(--border-default)",
+    tooltipText: "var(--text-primary)",
+    tooltipSecondary: "var(--text-tertiary)"
   }
 } as const;
 
@@ -483,7 +493,7 @@ export function SimpleLineChart({
   });
 
   return (
-    <div ref={containerRef} className="dashboard-line-chart relative w-full" style={CHART_COLOR_VARS}>
+    <div ref={containerRef} className="dashboard-line-chart relative w-full" style={theme === "dark" ? DARK_CHART_COLOR_VARS : CHART_COLOR_VARS}>
       <div className="mb-2 flex flex-wrap items-center gap-3 text-xs" style={{ color: palette.legend }}>
         {normalizedSeries.map((item) => (
           <div key={item.name} className="inline-flex min-w-0 max-w-full items-start gap-1.5">

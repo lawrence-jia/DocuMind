@@ -68,7 +68,7 @@ public class UserContextInterceptor implements HandlerInterceptor {
         // 先注销当前无效会话，再抛干净的业务异常，避免对 null 调方法导致 NPE 泄漏成 500。
         if (user == null) {
             StpUtil.logout();  // 注销当前会话
-            throw new ClientException("账号不存在或已注销");
+            throw new com.documind.foundation.exceptions.UnauthenticatedException();
         }
         UserContext.set(
                 LoginUser.builder()

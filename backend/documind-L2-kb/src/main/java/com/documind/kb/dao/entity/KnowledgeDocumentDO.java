@@ -30,6 +30,10 @@ public class KnowledgeDocumentDO {
      */
     private String docName;
 
+    private String parserEngine;
+    @TableField(typeHandler = JsonbTypeHandler.class)
+    private String parserConfig;
+
     /**
      * 来源类型：file / url
      */
@@ -74,6 +78,8 @@ public class KnowledgeDocumentDO {
      * 文件大小（单位字节）
      */
     private Long fileSize;
+
+    private String fileHash;
 
     /**
      * 处理模式：chunk / pipeline
@@ -135,4 +141,12 @@ public class KnowledgeDocumentDO {
      */
     @TableLogic
     private Integer deleted;
+    @com.baomidou.mybatisplus.annotation.TableField(typeHandler=com.documind.foundation.database.JsonbTypeHandler.class)
+    private String chunkingDiagnostics;
+    private String processingStage;
+    private Integer pendingSubtasksCount;
+    private String summary;
+    @com.baomidou.mybatisplus.annotation.TableField(typeHandler=com.documind.foundation.database.JsonbTypeHandler.class) private String processingErrors;
+    @com.baomidou.mybatisplus.annotation.TableField(typeHandler=com.documind.foundation.database.JsonbTypeHandler.class) private String summaryProfile;
+    @com.baomidou.mybatisplus.annotation.TableField(typeHandler=com.documind.foundation.database.JsonbTypeHandler.class) private String processingConfig;
 }

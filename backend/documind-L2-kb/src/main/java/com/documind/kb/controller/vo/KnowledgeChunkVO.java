@@ -33,6 +33,16 @@ public class KnowledgeChunkVO {
      * 分块正文内容
      */
     private String content;
+    private Integer startOffset;
+    private Integer endOffset;
+    private String contextHeader;
+    private String contextBody;
+    private String sourceLocators;
+    private String chunkType;
+    private String parentChunkId;
+    private String imageRef;
+    private Long parseVersion;
+    private String preChunkId,nextChunkId,relationChunks,evidenceChunkIds,indexContent;
 
     /**
      * 内容哈希（用于幂等/去重）

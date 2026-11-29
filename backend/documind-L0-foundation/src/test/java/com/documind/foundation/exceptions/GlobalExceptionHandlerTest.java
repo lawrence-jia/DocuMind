@@ -9,6 +9,18 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 class GlobalExceptionHandlerTest {
+    @Test void authenticationAndAuthorizationHaveDistinctStatusesAndCodes() {
+        var handler = new GlobalExceptionHandler();
+        var request = mock(HttpServletRequest.class);
+        when(request.getMethod()).thenReturn("GET");
+        when(request.getRequestURI()).thenReturn("/user/me");
+        var expired = handler.unauthenticated();
+        assertEquals(HttpStatus.UNAUTHORIZED, expired.getStatusCode());
+        assertEquals("A000401", expired.getBody().getCode());
+        var forbidden = handler.notRoleException(request, mock(cn.dev33.satoken.exception.NotRoleException.class));
+        assertEquals(HttpStatus.FORBIDDEN, forbidden.getStatusCode());
+        assertEquals("A000403", forbidden.getBody().getCode());
+    }
     @Test void missingEndpointReturns404InsteadOfGeneric200Failure() throws Exception {
         var request = mock(HttpServletRequest.class);
         when(request.getMethod()).thenReturn("GET");

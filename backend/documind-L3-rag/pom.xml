@@ -11,6 +11,7 @@
     <name>documind-L3-rag</name>
     <description>L3 RAG - Retrieval, prompt and conversation lifecycle</description>
     <dependencies>
+        <dependency><groupId>com.documind</groupId><artifactId>documind-L1-identity</artifactId></dependency>
         <dependency>
             <groupId>com.documind</groupId>
             <artifactId>documind-L0-foundation</artifactId>

@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.documind.kb.dao.mapper.KnowledgeDocumentMapper">
+    <resultMap id="source" type="com.documind.kb.dao.mapper.KnowledgeDocumentMapper$SourceRow">
+        <constructor>
+            <arg column="kb_id" javaType="string"/>
+            <arg column="id" javaType="string"/>
+            <arg column="doc_name" javaType="string"/>
+            <arg column="file_type" javaType="string"/>
+        </constructor>
+    </resultMap>
+
+    <select id="findEligibleSources" resultMap="source">
+        SELECT d.kb_id, d.id, d.doc_name, d.file_type
+        FROM t_knowledge_document d
+        JOIN t_knowledge_base kb ON kb.id = d.kb_id
+        WHERE kb.id = #{kbId} AND kb.collection_name = #{collectionName}
+          AND kb.deleted = 0 AND kb.init_status = 'ready'
+          AND d.deleted = 0 AND d.enabled = 1
+          AND EXISTS (
+              SELECT 1 FROM t_knowledge_chunk c
+              WHERE c.doc_id = d.id AND c.kb_id = d.kb_id AND c.deleted = 0 AND c.enabled = 1
+          )
+          AND NOT EXISTS (
+              SELECT 1 FROM t_knowledge_chunk c
+              WHERE c.doc_id = d.id AND c.kb_id = d.kb_id AND c.deleted = 0 AND COALESCE(c.enabled, 0) &lt;> 1
+          )
+          AND d.id IN
+          <foreach collection="docIds" item="docId" open="(" separator="," close=")">#{docId}</foreach>
+    </select>
+</mapper>

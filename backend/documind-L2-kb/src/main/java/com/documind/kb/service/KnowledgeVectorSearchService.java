@@ -15,6 +15,18 @@ public interface KnowledgeVectorSearchService {
      */
     List<Hit> search(String collectionName, float[] queryVector, int topK);
 
-    /** distance 越小越相似；chunkId 是关系表与向量表共用的分块 ID。 */
-    record Hit(String chunkId, String docId, String kbId, String content, double distance, String docName, String fileType) {}
+    /** Sparse rank is independent of cosine distance. */
+    default List<Hit> searchKeywords(String collectionName,String question,int topK){return List.of();}
+    /** Native graph entity matches return original chunks with source coordinates. */
+    default List<Hit> searchEntities(String collectionName, String question, int topK) { return List.of(); }
+    /** Wiki may guide recall to valid source chunks, which supply the answer evidence. */
+    default List<Hit> searchWikiSources(String collectionName, String question, int topK) { return List.of(); }
+    /** Called only after ranking; returns current, scoped source bodies and provenance. */
+    default List<Hit> expand(String collectionName,List<Hit> ranked){return ranked;}
+
+    record Hit(String chunkId,String docId,String kbId,String content,Double distance,String docName,String fileType,
+               List<java.util.Map<String,Object>> sourceLocators,String sourceType,Double score,List<String> matchedChunkIds,List<String> contextChunkIds) {
+        public Hit(String chunkId,String docId,String kbId,String content,double distance,String docName,String fileType,List<java.util.Map<String,Object>> sourceLocators){this(chunkId,docId,kbId,content,distance,docName,fileType,sourceLocators,"vector",null,List.of(chunkId),List.of(chunkId));}
+        public Hit(String chunkId,String docId,String kbId,String content,double distance,String docName,String fileType){this(chunkId,docId,kbId,content,distance,docName,fileType,List.of());}
+    }
 }

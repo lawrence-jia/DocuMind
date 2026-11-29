@@ -5,6 +5,9 @@ import lombok.Data;
 @Data
 public class KnowledgeDocumentUploadDTO {
 
+    private String parserEngine;
+    private String parserConfig;
+
     /**
      * 来源类型：file / url
      */

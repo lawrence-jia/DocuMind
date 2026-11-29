@@ -16,6 +16,11 @@
     <description>L1 Identity - Authentication &amp; user management</description>
 
     <dependencies>
+        <!-- 只复用密码哈希，不引入 Spring Security 的 Web 过滤链。 -->
+        <dependency>
+            <groupId>org.springframework.security</groupId>
+            <artifactId>spring-security-crypto</artifactId>
+        </dependency>
         <!-- 依赖 foundation 工具库 -->
         <dependency>
             <groupId>com.documind</groupId>

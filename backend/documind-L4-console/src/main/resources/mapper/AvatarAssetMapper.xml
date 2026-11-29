@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.documind.console.dao.mapper.AvatarAssetMapper">
+    <insert id="insertAsset">
+        INSERT INTO t_user_avatar_asset (object_key, user_id, public_url)
+        VALUES (#{key}, #{userId}, #{url})
+    </insert>
+
+    <select id="lockOldUnreferencedAsset" resultType="string">
+        SELECT a.object_key
+        FROM t_user_avatar_asset a
+        WHERE a.create_time &lt; CURRENT_TIMESTAMP - INTERVAL '24 hours'
+          AND NOT EXISTS (
+              SELECT 1 FROM t_user u
+              WHERE u.deleted = 0 AND (u.avatar_key = a.object_key OR u.avatar = a.public_url)
+          )
+        ORDER BY a.create_time
+        LIMIT 1 FOR UPDATE OF a SKIP LOCKED
+    </select>
+
+    <delete id="deleteAsset">
+        DELETE FROM t_user_avatar_asset WHERE object_key = #{key}
+    </delete>
+</mapper>

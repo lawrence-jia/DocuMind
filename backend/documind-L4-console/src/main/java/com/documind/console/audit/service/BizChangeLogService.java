@@ -22,6 +22,7 @@ import com.documind.console.audit.controller.request.BizChangeLogPageRequest;
 import com.documind.console.audit.controller.vo.BizChangeLogVO;
 
 public interface BizChangeLogService {
+    byte[] export(BizChangeLogPageRequest requestParam);
 
     IPage<BizChangeLogVO> page(BizChangeLogPageRequest requestParam);
 

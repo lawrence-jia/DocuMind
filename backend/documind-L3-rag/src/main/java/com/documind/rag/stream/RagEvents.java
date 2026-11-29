@@ -7,7 +7,8 @@ import java.util.List;
 public final class RagEvents {
     private RagEvents() { }
     public static final String META = "meta", MESSAGE = "message", SOURCES = "sources",
-            FINISH = "finish", ERROR = "error", CANCEL = "cancel";
+            PROGRESS = "progress", FINISH = "finish", ERROR = "error", CANCEL = "cancel";
+    public record Progress(String stage) { }
     public record Meta(String conversationId, String taskId, String messageId) { }
     public record Delta(String type, String delta) {
         public static Delta response(String text) { return new Delta("response", text); }

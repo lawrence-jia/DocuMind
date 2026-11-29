@@ -35,7 +35,7 @@ public class ChunkEmbeddingService {
             return Collections.emptyList();
         }
 
-        List<String> texts = chunkItems.stream().map(ChunkItem::content).toList();
+        List<String> texts = chunkItems.stream().map(item->item.embeddingText()==null?item.content():item.embeddingText()).toList();
         List<List<Float>> vectors = embeddingService.embedBatch(texts, embeddingModel);
 
         if (vectors == null || vectors.size() != chunkItems.size()) {
@@ -79,6 +79,9 @@ public class ChunkEmbeddingService {
             String chunkId,
             int index,
             String content,
-            Map<String, Object> metadata
-    ) {}
+            Map<String, Object> metadata,
+            String embeddingText
+    ) {
+        public ChunkItem(String chunkId,int index,String content,Map<String,Object> metadata){this(chunkId,index,content,metadata,null);}
+    }
 }

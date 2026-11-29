@@ -33,11 +33,9 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger
 } from "@/components/ui/dropdown-menu";
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { AccountSettingsDialog } from "@/components/layout/AccountSettingsDialog";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
-import { toast } from "sonner";
-import { changePassword } from "@/services/userService";
 import {
   getKnowledgeBases,
   searchKnowledgeDocuments,
@@ -109,18 +107,18 @@ const menuGroups: MenuGroup[] = [
       {
         id: "ingestion",
         path: "/admin/ingestion",
-        label: "数据通道",
+        label: "数据通道（未开放）",
         icon: Upload,
         children: [
           {
             path: "/admin/ingestion",
-            label: "流水线管理",
+            label: "流水线管理（未开放）",
             icon: FolderKanban,
             search: "?tab=pipelines"
           },
           {
             path: "/admin/ingestion",
-            label: "流水线任务",
+            label: "流水线任务（未开放）",
             icon: ClipboardList,
             search: "?tab=tasks"
           }
@@ -133,7 +131,7 @@ const menuGroups: MenuGroup[] = [
       },
       {
         path: "/admin/traces",
-        label: "链路追踪",
+        label: "链路追踪（未开放）",
         icon: Workflow
       },
       {
@@ -191,18 +189,13 @@ export function AdminLayout() {
   const drawerRef = useRef<HTMLElement>(null);
   const closeMobile = useCallback(() => setMobileOpen(false), []);
   useDrawerFocus(mobileOpen, drawerRef, closeMobile);
-  const [passwordOpen, setPasswordOpen] = useState(false);
-  const [passwordSubmitting, setPasswordSubmitting] = useState(false);
-  const [passwordForm, setPasswordForm] = useState({
-    currentPassword: "",
-    newPassword: "",
-    confirmPassword: ""
-  });
+  const [accountMode, setAccountMode] = useState<"profile" | "password" | "preferences" | null>(null);
   const [openGroups, setOpenGroups] = useState<Record<string, boolean>>({ ingestion: true, intent: true });
   const [kbQuery, setKbQuery] = useState("");
   const [kbOptions, setKbOptions] = useState<KnowledgeBase[]>([]);
   const [docOptions, setDocOptions] = useState<KnowledgeDocumentSearchItem[]>([]);
   const [searchLoading, setSearchLoading] = useState(false);
+  const [searchError,setSearchError]=useState("");
   const [searchFocused, setSearchFocused] = useState(false);
   const blurTimeoutRef = useRef<number | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
@@ -212,7 +205,7 @@ export function AdminLayout() {
 
   const handleLogout = async () => {
     await logout();
-    navigate("/login");
+    if (!useAuthStore.getState().isAuthenticated) navigate("/login");
   };
 
   useEffect(() => {
@@ -227,7 +220,7 @@ export function AdminLayout() {
 
     let active = true;
     const handle = window.setTimeout(() => {
-      setSearchLoading(true);
+      setSearchLoading(true);setSearchError("");
       Promise.all([
         getKnowledgeBases(1, 6, keyword),
         searchKnowledgeDocuments(keyword, 6)
@@ -238,6 +231,7 @@ export function AdminLayout() {
           setDocOptions(docData || []);
         })
         .catch(() => {
+          if(active)setSearchError("搜索暂时不可用，请稍后重试");
           if (active) {
             setKbOptions([]);
             setDocOptions([]);
@@ -295,9 +289,9 @@ export function AdminLayout() {
       const searchParams = new URLSearchParams(location.search);
       const tab = searchParams.get("tab");
       if (tab === "tasks") {
-        items.push({ label: "流水线任务" });
+        items.push({ label: "流水线任务（未开放）" });
       } else if (tab === "pipelines") {
-        items.push({ label: "流水线管理" });
+        items.push({ label: "流水线管理（未开放）" });
       }
     }
 
@@ -330,31 +324,6 @@ export function AdminLayout() {
       intent: prev.intent || isIntentActive
     }));
   }, [isIngestionActive, isIntentActive]);
-
-  const handlePasswordSubmit = async () => {
-    if (!passwordForm.currentPassword || !passwordForm.newPassword) {
-      toast.error("请输入当前密码和新密码");
-      return;
-    }
-    if (passwordForm.newPassword !== passwordForm.confirmPassword) {
-      toast.error("两次输入的新密码不一致");
-      return;
-    }
-    try {
-      setPasswordSubmitting(true);
-      await changePassword({
-        currentPassword: passwordForm.currentPassword,
-        newPassword: passwordForm.newPassword
-      });
-      toast.success("密码已更新");
-      setPasswordOpen(false);
-      setPasswordForm({ currentPassword: "", newPassword: "", confirmPassword: "" });
-    } catch (error) {
-      toast.error((error as Error).message || "修改密码失败");
-    } finally {
-      setPasswordSubmitting(false);
-    }
-  };
 
   const handleSearchSelect = (kb: KnowledgeBase) => {
     searchInputRef.current?.blur();
@@ -601,7 +570,7 @@ export function AdminLayout() {
                 <Menu className="h-5 w-5" />
               </Button>
               <div className="admin-topbar-search">
-                <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
                 <Input
                   ref={searchInputRef}
                   value={kbQuery}
@@ -625,8 +594,9 @@ export function AdminLayout() {
                     className="admin-topbar-suggest"
                     onMouseDown={(event) => event.preventDefault()}
                   >
+                    {searchError?<div role="alert" className="admin-topbar-suggest-item text-destructive">{searchError}</div>:null}
                     {searchLoading && kbOptions.length === 0 && docOptions.length === 0 ? (
-                      <div className="admin-topbar-suggest-item text-slate-400">搜索中...</div>
+                      <div className="admin-topbar-suggest-item text-muted-foreground">搜索中...</div>
                     ) : null}
                     {kbOptions.length > 0 ? (
                       <div className="admin-topbar-suggest-section">
@@ -641,8 +611,8 @@ export function AdminLayout() {
                             }}
                             className="admin-topbar-suggest-item"
                           >
-                            <span className="font-medium text-slate-900">{kb.name}</span>
-                            <span className="text-xs text-slate-400">
+                            <span className="font-medium text-foreground">{kb.name}</span>
+                            <span className="text-xs text-muted-foreground">
                               {kb.collectionName || "未设置 Collection"}
                             </span>
                           </button>
@@ -662,16 +632,16 @@ export function AdminLayout() {
                             }}
                             className="admin-topbar-suggest-item"
                           >
-                            <span className="font-medium text-slate-900">{doc.docName}</span>
-                            <span className="text-xs text-slate-400">
+                            <span className="font-medium text-foreground">{doc.docName}</span>
+                            <span className="text-xs text-muted-foreground">
                               {doc.kbName || `知识库 ${doc.kbId}`}
                             </span>
                           </button>
                         ))}
                       </div>
                     ) : null}
-                    {!searchLoading && kbOptions.length === 0 && docOptions.length === 0 ? (
-                      <div className="admin-topbar-suggest-item text-slate-400">暂无匹配结果</div>
+                    {!searchLoading && !searchError && kbOptions.length === 0 && docOptions.length === 0 ? (
+                      <div className="admin-topbar-suggest-item text-muted-foreground">暂无匹配结果</div>
                     ) : null}
                   </div>
                 ) : null}
@@ -690,24 +660,26 @@ export function AdminLayout() {
                 <DropdownMenuTrigger asChild>
                   <button
                     type="button"
-                    className="flex items-center gap-2 rounded-lg p-1.5 text-[13px] text-slate-600 hover:bg-muted"
+                    className="flex items-center gap-2 rounded-lg p-1.5 text-[13px] text-muted-foreground hover:bg-muted"
                     aria-label="用户菜单"
                   >
                     <Avatar
                       name={user?.username || "管理员"}
                       src={showAvatar ? avatarUrl : undefined}
-                      className="h-8 w-8 border-slate-200 bg-brand-50 text-xs font-semibold text-brand-600"
+                      className="h-8 w-8 border-border bg-brand-50 text-xs font-semibold text-brand-600"
                     />
                     <span className="hidden sm:inline">{user?.username || "管理员"}</span>
-                    <ChevronDown className="h-4 w-4 text-slate-400" />
+                    <ChevronDown className="h-4 w-4 text-muted-foreground" />
                   </button>
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="end" sideOffset={8} className="w-44">
-                  <div className="px-3 py-2 text-xs text-slate-500">
+                  <div className="px-3 py-2 text-xs text-muted-foreground">
                     {user?.username || "管理员"} · {roleLabel}
                   </div>
                   <DropdownMenuSeparator />
-                  <DropdownMenuItem onClick={() => setPasswordOpen(true)}>
+                  <DropdownMenuItem onClick={() => setAccountMode("preferences")}>外观与偏好</DropdownMenuItem>
+                  <DropdownMenuItem onClick={() => setAccountMode("profile")}>个人资料</DropdownMenuItem>
+                  <DropdownMenuItem onClick={() => setAccountMode("password")}>
                     <KeyRound className="mr-2 h-4 w-4" />
                     修改密码
                   </DropdownMenuItem>
@@ -731,7 +703,7 @@ export function AdminLayout() {
                     {item.to && !isLast ? (
                       <Link to={item.to}>{item.label}</Link>
                     ) : (
-                      <span className={isLast ? "text-slate-700" : undefined}>{item.label}</span>
+                      <span className={isLast ? "text-foreground" : undefined}>{item.label}</span>
                     )}
                     {!isLast && <span>/</span>}
                   </span>
@@ -743,65 +715,7 @@ export function AdminLayout() {
         </div>
       </div>
 
-      <Dialog
-        open={passwordOpen}
-        onOpenChange={(open) => {
-          setPasswordOpen(open);
-          if (!open) {
-            setPasswordForm({ currentPassword: "", newPassword: "", confirmPassword: "" });
-          }
-        }}
-      >
-        <DialogContent className="sm:max-w-[420px]">
-          <DialogHeader>
-            <DialogTitle>修改密码</DialogTitle>
-            <DialogDescription>请输入当前密码与新密码</DialogDescription>
-          </DialogHeader>
-          <div className="space-y-3">
-            <div className="space-y-2">
-              <label className="text-sm font-medium text-slate-700">当前密码</label>
-              <Input
-                type="password"
-                value={passwordForm.currentPassword}
-                onChange={(event) => setPasswordForm((prev) => ({ ...prev, currentPassword: event.target.value }))}
-                placeholder="请输入当前密码"
-                name="current-password"
-                autoComplete="current-password"
-              />
-            </div>
-            <div className="space-y-2">
-              <label className="text-sm font-medium text-slate-700">新密码</label>
-              <Input
-                type="password"
-                value={passwordForm.newPassword}
-                onChange={(event) => setPasswordForm((prev) => ({ ...prev, newPassword: event.target.value }))}
-                placeholder="请输入新密码"
-                name="new-password"
-                autoComplete="new-password"
-              />
-            </div>
-            <div className="space-y-2">
-              <label className="text-sm font-medium text-slate-700">确认新密码</label>
-              <Input
-                type="password"
-                value={passwordForm.confirmPassword}
-                onChange={(event) => setPasswordForm((prev) => ({ ...prev, confirmPassword: event.target.value }))}
-                placeholder="再次输入新密码"
-                name="confirm-new-password"
-                autoComplete="new-password"
-              />
-            </div>
-          </div>
-          <DialogFooter>
-            <Button variant="outline" onClick={() => setPasswordOpen(false)}>
-              取消
-            </Button>
-            <Button onClick={handlePasswordSubmit} disabled={passwordSubmitting}>
-              {passwordSubmitting ? "保存中..." : "保存"}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+      <AccountSettingsDialog mode={accountMode} onClose={() => setAccountMode(null)} />
     </div>
   );
 }

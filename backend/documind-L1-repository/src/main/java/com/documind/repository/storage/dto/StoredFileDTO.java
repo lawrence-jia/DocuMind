@@ -23,6 +23,8 @@ public class StoredFileDTO implements Serializable {
 
     private String detectedType;
 
+    private String contentHash;
+
     private String mimeType;
 
     private  Long size;

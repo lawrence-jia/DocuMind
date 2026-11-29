@@ -57,6 +57,12 @@ public class UserController {
      *
      * @return 当前登录用户基本信息
      */
+    @PutMapping("/user/preferences")
+    public Result<CurrentUserVO> preferences(@RequestBody com.documind.identity.controller.dto.UserPreferences request) {
+        UserContext.requireUser();userService.updatePreferences(request);
+        return Results.success(userService.currentProfile());
+    }
+
     @PutMapping("/user/me")
     public Result<Void> updateProfile(@RequestBody com.documind.identity.controller.dto.ProfileUpdateDTO request) {
         UserContext.requireUser();
@@ -66,13 +72,7 @@ public class UserController {
 
     @GetMapping("/user/me")
     public Result<CurrentUserVO> currentUser() {
-        LoginUser user = UserContext.requireUser();
-        return Results.success(new CurrentUserVO(
-                user.getUserId(),
-                user.getUsername(),
-                user.getRole(),
-                user.getAvatar()
-        ));
+        return Results.success(userService.currentProfile());
     }
 
     /**

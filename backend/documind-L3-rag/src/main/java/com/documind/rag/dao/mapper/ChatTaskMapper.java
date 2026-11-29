@@ -6,13 +6,16 @@ import org.apache.ibatis.annotations.*;
 import java.util.List;
 
 public interface ChatTaskMapper extends BaseMapper<ChatTaskDO> {
-    @Select("SELECT * FROM t_chat_task WHERE user_id=#{userId} AND request_id=#{requestId}")
+    String TASK_COLUMNS = "id, user_id, conversation_id, request_id, request_fingerprint, kb_id, user_message_id, " +
+            "assistant_message_id, status, error_code, error_message, deadline_at, finished_at, create_time, update_time";
+
+    @Select("SELECT " + TASK_COLUMNS + " FROM t_chat_task WHERE user_id=#{userId} AND request_id=#{requestId}")
     ChatTaskDO findRequest(@Param("userId") String userId, @Param("requestId") String requestId);
 
-    @Select("SELECT * FROM t_chat_task WHERE user_id=#{userId} AND id=#{taskId}")
+    @Select("SELECT " + TASK_COLUMNS + " FROM t_chat_task WHERE user_id=#{userId} AND id=#{taskId}")
     ChatTaskDO findOwned(@Param("userId") String userId, @Param("taskId") String taskId);
 
-    @Select("SELECT * FROM t_chat_task WHERE status='RUNNING' AND deadline_at<=clock_timestamp() " +
+    @Select("SELECT " + TASK_COLUMNS + " FROM t_chat_task WHERE status='RUNNING' AND deadline_at<=clock_timestamp() " +
             "ORDER BY deadline_at, id LIMIT 200")
     List<ChatTaskDO> expired();
 

@@ -22,6 +22,9 @@ public class KnowledgeDocumentVO {
      */
     private String docName;
 
+    private String parserEngine;
+    private String parserConfig;
+
     /**
      * 来源类型
      */
@@ -66,6 +69,8 @@ public class KnowledgeDocumentVO {
      * 文件大小（字节）
      */
     private Long fileSize;
+
+    private String fileHash;
 
     /**
      * 分块策略
@@ -120,4 +125,9 @@ public class KnowledgeDocumentVO {
      * 仅查询时填充，不持久化。重新分块会将该状态清零
      */
     private Boolean chunksEdited;
+    private String chunkingDiagnostics;
+    private String processingStage;
+    private Integer pendingSubtasksCount;
+    private String summary;
+    private String processingErrors,summaryProfile;
 }

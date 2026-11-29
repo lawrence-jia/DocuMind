@@ -12,6 +12,9 @@ public enum DocumentStatus {
      * 文档待处理
      */
     PENDING("pending"),
+    FINALIZING("finalizing"),
+    COMPLETED("completed"),
+    CANCELLED("cancelled"),
 
     /**
      * 文档处理中

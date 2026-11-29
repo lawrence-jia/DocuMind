@@ -21,6 +21,9 @@ public class IntentRoutingService {
 
     public Decision route(List<String> selected, List<String> questions, String question,
                           Function<ChatRequest,String> model, String modelId) {
+        if (selected.size() > 1)
+            return new Decision(null, null, selected.stream().distinct()
+                    .map(id -> new Target(id, questions, 0)).toList(), "");
         var allowed = selected.isEmpty() ? catalog.listReady()
                 : selected.stream().map(catalog::requireReady).toList();
         var byCollection = allowed.stream().collect(Collectors.toMap(KnowledgeBaseCatalog.Scope::collectionName, x -> x));

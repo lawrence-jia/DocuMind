@@ -58,7 +58,7 @@ export function Sidebar({ isOpen, onClose }: SidebarProps) {
   useDrawerFocus(isOpen, drawerRef, onClose);
   const navigate = useNavigate();
   const { user, logout } = useAuthStore();
-  const [accountMode, setAccountMode] = React.useState<"profile" | "password" | null>(null);
+  const [accountMode, setAccountMode] = React.useState<"profile" | "password" | "preferences" | null>(null);
   const [query, setQuery] = React.useState("");
   const [renamingId, setRenamingId] = React.useState<string | null>(null);
   const [renameValue, setRenameValue] = React.useState("");
@@ -186,7 +186,7 @@ export function Sidebar({ isOpen, onClose }: SidebarProps) {
         </div>
         <div className="space-y-2 pb-6">
           <button type="button"
-            className="flex h-10 w-full items-center gap-2.5 rounded-lg border border-border bg-white/70 px-3 text-[13px] font-medium transition-colors hover:border-brand-300 hover:bg-white"
+            className="flex h-10 w-full items-center gap-2.5 rounded-lg border border-border bg-card/70 px-3 text-[13px] font-medium transition-colors hover:border-brand-300 hover:bg-card"
             onClick={() => {
               createSession().catch(() => null);
               navigate("/chat");
@@ -195,13 +195,13 @@ export function Sidebar({ isOpen, onClose }: SidebarProps) {
             <Plus className="h-4 w-4 text-brand-700" />新建对话
           </button>
           <div className="relative">
-            <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+            <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
             <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="搜索对话"
               aria-label="搜索对话"
-              className="h-9 w-full rounded-lg border border-transparent bg-transparent pl-9 pr-3 text-[13px] placeholder:text-muted-foreground focus:border-brand-300 focus:bg-white focus:outline-none" />
+              className="h-9 w-full rounded-lg border border-transparent bg-transparent pl-9 pr-3 text-[13px] placeholder:text-muted-foreground focus:border-brand-300 focus:bg-card focus:outline-none" />
           </div>
           {user?.role === "admin" ? (
-            <button type="button" className="flex h-9 w-full items-center gap-2.5 rounded-lg px-3 text-[13px] text-slate-600 transition-colors hover:bg-[#E8E9E2]"
+            <button type="button" className="flex h-9 w-full items-center gap-2.5 rounded-lg px-3 text-[13px] text-muted-foreground transition-colors hover:bg-accent"
               onClick={() => { window.open("/admin", "_blank"); onClose(); }}>
               <Settings className="h-4 w-4" />知识管理
               <span className="ml-auto text-[10px] text-muted-foreground">工作台</span>
@@ -212,14 +212,14 @@ export function Sidebar({ isOpen, onClose }: SidebarProps) {
           <div className="h-full overflow-y-auto sidebar-scroll">
             {sessions.length === 0 && (!sessionsLoaded || isLoading) ? (
               <div
-                className="flex h-full items-center justify-center text-[#74776C]"
+                className="flex h-full items-center justify-center text-muted-foreground"
                 style={{ fontFamily: sessionTitleFont }}
               >
                 <Loading label="加载会话中" />
               </div>
             ) : filteredSessions.length === 0 ? (
               <div
-                className="flex h-full flex-col items-center justify-center text-[#74776C]"
+                className="flex h-full flex-col items-center justify-center text-muted-foreground"
                 style={{ fontFamily: sessionTitleFont }}
               >
                 <MessageSquare className="h-7 w-7 opacity-50" />
@@ -229,7 +229,7 @@ export function Sidebar({ isOpen, onClose }: SidebarProps) {
               <div>
                 {groupedSessions.map((group, index) => (
                   <div key={group.label} className={cn("flex flex-col", index === 0 ? "mt-0" : "mt-4")}>
-                    <p className="mb-1.5 pl-3 text-[12px] font-normal leading-[18px] text-[#74776C]">
+                    <p className="mb-1.5 pl-3 text-[12px] font-normal leading-[18px] text-muted-foreground">
                       {group.label}
                     </p>
                     {group.items.map((session) => (
@@ -238,8 +238,8 @@ export function Sidebar({ isOpen, onClose }: SidebarProps) {
                         className={cn(
                           "session-entry group my-[1px] flex min-h-[40px] cursor-pointer items-center justify-between gap-2 rounded-lg px-3 py-2 text-[14px] leading-[22px] transition-colors duration-200",
                           currentSessionId === session.id
-                            ? "bg-[#E4EDE3] text-[#294D41]"
-                            : "text-[#363A32] hover:bg-[#F0EFEB]"
+                            ? "bg-accent text-[var(--accent-secondary)]"
+                            : "text-foreground hover:bg-secondary"
                         )}
                         role="button"
                         tabIndex={0}
@@ -279,7 +279,7 @@ export function Sidebar({ isOpen, onClose }: SidebarProps) {
                             onBlur={() => {
                               commitRename().catch(() => null);
                             }}
-                            className="h-6 flex-1 rounded-md border border-[#DEDFD6] bg-white px-2 text-[14px] leading-[22px] text-[#363A32] focus:border-[#294D41] focus:outline-none"
+                            className="h-6 flex-1 rounded-md border border-border bg-card px-2 text-[14px] leading-[22px] text-foreground focus:border-[#294D41] focus:outline-none"
                           />
                         ) : (
                           <span className="min-w-0 flex-1 truncate font-normal">
@@ -291,9 +291,9 @@ export function Sidebar({ isOpen, onClose }: SidebarProps) {
                             <button
                               type="button"
                               className={cn(
-                                "flex h-6 w-6 items-center justify-center rounded text-[#5D6257] transition-opacity duration-150 hover:bg-[rgba(0,0,0,0.06)]",
+                                "flex h-6 w-6 items-center justify-center rounded text-muted-foreground transition-opacity duration-150 hover:bg-[rgba(0,0,0,0.06)]",
                                 currentSessionId === session.id
-                                  ? "pointer-events-auto opacity-100 text-[#294D41]"
+                                  ? "pointer-events-auto opacity-100 text-[var(--accent-secondary)]"
                                   : "opacity-100 sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100"
                               )}
                               onClick={(event) => event.stopPropagation()}
@@ -304,14 +304,14 @@ export function Sidebar({ isOpen, onClose }: SidebarProps) {
                           </DropdownMenuTrigger>
                           <DropdownMenuContent
                             align="start"
-                            className="min-w-[120px] rounded-lg border-0 bg-white p-0 py-1 shadow-[0_4px_16px_rgba(0,0,0,0.12)]"
+                            className="min-w-[120px] rounded-lg border-0 bg-card p-0 py-1 shadow-[0_4px_16px_rgba(0,0,0,0.12)]"
                           >
                             <DropdownMenuItem
                               onClick={(event) => {
                                 event.stopPropagation();
                                 startRename(session.id, session.title || "新对话");
                               }}
-                              className="px-4 py-2 text-[14px] text-[#363A32] focus:bg-[#F0EFEB] focus:text-[#363A32] data-[highlighted]:bg-[#F0EFEB] data-[highlighted]:text-[#363A32]"
+                              className="px-4 py-2 text-[14px] text-foreground focus:bg-secondary focus:text-foreground data-[highlighted]:bg-secondary data-[highlighted]:text-foreground"
                             >
                               <Pencil className="mr-2 h-4 w-4" />
                               重命名
@@ -324,7 +324,7 @@ export function Sidebar({ isOpen, onClose }: SidebarProps) {
                                   title: session.title || "新对话"
                                 });
                               }}
-                              className="px-4 py-2 text-[14px] text-[#B3473E] focus:bg-[#F0EFEB] focus:text-[#B3473E] data-[highlighted]:bg-[#F0EFEB] data-[highlighted]:text-[#B3473E]"
+                              className="px-4 py-2 text-[14px] text-[var(--error)] focus:bg-secondary focus:text-[var(--error)] data-[highlighted]:bg-secondary data-[highlighted]:text-[var(--error)]"
                             >
                               <Trash2 className="mr-2 h-4 w-4" />
                               删除
@@ -348,7 +348,7 @@ export function Sidebar({ isOpen, onClose }: SidebarProps) {
             <DropdownMenuTrigger asChild>
               <button
                 type="button"
-                className="flex w-full items-center gap-2 rounded-lg p-2 text-left transition-colors hover:bg-[#F0EFEB] data-[state=open]:bg-[#E8E9E2]"
+                className="flex w-full items-center gap-2 rounded-lg p-2 text-left transition-colors hover:bg-secondary data-[state=open]:bg-accent"
                 aria-label="用户菜单"
               >
                 <div className="flex h-8 w-8 items-center justify-center overflow-hidden rounded-full bg-[#356052] text-white">
@@ -363,17 +363,18 @@ export function Sidebar({ isOpen, onClose }: SidebarProps) {
                     <span className="text-sm font-medium">{avatarFallback}</span>
                   )}
                 </div>
-                <span className="flex-1 truncate text-sm font-medium text-[#262824]">
+                <span className="flex-1 truncate text-sm font-medium text-foreground">
                   {(() => {
                     const fallback = user?.username || user?.userId || "用户";
                     return /^\d+$/.test(fallback) ? "用户" : fallback;
                   })()}
                 </span>
-                <MoreHorizontal className="h-4 w-4 text-[#74776C]" />
+                <MoreHorizontal className="h-4 w-4 text-muted-foreground" />
               </button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="start" side="top" sideOffset={8} className="w-48">
-              <DropdownMenuItem onClick={() => setAccountMode("profile")}>个人资料</DropdownMenuItem>
+              <DropdownMenuItem onClick={() => setAccountMode("preferences")}>外观与偏好</DropdownMenuItem>
+                  <DropdownMenuItem onClick={() => setAccountMode("profile")}>个人资料</DropdownMenuItem>
               <DropdownMenuItem onClick={() => setAccountMode("password")}>修改密码</DropdownMenuItem>
               <DropdownMenuItem onClick={() => logout()} className="text-rose-600 focus:text-rose-600">
                 <LogOut className="mr-2 h-4 w-4" />

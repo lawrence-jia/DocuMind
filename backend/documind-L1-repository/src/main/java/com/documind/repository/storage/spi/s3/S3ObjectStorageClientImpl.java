@@ -27,6 +27,12 @@ import java.util.List;
 @ConditionalOnProperty(name = "rag.storage.type", havingValue = "s3", matchIfMissing = true)
 public class S3ObjectStorageClientImpl implements ObjectStorageClient {
 
+    @Override
+    public String presignGet(String bucket,String key,Duration validity) {
+        return s3Presigner.presignGetObject(request->request.signatureDuration(validity)
+            .getObjectRequest(software.amazon.awssdk.services.s3.model.GetObjectRequest.builder().bucket(bucket).key(key).build())).url().toString();
+    }
+
     private static final Duration PRESIGN_DURATION = Duration.ofMinutes(10);
     private static final int CONNECT_TIMEOUT_MS = 10_000;
     private static final int READ_TIMEOUT_MS = 60_000;
@@ -127,6 +133,18 @@ public class S3ObjectStorageClientImpl implements ObjectStorageClient {
                         .contentType(contentType)
                         .build(),
                 RequestBody.fromInputStream(content, size));
+    }
+
+    @Override
+    public void putAsset(String bucket,String key,byte[] bytes,String contentType,Duration timeout) {
+        s3Client.putObject(PutObjectRequest.builder().bucket(bucket).key(key).contentType(contentType)
+                .overrideConfiguration(o -> o.apiCallTimeout(timeout).apiCallAttemptTimeout(timeout)).build(),RequestBody.fromBytes(bytes));
+    }
+
+    @Override
+    public void deleteAsset(String bucket,String key,Duration timeout) {
+        s3Client.deleteObject(DeleteObjectRequest.builder().bucket(bucket).key(key)
+                .overrideConfiguration(o -> o.apiCallTimeout(timeout).apiCallAttemptTimeout(timeout)).build());
     }
 
     @Override

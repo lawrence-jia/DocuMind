@@ -1,19 +1,24 @@
 import * as React from "react";
 import { ArrowRight, Eye, EyeOff, Lock, User } from "lucide-react";
-import { useNavigate } from "react-router-dom";
+import { useLocation, useNavigate } from "react-router-dom";
 
 import { BrandMark } from "@/components/common/BrandMark";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Checkbox } from "@/components/ui/checkbox";
+import { safeLoginDestination } from "@/utils/authRedirect";
+import { useThemeStore } from "@/stores/themeStore";
+import type { ThemeMode } from "@/types/preferences";
 import { useAuthStore } from "@/stores/authStore";
 
 export function LoginPage() {
+  const { mode, setTheme } = useThemeStore();
   const navigate = useNavigate();
+  const location = useLocation();
   const { login, isLoading } = useAuthStore();
   const [showPassword, setShowPassword] = React.useState(false);
   const [remember, setRemember] = React.useState(true);
-  const [form, setForm] = React.useState({ username: "admin", password: "admin" });
+  const [form, setForm] = React.useState({ username: "", password: "" });
   const [error, setError] = React.useState<string | null>(null);
 
   const handleSubmit = async (event: React.FormEvent) => {
@@ -24,11 +29,8 @@ export function LoginPage() {
       return;
     }
     try {
-      await login(form.username.trim(), form.password.trim());
-      if (!remember) {
-        // 如需仅在内存中保存登录态，可在此扩展。
-      }
-      navigate("/chat");
+      await login(form.username.trim(), form.password, remember);
+      navigate(safeLoginDestination((location.state as { from?: unknown } | null)?.from), { replace: true });
     } catch (err) {
       setError((err as Error).message || "登录失败，请稍后重试。");
     }
@@ -36,7 +38,8 @@ export function LoginPage() {
 
   return (
     <main className="login-page grid h-dvh overflow-y-auto bg-background lg:grid-cols-[1.05fr_1fr]">
-      <section className="relative hidden flex-col justify-between overflow-hidden border-r border-border/70 bg-[#ECEFE7] p-12 lg:flex xl:p-16">
+      <select aria-label="外观" className="fixed right-4 top-4 z-30 rounded-md border border-border bg-card px-2 py-1 text-xs" value={mode} onChange={e=>setTheme(e.target.value as ThemeMode)}><option value="system">跟随系统</option><option value="light">浅色</option><option value="dark">深色</option></select>
+      <section className="relative hidden flex-col justify-between overflow-hidden border-r border-border/70 bg-secondary p-12 lg:flex xl:p-16">
         <div className="flex items-center gap-3">
           <BrandMark className="h-10 w-10" />
           <span className="text-xl font-semibold tracking-tight">DocuMind</span>
@@ -60,13 +63,13 @@ export function LoginPage() {
             <br />
             成为你的思考伙伴。
           </h1>
-          <p className="mt-6 max-w-[36ch] text-[15px] leading-8 text-slate-600">
+          <p className="mt-6 max-w-[36ch] text-[15px] leading-8 text-muted-foreground">
             从散落的文档到有据可依的答案。
             <br />
             整理知识，连接线索，开启更深入的对话。
           </p>
         </div>
-        <p className="text-xs text-slate-500">一处知识空间，无限思考可能。</p>
+        <p className="text-xs text-muted-foreground">一处知识空间，无限思考可能。</p>
       </section>
       <section className="flex min-h-full flex-col px-6 py-8 sm:px-12">
         <div className="flex items-center gap-2.5 lg:hidden">

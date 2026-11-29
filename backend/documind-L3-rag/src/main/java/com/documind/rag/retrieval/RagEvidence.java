@@ -2,7 +2,7 @@ package com.documind.rag.retrieval;
 
 import com.documind.kb.service.KnowledgeVectorSearchService;
 
-/** 两种证据共用正文与文档元数据，但不混淆业务块 ID、向量距离和图谱排序分。 */
+/** 业务块与图谱证据共用文档元数据；历史 Vector 包装的 sourceType 区分向量/全文，全文 distance 为空。 */
 public sealed interface RagEvidence permits RagEvidence.Vector, RagEvidence.Graph {
     String kbId();
     String docId();

@@ -1,5 +1,8 @@
 package com.documind.console.controller;
 
+import com.documind.console.dao.mapper.DashboardStatsMapper;
+import com.documind.console.service.DashboardService;
+
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.*;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
@@ -28,9 +31,10 @@ class DashboardServicePostgresTest {
     private JdbcTemplate jdbc;
     private RBucket<String> bucket;
     private DashboardService service;
+    private DashboardStatsMapper stats;
     private final AtomicReference<String> cached = new AtomicReference<>();
 
-    @BeforeEach void setup() {
+    @BeforeEach void setup() throws Exception {
         String url = System.getenv("DOCUMIND_TEST_JDBC_URL");
         String user = System.getenv().getOrDefault("DOCUMIND_TEST_DB_USER", "postgres");
         String password = System.getenv().getOrDefault("DOCUMIND_TEST_DB_PASSWORD", "postgres");
@@ -49,7 +53,8 @@ class DashboardServicePostgresTest {
         when(redis.<String>getBucket(anyString(), eq(StringCodec.INSTANCE))).thenReturn(bucket);
         when(bucket.get()).thenAnswer(inv -> cached.get());
         doAnswer(inv -> { cached.set(inv.getArgument(0)); return null; }).when(bucket).set(anyString(), eq(60L), eq(TimeUnit.SECONDS));
-        service = new DashboardService(jdbc, redis, new ObjectMapper());
+        stats = MapperTestSupport.mapper(jdbc.getDataSource(), DashboardStatsMapper.class);
+        service = new DashboardService(stats, redis, new ObjectMapper());
     }
 
     @AfterEach void cleanup() {
@@ -105,7 +110,7 @@ class DashboardServicePostgresTest {
         try {
             RedissonClient adapter = mock(RedissonClient.class);
             when(adapter.<String>getBucket(anyString(), eq(StringCodec.INSTANCE))).thenReturn(realBucket);
-            DashboardService realCacheService = new DashboardService(jdbc, adapter, new ObjectMapper());
+            DashboardService realCacheService = new DashboardService(stats, adapter, new ObjectMapper());
             var first = realCacheService.overview("24h");
             assertNotNull(realBucket.get());
             assertTrue(realBucket.remainTimeToLive() > 0 && realBucket.remainTimeToLive() <= 60000);

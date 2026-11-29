@@ -3,10 +3,27 @@ package com.documind.kb.dao.mapper;
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
 import com.documind.kb.dao.entity.KnowledgeChunkDO;
 import org.apache.ibatis.annotations.Mapper;
+import org.apache.ibatis.annotations.Param;
+
+import java.util.List;
 
 /**
  * 知识库切片 Mapper
  */
 @Mapper
 public interface KnowledgeChunkMapper extends BaseMapper<KnowledgeChunkDO> {
+    List<VectorHit> searchVectors(@Param("collectionName") String collectionName,
+                                  @Param("vector") String vector, @Param("limit") int limit);
+
+    List<VectorHit> searchKeywords(@Param("collectionName") String collectionName,@Param("question") String question,@Param("limit") int limit);
+    List<VectorHit> searchEntities(@Param("collectionName") String collectionName,
+            @Param("names") List<String> names, @Param("limit") int limit);
+    List<VectorHit> searchWikiSources(@Param("collectionName") String collectionName,
+            @Param("question") String question, @Param("limit") int limit);
+    List<KnowledgeChunkDO> eligibleChunks(@Param("collectionName") String collectionName,@Param("ids") List<String> ids);
+
+    record VectorHit(String id, String docId, String kbId, String content, String docName,
+                     String fileType, double distance,String sourceLocators) {
+        public VectorHit(String id,String docId,String kbId,String content,String docName,String fileType,double distance){this(id,docId,kbId,content,docName,fileType,distance,"[]");}
+    }
 }

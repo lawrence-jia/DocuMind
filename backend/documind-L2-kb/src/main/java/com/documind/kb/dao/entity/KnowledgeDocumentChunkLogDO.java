@@ -19,7 +19,7 @@ import java.util.Date;
 @NoArgsConstructor
 @AllArgsConstructor
 @Builder
-@TableName("t_knowledge_document_chunk_log")
+@TableName(value="t_knowledge_document_chunk_log",autoResultMap=true)
 public class KnowledgeDocumentChunkLogDO {
 
     @TableId(type = IdType.ASSIGN_ID)
@@ -35,6 +35,7 @@ public class KnowledgeDocumentChunkLogDO {
     private Date deadline;
     private String scheduleId;
     private String scheduleToken;
+    private Boolean sourcePublished;
 
     /**
      * 执行状态：pending / running / success / failed
@@ -108,4 +109,6 @@ public class KnowledgeDocumentChunkLogDO {
 
     @TableField(fill = FieldFill.INSERT_UPDATE)
     private Date updateTime;
+    @com.baomidou.mybatisplus.annotation.TableField(typeHandler=com.documind.foundation.database.JsonbTypeHandler.class)
+    private String chunkingDiagnostics;
 }

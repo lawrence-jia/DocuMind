@@ -3,11 +3,11 @@ package com.documind.foundation.mq.producer;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.core.JsonProcessingException;
+import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.rocketmq.spring.annotation.RocketMQTransactionListener;
 import org.apache.rocketmq.spring.core.RocketMQLocalTransactionListener;
 import org.apache.rocketmq.spring.core.RocketMQLocalTransactionState;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.messaging.Message;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
@@ -21,6 +21,7 @@ import java.util.function.Consumer;
  * 通用的 RocketMQ 事务消息监听器
  */
 @Slf4j
+@RequiredArgsConstructor
 @RocketMQTransactionListener
 public class DelegatingTransactionListener implements RocketMQLocalTransactionListener {
 
@@ -33,11 +34,9 @@ public class DelegatingTransactionListener implements RocketMQLocalTransactionLi
 
     private final ConcurrentMap<String, TransactionChecker<?>> checkerMap = new ConcurrentHashMap<>();
 
-    @Autowired
-    private PlatformTransactionManager transactionManager;
+    private final PlatformTransactionManager transactionManager;
 
-    @Autowired
-    private ObjectMapper objectMapper;
+    private final ObjectMapper objectMapper;
 
     public void registerLocalTransaction(String txId, Consumer<Object> localTransaction){
         localTransactionMap.put(txId, localTransaction);

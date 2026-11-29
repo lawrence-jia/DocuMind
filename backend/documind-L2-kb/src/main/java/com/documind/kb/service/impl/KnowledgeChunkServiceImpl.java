@@ -79,8 +79,7 @@ import java.util.LinkedHashMap;
 @Service
 @RequiredArgsConstructor
 public class KnowledgeChunkServiceImpl implements KnowledgeChunkService {
-    @org.springframework.beans.factory.annotation.Autowired
-    private BizChangeLogContext audit = new BizChangeLogContext(new com.fasterxml.jackson.databind.ObjectMapper().findAndRegisterModules());
+    private final BizChangeLogContext audit;
 
     private final KnowledgeChunkMapper chunkMapper;
     private final KnowledgeDocumentMapper documentMapper;
@@ -122,7 +121,7 @@ public class KnowledgeChunkServiceImpl implements KnowledgeChunkService {
      */
     @Override
     @Transactional(propagation = Propagation.NOT_SUPPORTED)
-    @LogRecord(type="KNOWLEDGE_CHUNK", subType="CREATE", bizNo="{{#_ret.id}}", success="CREATE KNOWLEDGE_CHUNK", fail="业务操作失败", extra=BizChangeLogContext.SNAPSHOT_EXPRESSION)
+    @LogRecord(type="KNOWLEDGE_CHUNK", subType="CREATE", bizNo="{{#_ret.id}}", success="创建分块", fail="业务操作失败", extra=BizChangeLogContext.SNAPSHOT_EXPRESSION)
     public KnowledgeChunkVO create(String docId, KnowledgeChunkCreateRequest requestParam) {
         Assert.notNull(requestParam, () -> new ClientException("新增参数不能为空"));
         validateContent(requestParam.getContent());
@@ -146,7 +145,7 @@ public class KnowledgeChunkServiceImpl implements KnowledgeChunkService {
         KnowledgeChunkDO draft = KnowledgeChunkDO.builder()
                 .id(chunkId).kbId(before.document().getKbId()).docId(docId)
                 .chunkIndex(requestParam.getIndex() == null ? 0 : requestParam.getIndex())
-                .content(requestParam.getContent()).enabled(1)
+                .content(requestParam.getContent()).chunkType("text").contextHeader("").sourceLocators("[]").enabled(1)
                 .createdBy(UserContext.getUsername()).updatedBy(UserContext.getUsername())
                 .deleted(0).build();
         fillContentStats(draft);
@@ -178,7 +177,7 @@ public class KnowledgeChunkServiceImpl implements KnowledgeChunkService {
             requireUpdated(chunkMapper.insert(draft));
             // 使用最终序号重新组装元数据，复用刚才算好的向量数组。
             // 此处采用 INSERT；主键冲突直接失败，不能覆盖已存在的分块索引。
-            vectorStoreService.indexDocumentChunks(current.kb().getCollectionName(), docId,
+            if(!Boolean.FALSE.equals(current.kb().getVectorEnabled()))vectorStoreService.indexDocumentChunks(current.kb().getCollectionName(), docId,
                     List.of(vector(draft, current.document(), prepared.embedding())));
             // SQL 原子递增，避免先读计数再写回造成丢失更新；兼容历史 NULL 计数。
             requireUpdated(documentMapper.update(Wrappers.lambdaUpdate(KnowledgeDocumentDO.class)
@@ -199,14 +198,16 @@ public class KnowledgeChunkServiceImpl implements KnowledgeChunkService {
      */
     @Override
     @Transactional(propagation = Propagation.NOT_SUPPORTED)
-    @LogRecord(type="KNOWLEDGE_CHUNK", subType="UPDATE", bizNo="{{#chunkId}}", success="UPDATE KNOWLEDGE_CHUNK", fail="业务操作失败", extra=BizChangeLogContext.SNAPSHOT_EXPRESSION)
+    @LogRecord(type="KNOWLEDGE_CHUNK", subType="UPDATE", bizNo="{{#chunkId}}", success="修改分块", fail="业务操作失败", extra=BizChangeLogContext.SNAPSHOT_EXPRESSION)
     public void update(String docId, String chunkId, KnowledgeChunkUpdateRequest requestParam) {
         Assert.notNull(requestParam, () -> new ClientException("修改参数不能为空"));
         validateContent(requestParam.getContent());
         Context before = context(docId, false);
         KnowledgeChunkDO snapshot = chunk(docId, chunkId, false);
+        if("parent_text".equals(snapshot.getChunkType()))throw new ClientException("父块随文档生成，请编辑文本子块或重新分块");
         KnowledgeChunkDO draft = BeanUtil.copyProperties(snapshot, KnowledgeChunkDO.class);
         draft.setContent(requestParam.getContent());
+        if(!Objects.equals(snapshot.getContent(),requestParam.getContent())){draft.setSourceLocators("[]");draft.setContextHeader("");draft.setContextBody("");}
         fillContentStats(draft);
         // 正文和向量始终同步；是否启用不影响索引新鲜度，只影响检索能否返回这个块。
         // 模型不可用时编辑失败且原数据保留，不能先保存正文再假装索引已更新。
@@ -216,11 +217,14 @@ public class KnowledgeChunkServiceImpl implements KnowledgeChunkService {
             // 重新读取并锁定当前块：如果模型计算期间正文、启停状态等变了，拒绝旧结果。
             KnowledgeChunkDO row = recheckChunk(snapshot);
             row.setContent(draft.getContent());
+            row.setIndexContent(draft.getIndexContent());
+            row.setContextBody(draft.getContextBody());
+            if(!Objects.equals(snapshot.getContent(),draft.getContent())){row.setSourceLocators("[]");row.setStartOffset(null);row.setEndOffset(null);row.setContextHeader("");}
             fillContentStats(row);
             row.setUpdatedBy(UserContext.getUsername());
             requireUpdated(chunkMapper.updateById(row));
             audit.put(chunkId, snapshot, row);
-            vectorStoreService.updateChunk(current.kb().getCollectionName(), docId,
+            if(!Boolean.FALSE.equals(current.kb().getVectorEnabled()))vectorStoreService.updateChunk(current.kb().getCollectionName(), docId,
                     vector(row, current.document(), prepared.embedding()));
         });
     }
@@ -232,11 +236,12 @@ public class KnowledgeChunkServiceImpl implements KnowledgeChunkService {
      */
     @Override
     @Transactional(rollbackFor = Exception.class)
-    @LogRecord(type="KNOWLEDGE_CHUNK", subType="DELETE", bizNo="{{#chunkId}}", success="DELETE KNOWLEDGE_CHUNK", fail="业务操作失败", extra=BizChangeLogContext.SNAPSHOT_EXPRESSION)
+    @LogRecord(type="KNOWLEDGE_CHUNK", subType="DELETE", bizNo="{{#chunkId}}", success="删除分块", fail="业务操作失败", extra=BizChangeLogContext.SNAPSHOT_EXPRESSION)
     public void delete(String docId, String chunkId) {
         Context current = context(docId, true);
         KnowledgeChunkDO chunkDO = chunk(docId, chunkId, true);
         KnowledgeBaseDO kbDO = current.kb();
+        if("parent_text".equals(chunkDO.getChunkType()))throw new ClientException("父块随文档生成，请删除文本子块或重新分块");
 
         audit.put(chunkId, chunkDO, null);
         chunkMapper.deleteById(chunkId);
@@ -253,7 +258,7 @@ public class KnowledgeChunkServiceImpl implements KnowledgeChunkService {
     /** 单块启停复用批量内部流程，避免两套实现的校验、事务和向量行为逐渐不一致。 */
     @Override
     @Transactional(propagation = Propagation.NOT_SUPPORTED)
-    @LogRecord(type="KNOWLEDGE_CHUNK", subType="TOGGLE", bizNo="{{#chunkId}}", success="TOGGLE KNOWLEDGE_CHUNK", fail="业务操作失败", extra=BizChangeLogContext.SNAPSHOT_EXPRESSION)
+    @LogRecord(type="KNOWLEDGE_CHUNK", subType="TOGGLE", bizNo="{{#chunkId}}", success="切换启停：分块", fail="业务操作失败", extra=BizChangeLogContext.SNAPSHOT_EXPRESSION)
     public void enableChunk(String docId, String chunkId, boolean enabled) {
         toggle(docId, List.of(requireChunkId(chunkId)), enabled);
     }
@@ -265,7 +270,7 @@ public class KnowledgeChunkServiceImpl implements KnowledgeChunkService {
      */
     @Override
     @Transactional(propagation = Propagation.NOT_SUPPORTED)
-    @LogRecord(type="KNOWLEDGE_CHUNK", subType="TOGGLE", bizNo="{{#docId}}", success="TOGGLE KNOWLEDGE_CHUNK", fail="业务操作失败", extra=BizChangeLogContext.SNAPSHOT_EXPRESSION)
+    @LogRecord(type="KNOWLEDGE_CHUNK", subType="TOGGLE", bizNo="{{#docId}}", success="切换启停：分块", fail="业务操作失败", extra=BizChangeLogContext.SNAPSHOT_EXPRESSION)
     public void batchToggleEnabled(String docId, KnowledgeChunkBatchRequest requestParam, boolean enabled) {
         if (requestParam == null || CollUtil.isEmpty(requestParam.getChunkIds())) {
             throw new ClientException("请指定需要操作的 Chunk");
@@ -324,7 +329,7 @@ public class KnowledgeChunkServiceImpl implements KnowledgeChunkService {
         if (lock) docQuery.last("FOR UPDATE");
         KnowledgeDocumentDO document = documentMapper.selectOne(docQuery);
         Assert.notNull(document, () -> new ClientException("文档不存在"));
-        if (DocumentStatus.RUNNING.getCode().equals(document.getStatus())) {
+        if (("running".equals(document.getStatus())||"finalizing".equals(document.getStatus()))) {
             throw new ClientException("文档正在分块处理中，暂不支持维护 Chunk");
         }
         var kbQuery = Wrappers.lambdaQuery(KnowledgeBaseDO.class)
@@ -333,7 +338,7 @@ public class KnowledgeChunkServiceImpl implements KnowledgeChunkService {
         KnowledgeBaseDO kb = knowledgeBaseMapper.selectOne(kbQuery);
         Assert.notNull(kb, () -> new ClientException("知识库不存在"));
         if (kb.getCollectionName() == null || kb.getCollectionName().isBlank()
-                || kb.getEmbeddingModel() == null || kb.getEmbeddingModel().isBlank()) {
+                || !Boolean.FALSE.equals(kb.getVectorEnabled()) && (kb.getEmbeddingModel() == null || kb.getEmbeddingModel().isBlank())) {
             throw new ServiceException("知识库缺少向量空间或 Embedding 模型配置");
         }
         return new Context(document, kb);
@@ -392,12 +397,14 @@ public class KnowledgeChunkServiceImpl implements KnowledgeChunkService {
     /**
      * 唯一的人工维护向量计算入口：统一选择所属知识库的模型与部署配置中的预期维度。
      * ChunkEmbeddingService 负责结果条数及维度校验，本方法不执行数据库写入。
-     * 当前输入是 content；后续引入 embeddingText 时应统一改造此处，避免重建丢失章节上下文。
+     * embeddingText 统一使用文档标题、ContextHeader 与原文；向量表的 content 始终保留原文。
      */
     private List<VectorChunk> embed(Context context, List<KnowledgeChunkDO> rows) {
+        rows.forEach(row -> row.buildIndexContent(context.document().getDocName()));
         List<ChunkEmbeddingService.ChunkItem> items = rows.stream()
                 .map(row -> new ChunkEmbeddingService.ChunkItem(row.getId(), row.getChunkIndex(),
-                        row.getContent(), metadata(row, context.document()))).toList();
+                        row.getContent(), metadata(row, context.document()),row.embeddingContent())).toList();
+        if(Boolean.FALSE.equals(context.kb().getVectorEnabled()))return rows.stream().map(c->vector(c,context.document(),null)).toList();
         return chunkEmbeddingService.embedChunks(items, context.kb().getEmbeddingModel(),
                 ragVectorProperties.getDimension());
     }
@@ -423,7 +430,7 @@ public class KnowledgeChunkServiceImpl implements KnowledgeChunkService {
     /** 正文变化时统一重算 Hash、字符数与估算 Token 数；Hash 本身不具有生成向量的作用。 */
     private void fillContentStats(KnowledgeChunkDO row) {
         row.setContentHash(SecureUtil.sha256(row.getContent()));
-        row.setCharCount(row.getContent().length());
+        row.setCharCount(row.getContent().codePointCount(0,row.getContent().length()));
         row.setTokenCount(estimateTokenCount(row.getContent()));
     }
 

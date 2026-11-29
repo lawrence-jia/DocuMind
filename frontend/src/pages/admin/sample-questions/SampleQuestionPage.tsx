@@ -1,3 +1,6 @@
+import { ResourceError } from "@/components/common/ResourceError";
+import { useResourceRequest } from "@/hooks/useResourceRequest";
+import { useDefaultPageSize } from "@/hooks/useDefaultPageSize";
 import { EmptyState } from "@/components/common/EmptyState";
 import { useEffect, useState } from "react";
 import { Pencil, Plus, RefreshCw, Trash2 } from "lucide-react";
@@ -36,7 +39,6 @@ import {
 import { getErrorMessage } from "@/utils/error";
 import { RelativeTime } from "@/components/RelativeTime";
 
-const PAGE_SIZE = 10;
 
 const emptyForm = {
   title: "",
@@ -45,10 +47,16 @@ const emptyForm = {
 };
 
 export function SampleQuestionPage() {
+  const [refreshRevision,setRefreshRevision]=useState(0);
+  const [mutating,setMutating]=useState(false);
+  const requests=useResourceRequest();
+  const [resourceError,setResourceError]=useState("");
+  const PAGE_SIZE = useDefaultPageSize();
   const [pageData, setPageData] = useState<PageResult<SampleQuestion> | null>(null);
   const [loading, setLoading] = useState(true);
   const [deleteTarget, setDeleteTarget] = useState<SampleQuestion | null>(null);
   const [pageNo, setPageNo] = useState(1);
+  useEffect(() => { setPageNo(1); }, [PAGE_SIZE]);
   const [searchKeyword, setSearchKeyword] = useState("");
   const [keyword, setKeyword] = useState("");
   const [dialogState, setDialogState] = useState<{
@@ -59,21 +67,24 @@ export function SampleQuestionPage() {
   const [form, setForm] = useState(emptyForm);
 
   const loadQuestions = async (current = pageNo, keywordValue = keyword) => {
+    const ticket=requests.begin();setResourceError("");
     try {
       setLoading(true);
       const data = await getSampleQuestionsPage(current, PAGE_SIZE, keywordValue || undefined);
+      if(!requests.current(ticket)) return;
+      if(data.current>Math.max(1,data.pages)) {setPageNo(Math.max(1,data.pages));return;}
       setPageData(data);
     } catch (error) {
-      toast.error(getErrorMessage(error, "加载示例问题失败"));
-      console.error(error);
+      if(!requests.current(ticket)) return;
+      setResourceError(getErrorMessage(error,"加载示例问题失败"));
     } finally {
-      setLoading(false);
+      if(requests.current(ticket)) setLoading(false);
     }
   };
 
   useEffect(() => {
     loadQuestions();
-  }, [pageNo, keyword]);
+  }, [pageNo, keyword, PAGE_SIZE, refreshRevision]);
 
   useEffect(() => {
     if (!dialogState.open) {
@@ -110,6 +121,7 @@ export function SampleQuestionPage() {
   };
 
   const handleSubmit = async () => {
+    if(mutating)return;
     const payload = {
       title: form.title.trim() || null,
       description: form.description.trim() || null,
@@ -121,37 +133,41 @@ export function SampleQuestionPage() {
       return;
     }
 
+    setMutating(true);
     try {
       if (dialogState.mode === "create") {
         await createSampleQuestion(payload);
         toast.success("创建成功");
         setPageNo(1);
-        await loadQuestions(1, keyword);
+        setRefreshRevision(value=>value+1);
       } else if (dialogState.item) {
         await updateSampleQuestion(dialogState.item.id, payload);
         toast.success("更新成功");
-        await loadQuestions(pageNo, keyword);
+        setRefreshRevision(value=>value+1);
       }
       setDialogState({ open: false, mode: "create", item: null });
     } catch (error) {
       toast.error(getErrorMessage(error, "保存失败"));
       console.error(error);
-    }
+    } finally {setMutating(false);}
   };
 
   const handleDelete = async () => {
+    if(mutating)return;
     if (!deleteTarget) return;
 
+    setMutating(true);
     try {
       await deleteSampleQuestion(deleteTarget.id);
       toast.success("删除成功");
       setDeleteTarget(null);
       setPageNo(1);
-      await loadQuestions(1, keyword);
+      setRefreshRevision(value=>value+1);
     } catch (error) {
       toast.error(getErrorMessage(error, "删除失败"));
       console.error(error);
     } finally {
+      setMutating(false);
       setDeleteTarget(null);
     }
   };
@@ -160,13 +176,14 @@ export function SampleQuestionPage() {
 
   return (
     <div className="admin-page">
+      <ResourceError message={resourceError} stale={Boolean(pageData)} onRetry={()=>void loadQuestions()} />
       <div className="admin-page-header">
         <div>
           <h1 className="admin-page-title">示例问题管理</h1>
           <p className="admin-page-subtitle">配置欢迎页的示例问题与推荐问法</p>
         </div>
         <div className="admin-page-actions">
-          <Input
+          <Input disabled={mutating}
             value={searchKeyword}
             onChange={(event) => setSearchKeyword(event.target.value)}
             placeholder="搜索标题/描述/问题"
@@ -188,9 +205,9 @@ export function SampleQuestionPage() {
 
       <Card>
         <CardContent className="pt-6">
-          {loading ? (
+          {loading && !pageData ? (
             <div className="text-center py-8 text-muted-foreground">加载中...</div>
-          ) : records.length === 0 ? (
+          ) : resourceError && records.length === 0 ? null : records.length === 0 ? (
             <EmptyState title="还没有示例问题" description="添加常见问题，为每一次新对话提供一个好的起点。" />
           ) : (
             <Table className="min-w-[860px]">
@@ -244,7 +261,7 @@ export function SampleQuestionPage() {
       </Card>
 
       {pageData ? (
-        <div className="mt-4 flex flex-wrap items-center justify-between gap-2 text-sm text-slate-500">
+        <div className="mt-4 flex flex-wrap items-center justify-between gap-2 text-sm text-muted-foreground">
           <span>共 {pageData.total} 条</span>
           <div className="flex items-center gap-2">
             <Button
@@ -256,7 +273,7 @@ export function SampleQuestionPage() {
               上一页
             </Button>
             <span>
-              {pageData.current} / {pageData.pages}
+              {pageData.current} / {Math.max(1,pageData.pages)}
             </span>
             <Button
               variant="outline"
@@ -280,7 +297,7 @@ export function SampleQuestionPage() {
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>取消</AlertDialogCancel>
-            <AlertDialogAction onClick={handleDelete} className="bg-destructive text-destructive-foreground">
+            <AlertDialogAction disabled={mutating} onClick={handleDelete} className="bg-destructive text-destructive-foreground">
               删除
             </AlertDialogAction>
           </AlertDialogFooter>
@@ -301,7 +318,7 @@ export function SampleQuestionPage() {
           <div className="space-y-4">
             <div className="space-y-2">
               <label className="text-sm font-medium">标题</label>
-              <Input
+              <Input disabled={mutating}
                 value={form.title}
                 onChange={(event) => setForm((prev) => ({ ...prev, title: event.target.value }))}
                 placeholder="例如：任务拆解"
@@ -309,7 +326,7 @@ export function SampleQuestionPage() {
             </div>
             <div className="space-y-2">
               <label className="text-sm font-medium">描述</label>
-              <Input
+              <Input disabled={mutating}
                 value={form.description}
                 onChange={(event) => setForm((prev) => ({ ...prev, description: event.target.value }))}
                 placeholder="例如：把目标拆成可执行步骤与优先级"
@@ -317,7 +334,7 @@ export function SampleQuestionPage() {
             </div>
             <div className="space-y-2">
               <label className="text-sm font-medium">示例问题</label>
-              <Textarea
+              <Textarea disabled={mutating}
                 value={form.question}
                 onChange={(event) => setForm((prev) => ({ ...prev, question: event.target.value }))}
                 placeholder="请输入示例问题内容"
@@ -332,7 +349,7 @@ export function SampleQuestionPage() {
             >
               取消
             </Button>
-            <Button onClick={handleSubmit}>保存</Button>
+            <Button disabled={mutating} onClick={handleSubmit}>{mutating?"保存中…":"保存"}</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>

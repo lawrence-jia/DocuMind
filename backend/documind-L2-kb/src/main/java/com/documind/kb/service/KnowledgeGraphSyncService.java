@@ -91,7 +91,7 @@ public class KnowledgeGraphSyncService {
                             .eq(KnowledgeChunkDO::getKbId, document.getKbId())
                             .eq(KnowledgeChunkDO::getEnabled, 1)
                             .orderByAsc(KnowledgeChunkDO::getChunkIndex, KnowledgeChunkDO::getId))
-                    .stream().map(KnowledgeChunkDO::getContent)
+                    .stream().filter(chunk -> !"parent_text".equals(chunk.getChunkType())).map(KnowledgeChunkDO::getContent)
                     .filter(text -> text != null && !text.isBlank())
                     .collect(Collectors.joining("\n\n"));
         }

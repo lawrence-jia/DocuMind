@@ -8,6 +8,9 @@ public class KnowledgeBaseCreateDTO {
      * 知识库名称
      */
     private String name;
+    private Boolean vectorEnabled;
+    private Boolean keywordEnabled;
+    private String enrichmentConfig;
 
     /**
      * 嵌入模型，如 qwen3-embedding:8b-fp16

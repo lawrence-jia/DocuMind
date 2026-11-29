@@ -4,9 +4,13 @@ package com.documind.kb.schedule;
 public final class KnowledgeLogSanitizer {
     private KnowledgeLogSanitizer() { }
     public static String sanitize(String message) {
+        return sanitize(message, 1000);
+    }
+
+    public static String sanitize(String message, int limit) {
         if (message == null) return null;
-        String safe = message.replaceAll("(?i)https?://[^\\s]+", "[URL]")
+        String safe = com.documind.kb.ingestion.Utf8Text.clean(message).replaceAll("(?i)https?://[^\\s]+", "[URL]")
                 .replaceAll("(?i)(authorization|token|password|secret|api[_-]?key)[\"']?\\s*[:=]\\s*[\"']?(?:bearer\\s+)?[^\\s,;\"']+", "$1=[REDACTED]");
-        return safe.substring(0, Math.min(safe.length(), 1000));
+        return safe.substring(0, safe.offsetByCodePoints(0, Math.min(safe.codePointCount(0, safe.length()), limit)));
     }
 }

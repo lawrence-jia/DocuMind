@@ -155,11 +155,7 @@ public class SampleQuestionServiceImpl implements SampleQuestionService {
     @Override
     public List<SampleQuestionVO> listRandomQuestions(int limit) {
         int size = Math.min(Math.max(limit, 1), MAX_LIMIT);
-        List<SampleQuestionDO> records = sampleQuestionMapper.selectList(
-                Wrappers.lambdaQuery(SampleQuestionDO.class)
-                        .eq(SampleQuestionDO::getDeleted, 0)
-                        .last("ORDER BY RANDOM() LIMIT " + size)
-        );
+        List<SampleQuestionDO> records = sampleQuestionMapper.selectRandom(size);
         if (records == null || records.isEmpty()) {
             return List.of();
         }

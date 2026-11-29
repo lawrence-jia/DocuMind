@@ -1,0 +1,4 @@
+# Operator schedule (host local timezone). Install with:
+# python3 -I scripts/backup.py --config docker/backup/config.local.json schedule --install
+# The command preserves unrelated crontab entries. Preview without --install.
+# 23 3 * * * <absolute-python> -I <project>/scripts/backup.py --config <private-config> backup >> <private-log> 2>&1

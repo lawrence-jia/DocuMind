@@ -19,6 +19,10 @@ package com.documind.repository.audit.dao.mapper;
 
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
 import com.documind.repository.audit.dao.entity.BizChangeLogDO;
+import org.apache.ibatis.annotations.Param;
+
+import java.util.Date;
 
 public interface BizChangeLogMapper extends BaseMapper<BizChangeLogDO> {
+    int deleteExpiredBatch(@Param("cutoff") Date cutoff);
 }

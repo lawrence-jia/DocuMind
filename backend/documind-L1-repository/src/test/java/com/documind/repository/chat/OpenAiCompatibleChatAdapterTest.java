@@ -151,6 +151,27 @@ class OpenAiCompatibleChatAdapterTest {
         assertEquals("问题😀", messages.get(1).getAsJsonObject().get("content").getAsString());
     }
 
+    @Test void visionImagesBecomeOpenAiContentPartsOnlyAtTheProviderBoundary() {
+        model.setSupportsImages(true);
+        var body = new AtomicReference<JsonObject>();
+        handler = exchange -> {
+            body.set(JsonParser.parseString(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8)).getAsJsonObject());
+            respond(exchange,200,"text/event-stream",completeStream());
+        };
+        var request=new ChatRequest("alias",List.of(new ChatMessage(ChatMessage.Role.USER,"分析图片",List.of("data:image/png;base64,AQID"))),123);
+        adapter.newCall(request,model).execute(delta -> {});
+        var parts=body.get().getAsJsonArray("messages").get(0).getAsJsonObject().getAsJsonArray("content");
+        assertEquals("分析图片",parts.get(0).getAsJsonObject().get("text").getAsString());
+        assertEquals("data:image/png;base64,AQID",parts.get(1).getAsJsonObject().getAsJsonObject("image_url").get("url").getAsString());
+        assertFalse(body.get().toString().contains("resource://"));
+        model.setSupportsImages(false);
+        assertThrows(RuntimeException.class,()->adapter.newCall(request,model).execute(delta -> {}));
+        model.setSupportsImages(true);
+        var unresolved=new ChatRequest("alias",List.of(new ChatMessage(ChatMessage.Role.USER,"分析",List.of("resource://AAAAAAAAAAAAAAAAAAAAAA"))),123);
+        assertThrows(RuntimeException.class,()->adapter.newCall(unresolved,model).execute(delta -> {}));
+        assertEquals(1,requests.get());
+    }
+
     @Test void trailingSlashAndCustomPrefixArePreservedAndAlternativeTokenFieldWorks() {
         model.setUrl(origin() + "/gateway/v1/");
         model.setMaxTokensField("max_completion_tokens");

@@ -21,6 +21,7 @@ public class ConversationService {
     private final ChatMessageMapper messages;
     private final ChatTaskMapper tasks;
     private final ObjectMapper json;
+    private final com.documind.rag.attachment.ChatAttachmentService attachments;
 
     public List<ConversationVO> list(String userId, int page, int size) {
         return conversations.listOwned(userId, size, (page - 1) * size).stream()
@@ -51,6 +52,7 @@ public class ConversationService {
         var conversation = lockOwned(userId, conversationId);
         // 与提交、完成共用会话锁；先终止任务，迟到的完成回调不能恢复已删历史。
         tasks.cancelConversation(userId, conversationId);
+        attachments.deleteConversation(userId,conversationId);
         conversations.deleteSummary(userId, conversationId);
         conversations.deleteFeedback(userId, conversationId);
         messages.delete(Wrappers.lambdaQuery(ChatMessageDO.class)
@@ -72,12 +74,16 @@ public class ConversationService {
         return conversation;
     }
 
+    private List<com.documind.rag.attachment.AttachmentView> decodeAttachments(String value) throws JsonProcessingException {
+        if(value==null)return List.of();
+        return json.readValue(value,new TypeReference<List<com.documind.rag.attachment.AttachmentView>>(){});
+    }
     private ConversationMessageVO toMessage(ChatMessageRow row) {
         try {
             List<RagCitation> sources = json.readValue(row.getSources(), new TypeReference<>() { });
             return new ConversationMessageVO(row.getId(), row.getConversationId(), row.getRole(), row.getContent(),
                     row.getThinkingContent(), row.getThinkingDuration(), row.getCreateTime(), row.getVote(),
-                    sources, row.getTaskId(), row.getStatus(), row.getErrorCode(), row.getErrorMessage());
+                    sources, row.getTaskId(), row.getStatus(), row.getErrorCode(), row.getErrorMessage(),decodeAttachments(row.getImages()),decodeAttachments(row.getAttachments()));
         } catch (JsonProcessingException e) {
             throw new IllegalStateException("引用快照格式错误", e);
         }

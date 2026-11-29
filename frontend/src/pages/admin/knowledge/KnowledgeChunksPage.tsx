@@ -1,3 +1,6 @@
+import { ResourceError } from "@/components/common/ResourceError";
+import { useResourceRequest } from "@/hooks/useResourceRequest";
+import { useDefaultPageSize } from "@/hooks/useDefaultPageSize";
 import { EmptyState } from "@/components/common/EmptyState";
 import { useEffect, useMemo, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
@@ -29,7 +32,6 @@ import {
 } from "@/services/knowledgeService";
 import { getErrorMessage } from "@/utils/error";
 
-const PAGE_SIZE = 10;
 
 const truncateText = (value?: string | null, max = 120) => {
   if (!value) return "-";
@@ -40,12 +42,18 @@ const truncateText = (value?: string | null, max = 120) => {
 const enabledLabel = (enabled?: number | null) => (enabled === 1 ? "启用" : "禁用");
 
 export function KnowledgeChunksPage() {
+  const [refreshRevision,setRefreshRevision]=useState(0);
+  const [mutating,setMutating]=useState(false);
+  const requests=useResourceRequest();
+  const [resourceError,setResourceError]=useState("");
+  const PAGE_SIZE = useDefaultPageSize();
   const { kbId, docId } = useParams();
   const navigate = useNavigate();
   const [doc, setDoc] = useState<KnowledgeDocument | null>(null);
   const [kbName, setKbName] = useState("");
   const [pageData, setPageData] = useState<PageResult<KnowledgeChunk> | null>(null);
   const [pageNo, setPageNo] = useState(1);
+  useEffect(() => { setPageNo(1); }, [PAGE_SIZE]);
   const [loading, setLoading] = useState(false);
   const [enabledFilter, setEnabledFilter] = useState<number | undefined>();
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
@@ -65,12 +73,13 @@ export function KnowledgeChunksPage() {
       const data = await getDocument(docId);
       setDoc(data);
     } catch (error) {
-      toast.error(getErrorMessage(error, "加载文档失败"));
+      setResourceError(getErrorMessage(error,"加载文档失败"));
       console.error(error);
     }
   };
 
   const loadChunks = async (current = pageNo, enabled = enabledFilter) => {
+    const ticket=requests.begin();setResourceError("");
     if (!docId) return;
     setLoading(true);
     try {
@@ -79,12 +88,14 @@ export function KnowledgeChunksPage() {
         size: PAGE_SIZE,
         enabled
       });
+      if(!requests.current(ticket)) return;
+      if(data.current>Math.max(1,data.pages)) {setPageNo(Math.max(1,data.pages));return;}
       setPageData(data);
     } catch (error) {
-      toast.error(getErrorMessage(error, "加载分块失败"));
-      console.error(error);
+      if(!requests.current(ticket)) return;
+      setResourceError(getErrorMessage(error,"加载分块失败"));
     } finally {
-      setLoading(false);
+      if(requests.current(ticket)) setLoading(false);
     }
   };
 
@@ -100,7 +111,7 @@ export function KnowledgeChunksPage() {
 
   useEffect(() => {
     loadChunks();
-  }, [docId, pageNo, enabledFilter]);
+  }, [docId, pageNo, enabledFilter, PAGE_SIZE, refreshRevision]);
 
   useEffect(() => {
     setSelectedIds(new Set());
@@ -147,7 +158,7 @@ export function KnowledgeChunksPage() {
       await batchToggleChunks(docId, enabled, selectedList);
       toast.success(enabled ? "批量启用成功" : "批量禁用成功");
       setSelectedIds(new Set());
-      await loadChunks(pageNo, enabledFilter);
+      setRefreshRevision(value=>value+1);
     } catch (error) {
       toast.error(getErrorMessage(error, enabled ? "批量启用失败" : "批量禁用失败"));
       console.error(error);
@@ -155,16 +166,18 @@ export function KnowledgeChunksPage() {
   };
 
   const handleDelete = async () => {
+    if(mutating)return;
     if (!docId || !deleteTarget) return;
+    setMutating(true);
     try {
       await deleteChunk(docId, String(deleteTarget.id));
       toast.success("删除成功");
       setDeleteTarget(null);
-      await loadChunks(pageNo, enabledFilter);
+      setRefreshRevision(value=>value+1);
     } catch (error) {
       toast.error(getErrorMessage(error, "删除失败"));
       console.error(error);
-    }
+    } finally {setMutating(false);}
   };
 
   const handleToggleEnabled = async (chunk: KnowledgeChunk) => {
@@ -173,7 +186,7 @@ export function KnowledgeChunksPage() {
       const enable = chunk.enabled !== 1;
       await toggleChunk(docId, String(chunk.id), enable);
       toast.success(enable ? "已启用" : "已禁用");
-      await loadChunks(pageNo, enabledFilter);
+      setRefreshRevision(value=>value+1);
     } catch (error) {
       toast.error(getErrorMessage(error, "操作失败"));
       console.error(error);
@@ -182,6 +195,7 @@ export function KnowledgeChunksPage() {
 
   return (
     <div className="admin-page">
+      <ResourceError message={resourceError} stale={Boolean(pageData)} onRetry={()=>void loadChunks()} />
       <div className="admin-page-header">
         <div>
           <h1 className="admin-page-title">分块管理</h1>
@@ -249,9 +263,9 @@ export function KnowledgeChunksPage() {
           </div>
         </CardHeader>
         <CardContent>
-          {loading ? (
+          {loading && !pageData ? (
             <div className="py-8 text-center text-muted-foreground">加载中...</div>
-          ) : chunks.length === 0 ? (
+          ) : resourceError && chunks.length === 0 ? null : chunks.length === 0 ? (
             <EmptyState title="还没有分块" description="文档处理完成后，分块会显示在这里；也可以手动新建。" />
           ) : (
             <Table className="min-w-[960px]">
@@ -295,7 +309,10 @@ export function KnowledgeChunksPage() {
                     </TableCell>
                     <TableCell>{chunk.chunkIndex ?? "-"}</TableCell>
                     <TableCell className="max-w-[360px] text-sm text-muted-foreground break-all">
-                      {truncateText(chunk.content)}
+                      <div className="flex gap-2 mb-1"><Badge variant="outline">{({ parent_text: "父块 · 不入索引", text: "文本块", image_ocr: "图片 OCR", image_caption: "图片描述", summary: "摘要索引", question: "问题索引" } as Record<string,string>)[chunk.chunkType ?? "text"] ?? chunk.chunkType}</Badge>{chunk.parentChunkId && <span className="text-xs" title={chunk.parentChunkId}>有父块</span>}</div>
+                      {chunk.contextHeader && <div className="text-xs mb-1 truncate" title={chunk.contextHeader}>{chunk.contextHeader}</div>}
+                      {truncateText(chunk.contextBody || chunk.content)}
+                      {chunk.startOffset != null && <div className="text-xs mt-1">原文字符 [{chunk.startOffset}, {chunk.endOffset})</div>}
                     </TableCell>
                     <TableCell>
                       <Badge variant={chunk.enabled === 1 ? "default" : "outline"}>
@@ -307,7 +324,7 @@ export function KnowledgeChunksPage() {
                     <TableCell><RelativeTime value={chunk.updateTime} /></TableCell>
                     <TableCell className="text-right">
                       <div className="flex justify-end gap-2">
-                        <Button size="sm" variant="outline" onClick={() => setEditDialog({ open: true, chunk })}>
+                        <Button size="sm" variant="outline" disabled={chunk.chunkType === "parent_text"} onClick={() => setEditDialog({ open: true, chunk })}>
                           <PenSquare className="mr-0.1 h-4 w-4" />
                           编辑
                         </Button>
@@ -318,6 +335,7 @@ export function KnowledgeChunksPage() {
                           size="sm"
                           variant="ghost"
                           className="text-destructive hover:text-destructive"
+                          disabled={chunk.chunkType === "parent_text"}
                           onClick={() => setDeleteTarget(chunk)}
                         >
                           <Trash2 className="mr-0.1 h-4 w-4" />
@@ -332,14 +350,14 @@ export function KnowledgeChunksPage() {
           )}
 
           {pageData ? (
-            <div className="mt-4 flex flex-wrap items-center justify-between gap-2 text-sm text-slate-500">
+            <div className="mt-4 flex flex-wrap items-center justify-between gap-2 text-sm text-muted-foreground">
               <span>共 {pageData.total} 条</span>
               <div className="flex items-center gap-2">
                 <Button variant="outline" size="sm" onClick={() => setPageNo((prev) => Math.max(1, prev - 1))} disabled={pageData.current <= 1}>
                   上一页
                 </Button>
                 <span>
-                  {pageData.current} / {pageData.pages}
+                  {pageData.current} / {Math.max(1,pageData.pages)}
                 </span>
                 <Button
                   variant="outline"
@@ -390,7 +408,7 @@ export function KnowledgeChunksPage() {
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>取消</AlertDialogCancel>
-            <AlertDialogAction onClick={handleDelete} className="bg-destructive text-destructive-foreground">
+            <AlertDialogAction disabled={mutating} onClick={handleDelete} className="bg-destructive text-destructive-foreground">
               删除
             </AlertDialogAction>
           </AlertDialogFooter>

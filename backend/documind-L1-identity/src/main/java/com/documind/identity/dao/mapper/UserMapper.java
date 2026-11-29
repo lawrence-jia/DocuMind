@@ -25,4 +25,17 @@ import com.documind.identity.dao.entity.UserDO;
  * </ul>
  */
 public interface UserMapper extends BaseMapper<UserDO> {
+    @org.apache.ibatis.annotations.Select("SELECT count(*) FROM t_user")
+    long countAllAccounts();
+    @org.apache.ibatis.annotations.Select("SELECT 1 FROM pg_advisory_xact_lock(4091274)")
+    Integer lockBootstrap();
+    @org.apache.ibatis.annotations.Update("UPDATE t_user SET password=#{encoded}, update_time=CURRENT_TIMESTAMP WHERE id=#{id} AND password=#{previous} AND deleted=0")
+    int upgradePassword(@org.apache.ibatis.annotations.Param("id") String id,
+                        @org.apache.ibatis.annotations.Param("previous") String previous,
+                        @org.apache.ibatis.annotations.Param("encoded") String encoded);
+
+    // 包括软删记录：与当前数据库 username 全局唯一约束保持一致。
+    @org.apache.ibatis.annotations.Select("<script>SELECT count(*) FROM t_user WHERE username=#{username}<if test='excludingId != null'> AND id &lt;&gt; #{excludingId}</if></script>")
+    long countReservedUsername(@org.apache.ibatis.annotations.Param("username") String username,
+                               @org.apache.ibatis.annotations.Param("excludingId") String excludingId);
 }

@@ -16,6 +16,8 @@
     <description>L5 App - Bootstrap &amp; assembly, no business code</description>
 
     <dependencies>
+        <dependency><groupId>org.flywaydb</groupId><artifactId>flyway-core</artifactId></dependency>
+        <dependency><groupId>org.flywaydb</groupId><artifactId>flyway-database-postgresql</artifactId></dependency>
         <!-- 依赖 foundation 与 identity（identity 传递依赖 foundation） -->
         <dependency>
             <groupId>com.documind</groupId>
@@ -57,8 +59,17 @@
     <build>
         <plugins>
             <plugin>
+                <groupId>org.apache.maven.plugins</groupId><artifactId>maven-jar-plugin</artifactId><version>3.4.2</version>
+                <configuration><excludes><exclude>application*.yml</exclude><exclude>application*.yaml</exclude><exclude>application*.properties</exclude><exclude>.env*</exclude></excludes></configuration>
+            </plugin>
+            <plugin>
                 <groupId>org.springframework.boot</groupId>
                 <artifactId>spring-boot-maven-plugin</artifactId>
+                <executions><execution><goals><goal>repackage</goal><goal>build-info</goal></goals></execution></executions>
+                <configuration>
+                    <mainClass>com.documind.app.DocumindApplication</mainClass>
+                    <additionalProperties><revision>${documind.revision}</revision><sourceDirty>${documind.sourceDirty}</sourceDirty></additionalProperties>
+                </configuration>
             </plugin>
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>

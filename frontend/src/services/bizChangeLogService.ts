@@ -61,6 +61,16 @@ export async function getBizChangeLogsPage(
   });
 }
 
+export interface AuditPolicy {enabled:boolean;days:number;cron:string;maxBatchRows:number;lastRun:{startedAt:number;finishedAt:number;deleted:number;status:string;error:string|null}|null}
+export async function getAuditPolicy() {return api.get<AuditPolicy,AuditPolicy>("/biz-change-logs/policy");}
+export async function exportAuditLogs(query:BizChangeLogQuery):Promise<Blob> {
+  const blob=await api.get<Blob,Blob>("/biz-change-logs/export",{params:query,responseType:"blob"});
+  if(blob.type.includes("application/json")) {
+    const result=JSON.parse(await blob.text()) as {message?:string};throw new Error(result.message || "审计导出失败");
+  }
+  return blob;
+}
+
 export async function getBizChangeLog(id: string): Promise<BizChangeLog> {
   return api.get<BizChangeLog, BizChangeLog>(`/biz-change-logs/${id}`);
 }

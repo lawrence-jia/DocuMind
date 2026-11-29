@@ -1,7 +1,9 @@
 package com.documind.kb.service.impl;
 
 import com.documind.doc.chunk.blockaware.DocumentChunkingService;
-import com.documind.doc.parser.TikaDocumentParser;
+import com.documind.doc.parser.DocumentExtractor;
+import com.documind.doc.parser.DocumentExtraction;
+import com.documind.foundation.constants.BizChangeLogContext;
 import com.documind.foundation.exceptions.ClientException;
 import com.documind.kb.controller.dto.*;
 import com.documind.kb.dao.entity.*;
@@ -16,6 +18,9 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.*;
 import org.mockito.junit.jupiter.MockitoExtension;
 import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import java.util.*;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
@@ -24,17 +29,23 @@ import static org.mockito.Mockito.*;
 /** 算法与业务入口共用配置；任务生命周期/原子发布另由真实 PostgreSQL 测试验证。 */
 @ExtendWith(MockitoExtension.class)
 class KnowledgeDocumentChunkingTest {
+    @Mock BizChangeLogContext audit;
+    @Mock org.springframework.transaction.PlatformTransactionManager transactions;
+    @Mock com.documind.foundation.mq.producer.MessageQueueProducer messageQueueProducer;
+    @Mock com.documind.kb.schedule.KnowledgeFileCleanupService fileCleanup;
+    @Mock com.documind.kb.dao.mapper.DocumentImageTaskMapper imageTasks;
     @Mock KnowledgeBaseMapper knowledgeBaseMapper;
     @Mock KnowledgeDocumentMapper documentMapper;
     @Mock KnowledgeDocumentChunkLogMapper chunkLogMapper;
     @Mock KnowledgeChunkService chunkService;
     @Mock FileStorageService fileStorageService;
-    @Mock TikaDocumentParser tikaDocumentParser;
+    @Mock DocumentExtractor documentExtractor;
+    @Mock KnowledgeDocumentExtractionService extractionService;
+    @Mock DocumentPostprocessingService postprocessing;
+    @Spy ObjectMapper json = new ObjectMapper();
     @Mock VectorStoreService vectorStoreService;
     @Mock KnowledgeDocumentIndexWriter indexWriter;
     @Mock KnowledgeDocumentTaskService taskService;
-    @Mock com.documind.repository.embedding.ChunkEmbeddingService chunkEmbeddingService;
-    @Mock com.documind.repository.vector.config.RagVectorProperties ragVectorProperties;
     @Spy DocumentChunkingService documentChunkingService = new DocumentChunkingService(new ObjectMapper());
     @Spy KnowledgeDocumentScheduleService documentScheduleService = new KnowledgeDocumentScheduleService(
             mock(KnowledgeDocumentScheduleMapper.class), new com.documind.kb.config.KnowledgeScheduleProperties());
@@ -60,6 +71,9 @@ class KnowledgeDocumentChunkingTest {
                 .status("running").startTime(new Date()).build();
         when(taskService.claim(event)).thenReturn(new KnowledgeDocumentTaskService.Claim(document(config), task));
     }
+    private KnowledgeDocumentExtractionService.View extraction(String text) {
+        return new KnowledgeDocumentExtractionService.View("extraction", new DocumentExtraction(text,"simple",Map.of(),List.of(),List.of()));
+    }
     private void knowledgeBaseExists() {
         when(knowledgeBaseMapper.selectById("kb")).thenReturn(KnowledgeBaseDO.builder()
                 .id("kb").collectionName("space").embeddingModel("test-model").build());
@@ -68,17 +82,29 @@ class KnowledgeDocumentChunkingTest {
     @Test void workerUsesConfiguredWindowsAndPreallocatedIds() throws Exception {
         knowledgeBaseExists();
         claim("{\"chunkSize\":4,\"overlapSize\":1}");
-        when(ragVectorProperties.getDimension()).thenReturn(3);
-        when(fileStorageService.openStream("file")).thenReturn(new ByteArrayInputStream(new byte[0]));
-        when(tikaDocumentParser.parse(any(), eq("test.txt"))).thenReturn("abcdefghij");
-        var vectors = List.of(new com.documind.repository.vector.model.VectorChunk("a",0,"abcd", Map.of(),new float[]{1,2,3}));
-        when(chunkEmbeddingService.embedChunks(anyList(), eq("test-model"), eq(3))).thenReturn(vectors);
+
+        when(extractionService.extract(any(), eq(false))).thenReturn(extraction("abcdefghij"));
+
         assertTrue(documents.executeChunk(event));
         @SuppressWarnings("unchecked")
         ArgumentCaptor<List<KnowledgeChunkDO>> prepared = ArgumentCaptor.forClass(List.class);
-        verify(indexWriter).replace(any(), any(), prepared.capture(), same(vectors), any());
+        verify(indexWriter).process(any(), any(), prepared.capture(), any(),any());
         assertEquals(List.of("abcd", "defg", "ghij"), prepared.getValue().stream().map(KnowledgeChunkDO::getContent).toList());
         assertTrue(prepared.getValue().stream().allMatch(c -> c.getId() != null));
+    }
+    @Test void parentChildPreparationCarriesOffsetsAndParentLinks() {
+        knowledgeBaseExists();
+        var doc=document("{\"enableParentChild\":true,\"parentChunkSize\":800,\"childChunkSize\":120}");doc.setChunkStrategy("auto");doc.setChunkVersion(1L);
+        var task=KnowledgeDocumentChunkLogDO.builder().id("task").docId("doc").taskVersion(1L).status("running").startTime(new Date()).build();
+        when(taskService.claim(event)).thenReturn(new KnowledgeDocumentTaskService.Claim(doc,task));
+
+        when(extractionService.extract(any(),eq(false))).thenReturn(extraction("# Manual\n\n## A\n"+"Source 中文😀 sentence。".repeat(100)+"\n## B\n"+"More content。".repeat(100)));
+
+        assertTrue(documents.executeChunk(event));
+        ArgumentCaptor<List<KnowledgeChunkDO>> rows=ArgumentCaptor.forClass(List.class);verify(indexWriter).process(any(),any(),rows.capture(),any(),any());
+        var parents=rows.getValue().stream().filter(c->"parent_text".equals(c.getChunkType())).toList();var children=rows.getValue().stream().filter(c->"text".equals(c.getChunkType())).toList();assertFalse(parents.isEmpty());assertFalse(children.isEmpty());assertTrue(children.stream().anyMatch(c->c.getParentChunkId()!=null));
+        assertTrue(parents.stream().allMatch(c -> c.getStartOffset() != null));assertTrue(children.stream().allMatch(c->c.getParentChunkId()!=null));
+        assertTrue(doc.getChunkingDiagnostics().contains("selectedTier"));
     }
     @Test void malformedConfigurationFailsBeforePublication() {
         knowledgeBaseExists(); claim("{");
@@ -88,8 +114,7 @@ class KnowledgeDocumentChunkingTest {
     }
     @Test void emptyDocumentFailsBeforePublication() throws Exception {
         knowledgeBaseExists(); claim("{}");
-        when(fileStorageService.openStream("file")).thenReturn(new ByteArrayInputStream(new byte[0]));
-        when(tikaDocumentParser.parse(any(), any())).thenReturn(" \n ");
+        when(extractionService.extract(any(), eq(false))).thenReturn(extraction(" \n "));
         assertFalse(documents.executeChunk(event));
         verifyNoInteractions(indexWriter);
         verify(taskService).fail(eq(event), contains("正文"), any());
@@ -98,14 +123,14 @@ class KnowledgeDocumentChunkingTest {
         claim("{}");
         assertFalse(documents.executeChunk(event));
         verify(taskService).fail(eq(event), contains("知识库不存在"), any());
-        verifyNoInteractions(indexWriter, chunkEmbeddingService, fileStorageService);
+        verifyNoInteractions(indexWriter, fileStorageService);
     }
     @Test void missingCollectionFailsInsteadOfReportingSuccess() {
         claim("{}");
         when(knowledgeBaseMapper.selectById("kb")).thenReturn(KnowledgeBaseDO.builder().id("kb").build());
         assertFalse(documents.executeChunk(event));
         verify(taskService).fail(eq(event), contains("向量空间"), any());
-        verifyNoInteractions(indexWriter, chunkEmbeddingService, fileStorageService);
+        verifyNoInteractions(indexWriter, fileStorageService);
     }
     @Test void updateKeepsExplicitZeroOverlapAndNormalizesPartialConfiguration() {
         when(documentMapper.selectOne(any())).thenReturn(document("{}"));
@@ -136,28 +161,56 @@ class KnowledgeDocumentChunkingTest {
         verify(documentMapper, never()).insert(any(KnowledgeDocumentDO.class));
     }
     @Test void refreshUsesCandidateFileAndNormalizesTypeBeforeAtomicPublication() throws Exception {
-        knowledgeBaseExists(); claim("{}"); when(ragVectorProperties.getDimension()).thenReturn(3);
-        when(fileStorageService.openStream("space/refresh-task")).thenReturn(new ByteArrayInputStream(new byte[0]));
-        when(tikaDocumentParser.parse(any(),eq("new.txt"))).thenReturn("refreshed text");
-        when(chunkEmbeddingService.embedChunks(anyList(),eq("test-model"),eq(3))).thenReturn(List.of());
+        knowledgeBaseExists(); claim("{}");
+        when(extractionService.extract(any(),eq(false))).thenReturn(extraction("refreshed text"));
+
         var stored=com.documind.repository.storage.dto.StoredFileDTO.builder().url("space/refresh-task")
                 .originalFilename("new.txt").detectedType("text/plain").size(14L).build();
         assertTrue(documents.executeRefresh(event,stored));
         var snapshot=ArgumentCaptor.forClass(KnowledgeDocumentDO.class);
-        verify(indexWriter).replace(snapshot.capture(),any(),anyList(),anyList(),any());
+        verify(indexWriter).process(snapshot.capture(),any(),anyList(),any(),any());
         assertEquals("space/refresh-task",snapshot.getValue().getFileUrl());
         assertEquals("new.txt",snapshot.getValue().getDocName()); assertEquals("txt",snapshot.getValue().getFileType());
         verify(documentMapper,never()).update(any(com.baomidou.mybatisplus.core.conditions.Wrapper.class));
     }
     @Test void refreshParseFailureDoesNotPublishCandidateMetadataOrIndex() throws Exception {
         knowledgeBaseExists(); claim("{}");
-        when(fileStorageService.openStream("space/refresh-task")).thenReturn(new ByteArrayInputStream(new byte[0]));
-        when(tikaDocumentParser.parse(any(),eq("new.txt"))).thenThrow(new IllegalStateException("parse failed"));
+        when(extractionService.extract(any(),eq(false))).thenThrow(new IllegalStateException("parse failed"));
         var stored=com.documind.repository.storage.dto.StoredFileDTO.builder().url("space/refresh-task")
                 .originalFilename("new.txt").detectedType("text/plain").size(14L).build();
         assertFalse(documents.executeRefresh(event,stored));
-        verify(taskService).fail(eq(event),contains("parse failed"),any()); verifyNoInteractions(indexWriter,chunkEmbeddingService);
+        verify(taskService).fail(eq(event),contains("parse failed"),any()); verifyNoInteractions(indexWriter);
         verify(documentMapper,never()).update(any(com.baomidou.mybatisplus.core.conditions.Wrapper.class));
     }
 
+
+    @Test void uploadStoresSourceAndAtomicallyAcceptsBackgroundWorkWithoutParsingOnHttpThread() throws Exception {
+        var kb=KnowledgeBaseDO.builder().id("kb").collectionName("space").embeddingModel("model").initStatus("ready").build();
+        when(knowledgeBaseMapper.selectById("kb")).thenReturn(kb);when(knowledgeBaseMapper.selectOne(any())).thenReturn(kb);
+        when(documentExtractor.normalizeEngine(any())).thenReturn("auto");when(documentExtractor.normalizeConfig(any())).thenReturn("{}");
+        when(documentExtractor.detectSupportedType(any(),eq("a.txt"),eq("auto"))).thenReturn("text/plain");
+        when(fileCleanup.stageUpload(anyString(),eq("space"))).thenReturn("staged");
+        when(fileStorageService.uploadAtKey(eq("staged"),any(),eq(4L),eq("a.txt"),eq("text/plain"))).thenAnswer(call -> {
+            InputStream body = call.getArgument(1);
+            ByteArrayOutputStream stored = new ByteArrayOutputStream();
+            body.transferTo(stored);
+            assertArrayEquals("data".getBytes(StandardCharsets.UTF_8), stored.toByteArray());
+            return com.documind.repository.storage.dto.StoredFileDTO.builder()
+                    .url("staged").originalFilename("a.txt").detectedType("txt").size(4L).build();
+        });
+        when(taskService.prepare(any(KnowledgeDocumentDO.class),anyString())).thenAnswer(call->{KnowledgeDocumentDO doc=call.getArgument(0);return KnowledgeDocumentChunkEvent.builder().docId(doc.getId()).kbId("kb").taskId("automatic-task").taskVersion(1L).operator("tester").build();});
+        org.springframework.test.util.ReflectionTestUtils.setField(documents,"chunkTopic","upload-test");
+        doAnswer(call->{java.util.function.Consumer<Object> action=call.getArgument(4);action.accept(null);return null;}).when(messageQueueProducer).sendInTransaction(eq("upload-test"),anyString(),anyString(),any(),any());
+        com.documind.foundation.context.UserContext.set(com.documind.foundation.context.LoginUser.builder().userId("u").username("tester").build());
+        try {
+            var request=new KnowledgeDocumentUploadDTO();request.setSourceType("file");
+            var result=documents.upload("kb",request,new org.springframework.mock.web.MockMultipartFile("file","a.txt","text/plain","data".getBytes()));
+            assertEquals("running",result.getStatus());
+            var order=inOrder(fileStorageService,messageQueueProducer,documentMapper,taskService);
+            order.verify(fileStorageService).uploadAtKey(eq("staged"),any(),eq(4L),eq("a.txt"),anyString());
+            order.verify(messageQueueProducer).sendInTransaction(eq("upload-test"),eq("automatic-task"),anyString(),any(),any());
+            order.verify(documentMapper).insert(argThat((KnowledgeDocumentDO doc) -> cn.hutool.crypto.SecureUtil.sha256("data").equals(doc.getFileHash())));order.verify(taskService).accept(any(KnowledgeDocumentChunkEvent.class));
+            verifyNoInteractions(extractionService,indexWriter);
+        } finally {com.documind.foundation.context.UserContext.clear();}
+    }
 }

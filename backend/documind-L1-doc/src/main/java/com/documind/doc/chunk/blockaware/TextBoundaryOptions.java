@@ -17,7 +17,7 @@ public record TextBoundaryOptions(
         }
     }
 
-    public Map<String,Integer> toConfigMap(){
+    public Map<String,Object> toConfigMap(){
         return Map.of(
                 "targetChars", targetChars,
                 "overlapChars", overlapChars,

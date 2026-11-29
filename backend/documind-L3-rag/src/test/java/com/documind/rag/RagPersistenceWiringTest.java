@@ -28,6 +28,7 @@ class RagPersistenceWiringTest {
         @Bean ChatTaskMapper tasks() { return mock(ChatTaskMapper.class); }
         @Bean KnowledgeBaseCatalog catalog() { return mock(KnowledgeBaseCatalog.class); }
         @Bean PlatformTransactionManager transactions() { return mock(PlatformTransactionManager.class); }
+        @Bean com.documind.rag.attachment.ChatAttachmentService attachments() { return mock(com.documind.rag.attachment.ChatAttachmentService.class); }
         @Bean ObjectMapper json() { return new ObjectMapper(); }
         @Bean LocalValidatorFactoryBean validator() { return new LocalValidatorFactoryBean(); }
     }

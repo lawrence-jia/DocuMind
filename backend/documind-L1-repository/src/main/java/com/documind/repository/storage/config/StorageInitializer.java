@@ -13,9 +13,10 @@ import java.util.concurrent.TimeUnit;
 
 /**
  * 对象存储桶启动初始化器
- * 系统启动时自动检查并创建两个全局桶：
+ * 系统启动时自动检查并创建三个全局桶：
  * 1. 知识库桶 (documind-sources)：私有，按 collectionName 目录隔离存放文档
- * 2. 资产桶 (documind-assets)：公共读，存放图片/表格切片等供浏览器预览
+ * 2. 资产桶 (documind-assets)：公共读，仅存放头像等公开资产
+ * 3. 资源桶 (documind-resources)：私有，存放文档图片、聊天图片和临时附件
  */
 @Slf4j
 @Component
@@ -35,6 +36,8 @@ public class StorageInitializer {
     public void initBuckets() {
         ensureBucket(properties.getKbBucket(), false);
         ensureBucket(properties.getAssetBucket(), true);
+        if(properties.getResourceBucket().equals(properties.getAssetBucket()) || properties.getResourceBucket().equals(properties.getKbBucket()))throw new IllegalStateException("资源目录必须使用独立私有桶");
+        ensureBucket(properties.getResourceBucket(), false);
     }
 
     private void ensureBucket(String bucket, boolean publicRead) {

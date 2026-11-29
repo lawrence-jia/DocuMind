@@ -11,7 +11,7 @@ import java.util.Date;
 /**
  * 用户实体（DO = Data Object）
  *
- * <p>对应数据库 {@code user} 表的 JPA 实体。Service 层通过它读取用户记录进行登录校验。
+ * <p>对应数据库 {@code t_user} 表的 MyBatis-Plus 实体。Service 层通过它读取用户记录进行登录校验。
  *
  * <p>命名约定：{@code XxxDO} 表示「与表一一对应的数据对象」，区别于
  * Controller 入参（{@code DTO}）和出参（{@code VO}）。
@@ -23,13 +23,13 @@ import java.util.Date;
  *   <li>{@code @AllArgsConstructor}：便于测试或手工构造对象。</li>
  * </ul>
  *
- * <p>注意：当前类为空骨架，待补齐与业务相关的字段（如 id、username、password、role、avatar 等）。
+ * <p>新写入密码为带格式前缀的哈希；历史明文在成功登录后升级。
  */
 @Data
 @NoArgsConstructor
 @AllArgsConstructor
 @Builder
-@TableName("t_user")
+@TableName(value = "t_user", autoResultMap = true)
 public class UserDO {
 
     /**
@@ -59,12 +59,18 @@ public class UserDO {
 
     private String username;
 
+    @lombok.ToString.Exclude
     private String password;
 
     /**
      * 用户头像 URL
      */
     private String avatar;
+
+    private String avatarKey;
+
+    @TableField(typeHandler = com.documind.foundation.database.JsonbTypeHandler.class)
+    private String preferences;
 
     /**
      * 角色：admin / user

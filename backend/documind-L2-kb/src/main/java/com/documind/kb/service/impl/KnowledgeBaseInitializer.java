@@ -8,7 +8,6 @@ import com.documind.repository.vector.VectorStoreAdmin;
 import com.documind.repository.vector.model.*;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
@@ -19,7 +18,6 @@ import java.util.Date;
 @Service
 @RequiredArgsConstructor
 public class KnowledgeBaseInitializer {
-    private final JdbcTemplate jdbc;
     private final KnowledgeBaseMapper bases;
     private final FileStorageService files;
     private final VectorStoreAdmin vectors;
@@ -29,29 +27,26 @@ public class KnowledgeBaseInitializer {
     @Transactional(propagation = Propagation.NOT_SUPPORTED)
     public void initialize(String kbId) {
         Date lease = new Date(System.currentTimeMillis() + properties.getRunningTimeoutMinutes() * 60_000L);
-        int claimed = jdbc.update("""
-                UPDATE t_knowledge_base SET init_status='initializing',init_error=NULL,next_init_time=?,update_time=CURRENT_TIMESTAMP
-                WHERE id=? AND deleted=0 AND init_status IN ('initializing','failed') AND next_init_time<=CURRENT_TIMESTAMP
-                """, lease, kbId);
+        int claimed = bases.claimInitialization(kbId, lease);
         if (claimed == 0) return;
         String status = "ready", error = null;
         Date next = null;
         try {
             var kb = bases.selectById(kbId);
-            var model = models.resolve(kb.getEmbeddingModel());
+
             files.createKnowledgeSpace(kb.getCollectionName());
+            if(!Boolean.FALSE.equals(kb.getVectorEnabled())){
+            var model=models.resolve(kb.getEmbeddingModel());
             vectors.ensureVectorSpace(VectorSpaceSpec.builder()
                     .spaceId(VectorSpaceId.builder().logicalName(kb.getCollectionName()).build())
                     .dimension(model.candidate().getDimension()).remark(kb.getName()).build());
+            }
         } catch (Exception e) {
             status = "failed"; error = e.toString();
             next = new Date(System.currentTimeMillis() + 60_000L);
             log.warn("知识库资源初始化失败，保留记录等待重试: kbId={}", kbId, e);
         }
         // 过期执行不能覆盖后续领取；删除和修改也使用知识库行锁协调。
-        jdbc.update("""
-                UPDATE t_knowledge_base SET init_status=?,init_error=?,next_init_time=?,update_time=CURRENT_TIMESTAMP
-                WHERE id=? AND deleted=0 AND init_status='initializing' AND next_init_time=?
-                """, status, error, next, kbId, lease);
+        bases.finishInitialization(kbId, lease, status, error, next);
     }
 }

@@ -34,6 +34,22 @@ import org.springframework.web.bind.annotation.RestController;
 public class BizChangeLogController {
 
     private final BizChangeLogService bizChangeLogService;
+    private final com.documind.console.audit.service.AuditRetentionJob retention;
+
+    @GetMapping("/biz-change-logs/export")
+    public org.springframework.http.ResponseEntity<byte[]> export(BizChangeLogPageRequest request) {
+        StpUtil.checkRole("admin");
+        byte[] csv=bizChangeLogService.export(request);
+        return org.springframework.http.ResponseEntity.ok()
+            .contentType(org.springframework.http.MediaType.parseMediaType("text/csv;charset=UTF-8"))
+            .header("Cache-Control","no-store")
+            .header("Content-Disposition","attachment; filename=\"audit-log-"+java.time.LocalDate.now(java.time.ZoneOffset.UTC)+".csv\"").body(csv);
+    }
+    @GetMapping("/biz-change-logs/policy")
+    public Result<com.documind.console.audit.service.AuditRetentionJob.Policy> policy() {
+        StpUtil.checkRole("admin");
+        return Results.success(retention.policy());
+    }
 
     @GetMapping("/biz-change-logs")
     public Result<IPage<BizChangeLogVO>> page(BizChangeLogPageRequest requestParam) {

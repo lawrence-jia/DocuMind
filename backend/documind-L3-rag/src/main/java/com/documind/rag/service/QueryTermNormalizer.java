@@ -1,20 +1,17 @@
 package com.documind.rag.service;
 
+import com.documind.rag.dao.mapper.QueryTermMappingMapper;
+import com.documind.rag.dao.mapper.QueryTermMappingMapper.Rule;
 import lombok.RequiredArgsConstructor;
-import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 
 @Service
 @RequiredArgsConstructor
 public class QueryTermNormalizer {
-    private final JdbcTemplate jdbc;
+    private final QueryTermMappingMapper mappings;
 
     public String normalize(String question) {
-        var rules = jdbc.query("""
-                SELECT source_term, target_term FROM t_query_term_mapping
-                WHERE enabled=1 AND deleted=0 AND domain IS NULL AND match_type=1
-                ORDER BY priority ASC, length(source_term) DESC, id ASC LIMIT 1000
-                """, (row, index) -> new Rule(row.getString(1), row.getString(2)));
+        var rules = mappings.selectEnabledGlobalRules();
         StringBuilder output = new StringBuilder();
         for (int offset = 0; offset < question.length();) {
             Rule found = null;
@@ -38,6 +35,4 @@ public class QueryTermNormalizer {
         String result = output.toString().strip();
         return result.isEmpty() ? question : result;
     }
-
-    private record Rule(String source, String target) { }
 }
