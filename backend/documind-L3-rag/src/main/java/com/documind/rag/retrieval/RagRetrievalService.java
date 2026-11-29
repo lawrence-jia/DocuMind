@@ -6,9 +6,9 @@ import com.documind.kb.service.KnowledgeVectorSearchService;
 import com.documind.rag.config.RagChatProperties;
 import com.documind.repository.embedding.EmbeddingService;
 import com.documind.repository.rerank.ConfiguredReranker;
+import com.documind.repository.rerank.JevDecisionClient;
 
-import lombok.RequiredArgsConstructor;
-
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 import java.util.ArrayList;
@@ -25,7 +25,6 @@ import java.util.function.BooleanSupplier;
 
 /** L3 连接已有能力，不另写一套向量 SQL，也不在模型调用外包数据库事务。 */
 @Service
-@RequiredArgsConstructor
 public class RagRetrievalService {
     private static final org.slf4j.Logger log =
             org.slf4j.LoggerFactory.getLogger(RagRetrievalService.class);
@@ -35,8 +34,38 @@ public class RagRetrievalService {
     private final KnowledgeVectorSearchService search;
     private final RagChatProperties properties;
     private final Optional<GraphSearchChannel> graph;
-
     private final ConfiguredReranker reranker;
+    private final Optional<JevDecisionClient> jevClient;
+
+    public RagRetrievalService(
+            KnowledgeBaseCatalog catalog,
+            EmbeddingService embeddings,
+            KnowledgeVectorSearchService search,
+            RagChatProperties properties,
+            Optional<GraphSearchChannel> graph,
+            ConfiguredReranker reranker) {
+        this(catalog, embeddings, search, properties, graph, reranker, Optional.empty());
+    }
+
+    @Autowired
+    public RagRetrievalService(
+            KnowledgeBaseCatalog catalog,
+            EmbeddingService embeddings,
+            KnowledgeVectorSearchService search,
+            RagChatProperties properties,
+            Optional<GraphSearchChannel> graph,
+            ConfiguredReranker reranker,
+            Optional<JevDecisionClient> jevClient) {
+        this.catalog = catalog;
+        this.embeddings = embeddings;
+        this.search = search;
+        this.properties = properties;
+        this.graph = graph;
+        this.reranker = reranker;
+        this.jevClient = jevClient;
+    }
+
+    private record ScoredEvidence(RagEvidence evidence, double score) {}
 
     private record EmbeddingKey(String model, String question) {}
 
@@ -124,27 +153,74 @@ public class RagRetrievalService {
                 .toList();
     }
 
-    private List<RagEvidence> rerank(
+    private List<ScoredEvidence> scoreAndRank(
             List<String> questions,
             List<RagEvidence> candidates,
+            List<ScoredEvidence> previousEvidence,
             BooleanSupplier cancelled) {
         checkCancelled(cancelled);
-        if (candidates.size() < 2) return candidates;
-        List<RagEvidence> ranked = candidates;
-        try {
-            var order = reranker.rank(String.join("\n", questions),
-                    candidates.stream().map(RagEvidence::content).toList());
-            if (!order.isEmpty()) {
-                var indices = new LinkedHashSet<Integer>();
-                for (var row : order) indices.add(row.index());
-                for (int i = 0; i < candidates.size(); i++) indices.add(i);
-                ranked = indices.stream().map(candidates::get).toList();
+        if (candidates.isEmpty()) return List.of();
+        if (candidates.size() < 2) return List.of(new ScoredEvidence(candidates.get(0), 1.0));
+
+        String combinedQuery = String.join("\n", questions);
+        List<ConfiguredReranker.Rank> order = List.of();
+        boolean usedJev = false;
+
+        if (jevClient.isPresent() && jevClient.get().isEnabled()) {
+            try {
+                var jevCandidates =
+                        candidates.stream()
+                                .map(c -> new JevDecisionClient.Candidate(c.docName(), c.content()))
+                                .toList();
+                var jevContext =
+                        previousEvidence.stream()
+                                .map(
+                                        e ->
+                                                new JevDecisionClient.Evidence(
+                                                        e.evidence().docName(),
+                                                        e.evidence().content(),
+                                                        e.score()))
+                                .toList();
+                order = jevClient.get().scoreWithContext(combinedQuery, jevCandidates, jevContext);
+                usedJev = !order.isEmpty();
+            } catch (RuntimeException error) {
+                log.warn("JEV 上下文判别未完成，回退至常规 Rerank: {}", error.getMessage());
             }
-        } catch (RuntimeException error) {
-            log.warn("Rerank 未完成，使用 RRF 候选排序");
+        }
+
+        if (!usedJev) {
+            try {
+                order =
+                        reranker.rank(
+                                combinedQuery,
+                                candidates.stream().map(RagEvidence::content).toList());
+            } catch (RuntimeException error) {
+                log.warn("Rerank 未完成，使用 RRF 候选排序");
+            }
         }
         checkCancelled(cancelled);
-        return ranked;
+
+        if (order.isEmpty()) {
+            var fallback = new ArrayList<ScoredEvidence>(candidates.size());
+            for (int i = 0; i < candidates.size(); i++) {
+                fallback.add(new ScoredEvidence(candidates.get(i), 1.0 / (1.0 + i)));
+            }
+            return List.copyOf(fallback);
+        }
+
+        var result = new ArrayList<ScoredEvidence>(candidates.size());
+        var seen = new HashSet<Integer>();
+        for (var row : order) {
+            if (row.index() >= 0 && row.index() < candidates.size() && seen.add(row.index())) {
+                result.add(new ScoredEvidence(candidates.get(row.index()), row.score()));
+            }
+        }
+        for (int i = 0; i < candidates.size(); i++) {
+            if (seen.add(i)) {
+                result.add(new ScoredEvidence(candidates.get(i), 0.0));
+            }
+        }
+        return List.copyOf(result);
     }
 
     public record Target(String kbId, List<String> questions, int topK) {}
@@ -171,13 +247,100 @@ public class RagRetrievalService {
             channels.add(candidates(scopes.get(target.kbId()), target.questions(),
                     limit, cancelled, queryVectors));
         }
-        var ranked = rerank(List.copyOf(questions), fuseChannels(channels, 600), cancelled);
+        var questionList = List.copyOf(questions);
+        var fused = fuseChannels(channels, 600);
+        var scored = scoreAndRank(questionList, fused, List.of(), cancelled);
+        scored = runMultihopExpansion(scopes, questionList, fused, scored, cancelled);
+
+        var ranked = scored.stream().map(ScoredEvidence::evidence).toList();
         if (properties.isDppDiversityEnabled()) {
             ranked = LocalDppReranker.rank(ranked, RagEvidence::content, resultLimit);
         }
         var finalists = ranked.stream().limit(resultLimit).toList();
         return expand(scopes, finalists, cancelled).stream()
                 .filter(item -> item.content() != null && !item.content().isBlank()).toList();
+    }
+
+    private List<ScoredEvidence> runMultihopExpansion(
+            Map<String, KnowledgeBaseCatalog.Scope> scopes,
+            List<String> questions,
+            List<RagEvidence> initialFused,
+            List<ScoredEvidence> currentScored,
+            BooleanSupplier cancelled) {
+        int maxHops = Math.min(2, properties.getMultihopMaxHops());
+        if (!properties.isMultihopExpansionEnabled() || maxHops <= 0 || currentScored.isEmpty()) {
+            return currentScored;
+        }
+        String primaryQuestion = String.join(" ", questions);
+        var protectedHits =
+                currentScored.subList(0, Math.min(5, currentScored.size())).stream()
+                        .map(ScoredEvidence::evidence)
+                        .toList();
+        var seenChunkIds = new HashSet<String>();
+        for (var item : initialFused) {
+            if (item instanceof RagEvidence.Vector v) {
+                seenChunkIds.add(v.hit().chunkId());
+            }
+        }
+        var expandedSeedIds = new HashSet<String>();
+        var carried = new LinkedHashMap<EvidenceKey, RagEvidence>();
+        var scored = currentScored;
+
+        for (int hop = 1; hop <= maxHops; hop++) {
+            checkCancelled(cancelled);
+            var seedsByKb =
+                    new LinkedHashMap<String, List<KnowledgeVectorSearchService.ExpansionSeed>>();
+            int picked = 0;
+            for (var item : scored) {
+                if (picked >= properties.getMultihopSeedCount()) break;
+                if (item.evidence() instanceof RagEvidence.Vector v
+                        && expandedSeedIds.add(v.hit().chunkId())) {
+                    seedsByKb
+                            .computeIfAbsent(v.kbId(), id -> new ArrayList<>())
+                            .add(
+                                    new KnowledgeVectorSearchService.ExpansionSeed(
+                                            v.hit().chunkId(), v.content(), item.score()));
+                    carried.putIfAbsent(EvidenceKey.of(v), v);
+                    picked++;
+                }
+            }
+            if (seedsByKb.isEmpty()) break;
+
+            var newHits = new ArrayList<RagEvidence>();
+            for (var entry : seedsByKb.entrySet()) {
+                checkCancelled(cancelled);
+                var scope = scopes.get(entry.getKey());
+                if (scope == null || !scope.keywordEnabled()) continue;
+                var expanded =
+                        search.expandByTerms(
+                                scope.collectionName(),
+                                primaryQuestion,
+                                entry.getValue(),
+                                seenChunkIds,
+                                properties.getMultihopTermLimit(),
+                                properties.getMultihopCandidateLimit());
+                if (expanded == null) continue;
+                for (var hit : expanded) {
+                    if (seenChunkIds.add(hit.chunkId())) {
+                        newHits.add(new RagEvidence.Vector(hit));
+                    }
+                }
+            }
+            if (newHits.isEmpty()) break;
+
+            var poolMap = new LinkedHashMap<EvidenceKey, RagEvidence>();
+            for (var item : protectedHits) poolMap.putIfAbsent(EvidenceKey.of(item), item);
+            for (var item : carried.values()) poolMap.putIfAbsent(EvidenceKey.of(item), item);
+            for (var item : scored) {
+                if (poolMap.size() >= 20) break;
+                poolMap.putIfAbsent(EvidenceKey.of(item.evidence()), item.evidence());
+            }
+            for (var item : newHits) poolMap.putIfAbsent(EvidenceKey.of(item), item);
+
+            var contextEvidence = scored.subList(0, Math.min(10, scored.size()));
+            scored = scoreAndRank(questions, List.copyOf(poolMap.values()), contextEvidence, cancelled);
+        }
+        return scored;
     }
 
     private List<RagEvidence> expand(

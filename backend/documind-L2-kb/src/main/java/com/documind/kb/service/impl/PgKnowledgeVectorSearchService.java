@@ -76,6 +76,94 @@ public class PgKnowledgeVectorSearchService implements KnowledgeVectorSearchServ
                 .toList();
     }
 
+    @Override
+    public List<Hit> expandByTerms(
+            String collectionName,
+            String question,
+            List<ExpansionSeed> seeds,
+            java.util.Set<String> excludedChunkIds,
+            int termLimit,
+            int candidateLimit) {
+        if (collectionName == null
+                || collectionName.isBlank()
+                || question == null
+                || question.isBlank()
+                || seeds == null
+                || seeds.isEmpty()
+                || termLimit < 1
+                || candidateLimit < 1) {
+            return List.of();
+        }
+        int cappedTerms = Math.min(termLimit, 20);
+        int cappedCandidates = Math.min(candidateLimit, 200);
+        var extractorSeeds =
+                seeds.stream()
+                        .map(s -> new Sag2ExpansionTermExtractor.Seed(s.chunkId(), s.content(), s.score()))
+                        .toList();
+        List<String> candidateTerms =
+                Sag2ExpansionTermExtractor.collectCandidateTerms(question, extractorSeeds);
+        if (candidateTerms.isEmpty()) {
+            return List.of();
+        }
+        long totalDocs = chunks.countEligibleKeywordChunks(collectionName);
+        var docFrequencies = new java.util.HashMap<String, Long>();
+        List<String> dfQueryTerms =
+                candidateTerms.size() > 256 ? candidateTerms.subList(0, 256) : candidateTerms;
+        var dfRows = chunks.countKeywordTermDocs(collectionName, dfQueryTerms);
+        if (dfRows != null) {
+            for (var df : dfRows) {
+                if (df != null && df.term() != null) {
+                    docFrequencies.put(df.term(), df.docCount());
+                }
+            }
+        }
+
+        List<Sag2ExpansionTermExtractor.TermScore> terms =
+                Sag2ExpansionTermExtractor.extract(
+                        question, extractorSeeds, totalDocs, docFrequencies, cappedTerms);
+        if (terms.isEmpty()) {
+            return List.of();
+        }
+
+        List<String> excludedList =
+                excludedChunkIds == null || excludedChunkIds.isEmpty()
+                        ? List.of()
+                        : List.copyOf(excludedChunkIds);
+        int perTermLimit = Math.min(cappedCandidates, Math.max(5, (cappedCandidates / terms.size()) * 2 + 2));
+        var perTermLists = new java.util.ArrayList<List<KnowledgeChunkMapper.VectorHit>>(terms.size());
+        for (var term : terms) {
+            var rows =
+                    chunks.searchKeywordByTerm(
+                            collectionName, question, term.term(), excludedList, perTermLimit);
+            perTermLists.add(rows == null ? List.of() : rows);
+        }
+
+        // SAG2 Rank Interleaving: round-robin across bridge-term result lists to prevent single-term domination.
+        var interleaved = new java.util.ArrayList<KnowledgeChunkMapper.VectorHit>(cappedCandidates);
+        var seen = new java.util.HashSet<String>();
+        if (excludedChunkIds != null) {
+            seen.addAll(excludedChunkIds);
+        }
+        for (int rank = 0; rank < perTermLimit && interleaved.size() < cappedCandidates; rank++) {
+            for (var list : perTermLists) {
+                if (rank >= list.size()) {
+                    continue;
+                }
+                var row = list.get(rank);
+                if (seen.add(row.id())) {
+                    interleaved.add(row);
+                    if (interleaved.size() >= cappedCandidates) {
+                        break;
+                    }
+                }
+            }
+        }
+        if (interleaved.isEmpty()) {
+            return List.of();
+        }
+        return interleaved.stream().map(row -> lexicalHit(row, "keyword_expansion")).toList();
+    }
+
     private static String[] splitHeadingAndBody(String displayContent) {
         if (displayContent == null || displayContent.isEmpty()) {
             return new String[] {"", ""};

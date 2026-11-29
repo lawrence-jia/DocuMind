@@ -16,6 +16,12 @@ public interface KnowledgeChunkMapper extends BaseMapper<KnowledgeChunkDO> {
                                   @Param("vector") String vector, @Param("limit") int limit);
 
     List<VectorHit> searchKeywords(@Param("collectionName") String collectionName,@Param("question") String question,@Param("limit") int limit);
+    List<VectorHit> searchKeywordByTerm(
+            @Param("collectionName") String collectionName,
+            @Param("question") String question,
+            @Param("term") String term,
+            @Param("excludedIds") List<String> excludedIds,
+            @Param("limit") int limit);
     long countEligibleKeywordChunks(@Param("collectionName") String collectionName);
     List<TermDocFreq> countKeywordTermDocs(@Param("collectionName") String collectionName, @Param("terms") List<String> terms);
     List<VectorHit> searchEntities(@Param("collectionName") String collectionName,

@@ -17,12 +17,24 @@ public interface KnowledgeVectorSearchService {
 
     /** Sparse rank is independent of cosine distance. */
     default List<Hit> searchKeywords(String collectionName,String question,int topK){return List.of();}
+    /** SAG2 multi-hop bridge-term expansion with seen-chunk exclusion and rank interleaving. */
+    default List<Hit> expandByTerms(
+            String collectionName,
+            String question,
+            List<ExpansionSeed> seeds,
+            java.util.Set<String> excludedChunkIds,
+            int termLimit,
+            int candidateLimit) {
+        return List.of();
+    }
     /** Native graph entity matches return original chunks with source coordinates. */
     default List<Hit> searchEntities(String collectionName, String question, int topK) { return List.of(); }
     /** Wiki may guide recall to valid source chunks, which supply the answer evidence. */
     default List<Hit> searchWikiSources(String collectionName, String question, int topK) { return List.of(); }
     /** Called only after ranking; returns current, scoped source bodies and provenance. */
     default List<Hit> expand(String collectionName,List<Hit> ranked){return ranked;}
+
+    record ExpansionSeed(String chunkId, String content, double score) {}
 
     record Hit(String chunkId,String docId,String kbId,String content,Double distance,String docName,String fileType,
                List<java.util.Map<String,Object>> sourceLocators,String sourceType,Double score,List<String> matchedChunkIds,List<String> contextChunkIds) {

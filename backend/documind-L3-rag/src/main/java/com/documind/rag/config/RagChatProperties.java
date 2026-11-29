@@ -26,6 +26,11 @@ public class RagChatProperties {
     private boolean queryRewriteEnabled = true;
     private boolean summaryEnabled = true;
     private boolean dppDiversityEnabled = true;
+    private boolean multihopExpansionEnabled = true;
+    @Min(0) @Max(2) private int multihopMaxHops = 1;
+    @Min(1) @Max(20) private int multihopSeedCount = 5;
+    @Min(1) @Max(20) private int multihopTermLimit = 15;
+    @Min(1) @Max(200) private int multihopCandidateLimit = 30;
     @Min(1) @Max(3600) private int taskTimeoutSeconds = 300;
     @Min(1000) @Max(3_600_000) private long recoveryIntervalMs = 60_000;
     @Min(1) @Max(32) private int maxConcurrentTasks = 4;

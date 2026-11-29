@@ -56,6 +56,24 @@
           AND c.search_vector @@ documind_keyword_query(#{question})
         ORDER BY distance DESC,c.id LIMIT #{limit}
     </select>
+    <select id="searchKeywordByTerm" resultMap="vectorHit">
+        WITH q AS (
+            SELECT phraseto_tsquery('simple', #{term}) AS term_q,
+                   documind_keyword_query(#{question}) || phraseto_tsquery('simple', #{term}) AS rank_q
+        )
+        SELECT c.id,c.doc_id,c.kb_id,<include refid="displayContent"/> AS content,
+               c.source_locators::text AS source_locators,d.doc_name,d.file_type,
+               ts_rank_cd('{0.1, 0.2, 0.4, 1.0}', c.search_vector, q.rank_q) AS distance
+        <include refid="scope"/>
+        CROSS JOIN q
+        WHERE <include refid="eligible"/> AND kb.keyword_enabled=TRUE AND c.chunk_type&lt;&gt;'parent_text'
+          AND c.search_vector @@ q.term_q
+          <if test="excludedIds != null and excludedIds.size() > 0">
+            AND c.id NOT IN
+            <foreach collection="excludedIds" item="id" open="(" separator="," close=")">#{id}</foreach>
+          </if>
+        ORDER BY distance DESC,c.id LIMIT #{limit}
+    </select>
     <select id="countEligibleKeywordChunks" resultType="long">
         SELECT count(*)
         <include refid="scope"/>
