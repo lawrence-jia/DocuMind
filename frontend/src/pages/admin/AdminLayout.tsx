@@ -130,7 +130,7 @@ const menuGroups: MenuGroup[] = [
       },
       {
         path: "/admin/traces",
-        label: "链路追踪（未开放）",
+        label: "链路追踪",
         icon: Workflow
       },
       {
