@@ -148,10 +148,16 @@ export const prettifyNodeName = (name?: string | null): string => {
 };
 
 export const resolveNodeDuration = (node: RagTraceNode): number => {
-  const durationMs = Number(node.durationMs ?? 0);
-  if (Number.isFinite(durationMs) && durationMs > 0) return durationMs;
+  if (node.durationMs != null) return node.durationMs;
   const start = toTimestamp(node.startTime);
   const end = toTimestamp(node.endTime);
   if (start !== null && end !== null && end >= start) return end - start;
   return 0;
+};
+
+export const isTraceRoot = (node: RagTraceNode): boolean => node.nodeType?.toUpperCase() === "ROOT";
+
+export const isTraceStage = (node: RagTraceNode): boolean => {
+  const type = node.nodeType?.toUpperCase();
+  return type !== "ROOT" && type !== "USER_TTFT" && type !== "LLM_TTFT";
 };

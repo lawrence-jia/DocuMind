@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { Link, useNavigate } from "react-router-dom";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
@@ -10,7 +11,7 @@ import {
   DialogTitle
 } from "@/components/ui/dialog";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { CheckCircle2, Copy, Eye, LayoutPanelTop, Loader2, XCircle } from "lucide-react";
+import { CheckCircle2, ChevronRight, Copy, Eye, LayoutPanelTop, Loader2, XCircle } from "lucide-react";
 import { toast } from "sonner";
 import { RelativeTime } from "@/components/RelativeTime";
 import {
@@ -21,6 +22,7 @@ import {
 import { getErrorMessage } from "@/utils/error";
 import {
   formatDuration,
+  isTraceStage,
   normalizeStatus,
   prettifyNodeName,
   resolveNodeDuration,
@@ -34,7 +36,6 @@ interface RunsTableProps {
   current: number;
   pages: number;
   total: number;
-  onOpenRun: (traceId: string) => void;
   onPrevPage: () => void;
   onNextPage: () => void;
 }
@@ -69,8 +70,7 @@ const StatusBadge = ({ status }: { status?: string | null }) => {
 };
 
 function TraceIdCell({ traceId }: { traceId: string }) {
-  const handleCopy = async (event: React.MouseEvent) => {
-    event.stopPropagation();
+  const handleCopy = async () => {
     try {
       await navigator.clipboard.writeText(traceId);
       toast.success("Trace Id 已复制");
@@ -201,14 +201,14 @@ function BriefDialog({ run, onClose, onOpenDetail }: BriefDialogProps) {
     }
   };
 
-  const stats = nodes ? computeBriefStats(nodes) : null;
+  const stats = nodes ? computeBriefStats(nodes.filter(isTraceStage)) : null;
 
   return (
     <Dialog open onOpenChange={(open) => !open && onClose()}>
       <DialogContent className="sm:max-w-[560px]">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-3">
-            <LayoutPanelTop className="h-4 w-4 text-indigo-500" />
+            <LayoutPanelTop className="h-4 w-4 text-brand-500" />
             <span>链路概览</span>
             <StatusBadge status={run.status} />
           </DialogTitle>
@@ -354,16 +354,18 @@ function BriefDialog({ run, onClose, onOpenDetail }: BriefDialogProps) {
   );
 }
 
+const traceDetailPath = (traceId: string) => `/admin/traces/${encodeURIComponent(traceId)}`;
+
 export function RunsTable({
   runs,
   loading,
   current,
   pages,
   total,
-  onOpenRun,
   onPrevPage,
   onNextPage
 }: RunsTableProps) {
+  const navigate = useNavigate();
   const [briefRun, setBriefRun] = useState<RagTraceRun | null>(null);
 
   return (
@@ -379,26 +381,37 @@ export function RunsTable({
               <TableHeader>
                 <TableRow>
                   <TableHead className="trace-col-question">用户问题</TableHead>
-                  <TableHead className="trace-col-trace-id">Trace Id</TableHead>
-                  <TableHead className="trace-col-user">用户名</TableHead>
+                  <TableHead className="trace-col-status">状态</TableHead>
                   <TableHead className="trace-col-duration">耗时</TableHead>
                   <TableHead className="trace-col-duration">首字耗时</TableHead>
-                  <TableHead className="trace-col-status">状态</TableHead>
+                  <TableHead className="trace-col-trace-id">Trace Id</TableHead>
+                  <TableHead className="trace-col-user">用户名</TableHead>
                   <TableHead className="trace-col-time">执行时间</TableHead>
                   <TableHead className="trace-col-action">操作</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
                 {runs.map((run) => (
-                  <TableRow key={run.traceId} className="trace-list-table-row">
+                  <TableRow
+                    key={run.traceId}
+                    className="trace-list-table-row"
+                    onClick={(event) => {
+                      if (event.target instanceof Element && event.target.closest("a,button")) return;
+                      navigate(traceDetailPath(run.traceId));
+                    }}
+                  >
                     <TableCell className="trace-col-question">
-                      {renderTextOrEmpty(run.question)}
+                      <Link
+                        to={traceDetailPath(run.traceId)}
+                        className="admin-link max-w-full"
+                        title={run.question || undefined}
+                      >
+                        <span className="line-clamp-1">{run.question || "查看链路详情"}</span>
+                        <ChevronRight aria-hidden="true" className="h-4 w-4 shrink-0" />
+                      </Link>
                     </TableCell>
-                    <TableCell className="trace-col-trace-id">
-                      <TraceIdCell traceId={run.traceId} />
-                    </TableCell>
-                    <TableCell className="trace-col-user">
-                      {renderTextOrEmpty(run.userName || run.username || run.userId)}
+                    <TableCell className="trace-col-status trace-list-status-cell">
+                      <StatusBadge status={run.status} />
                     </TableCell>
                     <TableCell className="trace-col-duration trace-list-duration-cell">
                       {formatDuration(run.durationMs ?? undefined)}
@@ -406,8 +419,11 @@ export function RunsTable({
                     <TableCell className="trace-col-duration trace-list-duration-cell">
                       {run.ttftMs != null ? formatDuration(run.ttftMs) : renderEmptyPlaceholder()}
                     </TableCell>
-                    <TableCell className="trace-col-status trace-list-status-cell">
-                      <StatusBadge status={run.status} />
+                    <TableCell className="trace-col-trace-id">
+                      <TraceIdCell traceId={run.traceId} />
+                    </TableCell>
+                    <TableCell className="trace-col-user">
+                      {renderTextOrEmpty(run.userName || run.username || run.userId)}
                     </TableCell>
                     <TableCell className="trace-col-time">
                       <RelativeTime value={run.startTime ?? undefined} />
@@ -424,13 +440,15 @@ export function RunsTable({
                           概览
                         </Button>
                         <Button
+                          asChild
                           size="sm"
                           variant="ghost"
                           className="trace-list-action-btn"
-                          onClick={() => onOpenRun(run.traceId)}
                         >
-                          <Eye className="h-3.5 w-3.5" />
-                          详情
+                          <Link to={traceDetailPath(run.traceId)}>
+                            <Eye className="h-3.5 w-3.5" />
+                            详情
+                          </Link>
                         </Button>
                       </div>
                     </TableCell>
@@ -467,7 +485,7 @@ export function RunsTable({
       <BriefDialog
         run={briefRun}
         onClose={() => setBriefRun(null)}
-        onOpenDetail={onOpenRun}
+        onOpenDetail={(traceId) => navigate(traceDetailPath(traceId))}
       />
     </Card>
   );
