@@ -10,7 +10,6 @@ import {
   GitBranch,
   Layers,
   LayoutDashboard,
-  Lightbulb,
   LogOut,
   Menu,
   MessageSquare,
@@ -152,11 +151,6 @@ const menuGroups: MenuGroup[] = [
         icon: Users
       },
       {
-        path: "/admin/sample-questions",
-        label: "示例问题",
-        icon: Lightbulb
-      },
-      {
         path: "/admin/settings",
         label: "系统设置",
         icon: Settings
@@ -174,7 +168,6 @@ const breadcrumbMap: Record<string, string> = {
   ingestion: "数据通道",
   traces: "链路追踪",
   "change-logs": "审计日志",
-  "sample-questions": "示例问题",
   mappings: "关键词映射",
   settings: "系统设置",
   users: "用户管理"
