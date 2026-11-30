@@ -67,6 +67,8 @@ public class RagRetrievalService {
 
     private record ScoredEvidence(RagEvidence evidence, double score) {}
 
+    private record Ranking(List<ScoredEvidence> items, boolean modelScored) {}
+
     private record EmbeddingKey(String model, String question) {}
 
     private List<RagEvidence> candidates(
@@ -153,14 +155,16 @@ public class RagRetrievalService {
                 .toList();
     }
 
-    private List<ScoredEvidence> scoreAndRank(
+    private Ranking scoreAndRank(
             List<String> questions,
             List<RagEvidence> candidates,
             List<ScoredEvidence> previousEvidence,
             BooleanSupplier cancelled) {
         checkCancelled(cancelled);
-        if (candidates.isEmpty()) return List.of();
-        if (candidates.size() < 2) return List.of(new ScoredEvidence(candidates.get(0), 1.0));
+        if (candidates.isEmpty()) return new Ranking(List.of(), false);
+        if (candidates.size() < 2) {
+            return new Ranking(List.of(new ScoredEvidence(candidates.get(0), 1.0)), false);
+        }
 
         String combinedQuery = String.join("\n", questions);
         List<ConfiguredReranker.Rank> order = List.of();
@@ -205,7 +209,7 @@ public class RagRetrievalService {
             for (int i = 0; i < candidates.size(); i++) {
                 fallback.add(new ScoredEvidence(candidates.get(i), 1.0 / (1.0 + i)));
             }
-            return List.copyOf(fallback);
+            return new Ranking(List.copyOf(fallback), false);
         }
 
         var result = new ArrayList<ScoredEvidence>(candidates.size());
@@ -220,7 +224,7 @@ public class RagRetrievalService {
                 result.add(new ScoredEvidence(candidates.get(i), 0.0));
             }
         }
-        return List.copyOf(result);
+        return new Ranking(List.copyOf(result), true);
     }
 
     public record Target(String kbId, List<String> questions, int topK) {}
@@ -249,8 +253,12 @@ public class RagRetrievalService {
         }
         var questionList = List.copyOf(questions);
         var fused = fuseChannels(channels, 600);
-        var scored = scoreAndRank(questionList, fused, List.of(), cancelled);
-        scored = runMultihopExpansion(scopes, questionList, fused, scored, cancelled);
+        var initialRanking = scoreAndRank(questionList, fused, List.of(), cancelled);
+        var scored =
+                shouldSkipMultihop(questionList, initialRanking)
+                        ? initialRanking.items()
+                        : runMultihopExpansion(
+                                scopes, questionList, fused, initialRanking.items(), cancelled);
 
         var ranked = scored.stream().map(ScoredEvidence::evidence).toList();
         if (properties.isDppDiversityEnabled()) {
@@ -338,9 +346,30 @@ public class RagRetrievalService {
             for (var item : newHits) poolMap.putIfAbsent(EvidenceKey.of(item), item);
 
             var contextEvidence = scored.subList(0, Math.min(10, scored.size()));
-            scored = scoreAndRank(questions, List.copyOf(poolMap.values()), contextEvidence, cancelled);
+            scored =
+                    scoreAndRank(questions, List.copyOf(poolMap.values()), contextEvidence, cancelled)
+                            .items();
         }
         return scored;
+    }
+
+    private boolean shouldSkipMultihop(List<String> questions, Ranking initialRanking) {
+        double threshold = properties.getMultihopSkipThreshold();
+        if (threshold <= 0.0 || !initialRanking.modelScored() || initialRanking.items().isEmpty()) {
+            return false;
+        }
+        if (questions.size() > 1) {
+            return false;
+        }
+        double topScore = initialRanking.items().get(0).score();
+        boolean skip = Double.isFinite(topScore) && topScore >= threshold;
+        if (skip) {
+            log.debug(
+                    "跳过多跳词项扩展：单问题首轮精排 Top-1 分数 {} >= 门控阈值 {}",
+                    topScore,
+                    threshold);
+        }
+        return skip;
     }
 
     private List<RagEvidence> expand(

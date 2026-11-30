@@ -28,6 +28,8 @@ public class RagChatProperties {
     private boolean dppDiversityEnabled = true;
     private boolean multihopExpansionEnabled = true;
     @Min(0) @Max(2) private int multihopMaxHops = 1;
+    /** 首轮真实精排（JEV/Rerank）Top-1 分数不低于该阈值且无多子问题时跳过多跳扩展；0 表示关闭门控。 */
+    @DecimalMin("0.0") @DecimalMax("1.0") private double multihopSkipThreshold = 0.85;
     @Min(1) @Max(20) private int multihopSeedCount = 5;
     @Min(1) @Max(20) private int multihopTermLimit = 15;
     @Min(1) @Max(200) private int multihopCandidateLimit = 30;

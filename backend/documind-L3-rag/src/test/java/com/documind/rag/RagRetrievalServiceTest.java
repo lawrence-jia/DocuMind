@@ -106,6 +106,81 @@ class RagRetrievalServiceTest {
         order.verify(search).expand("server-space", List.of(first));
     }
 
+    @Test void multihopGateSkipsExpansionWhenSingleQuestionTopScoreMeetsThreshold() {
+        ready();
+        var a = new KnowledgeVectorSearchService.Hit("a", "doc", "kb", "alpha", .1, "Title", "txt");
+        var b = new KnowledgeVectorSearchService.Hit("b", "doc", "kb", "beta", .2, "Title", "txt");
+        when(search.search("server-space", vector, 5)).thenReturn(List.of(a, b));
+        when(reranker.rank(eq("question"), anyList())).thenReturn(List.of(
+                new ConfiguredReranker.Rank(0, 0.90),
+                new ConfiguredReranker.Rank(1, 0.20)));
+
+        var result = retrieve("kb", "question");
+        assertEquals(List.of("a", "b"), hits(result).stream().map(KnowledgeVectorSearchService.Hit::chunkId).toList());
+        verify(search, never()).expandByTerms(anyString(), anyString(), anyList(), anySet(), anyInt(), anyInt());
+        verify(reranker, times(1)).rank(eq("question"), anyList());
+    }
+
+    @Test void multihopGateRunsExpansionWhenTopScoreBelowThreshold() {
+        ready();
+        var a = new KnowledgeVectorSearchService.Hit("a", "doc", "kb", "alpha", .1, "Title", "txt");
+        var b = new KnowledgeVectorSearchService.Hit("b", "doc", "kb", "beta", .2, "Title", "txt");
+        var hop2 = new KnowledgeVectorSearchService.Hit("c", "doc2", "kb", "gamma bridge", null, "Bridge", "txt",
+                List.of(), "keyword", .8, List.of("c"), List.of("c"));
+        when(search.search("server-space", vector, 5)).thenReturn(List.of(a, b));
+        when(search.expandByTerms(eq("server-space"), eq("question"), anyList(), anySet(), anyInt(), anyInt()))
+                .thenReturn(List.of(hop2));
+        when(reranker.rank(eq("question"), eq(List.of("alpha", "beta")))).thenReturn(List.of(
+                new ConfiguredReranker.Rank(0, 0.70),
+                new ConfiguredReranker.Rank(1, 0.40)));
+        when(reranker.rank(eq("question"), eq(List.of("alpha", "beta", "gamma bridge")))).thenReturn(List.of(
+                new ConfiguredReranker.Rank(0, 0.85),
+                new ConfiguredReranker.Rank(2, 0.80),
+                new ConfiguredReranker.Rank(1, 0.30)));
+
+        var result = retrieve("kb", "question");
+        assertEquals(List.of("a", "c", "b"), hits(result).stream().map(KnowledgeVectorSearchService.Hit::chunkId).toList());
+        verify(search, times(1)).expandByTerms(eq("server-space"), eq("question"), anyList(), anySet(), anyInt(), anyInt());
+        verify(reranker, times(2)).rank(eq("question"), anyList());
+    }
+
+    @Test void multihopGateDoesNotSkipWhenMultipleSubQuestionsPresent() {
+        ready();
+        when(embeddings.embed("second", "kb-model")).thenReturn(List.of(2f, 3f));
+        var a = new KnowledgeVectorSearchService.Hit("a", "doc", "kb", "alpha", .1, "Title", "txt");
+        var b = new KnowledgeVectorSearchService.Hit("b", "doc", "kb", "beta", .2, "Title", "txt");
+        when(search.search("server-space", vector, 5)).thenReturn(List.of(a));
+        when(search.search("server-space", new float[]{2, 3}, 5)).thenReturn(List.of(b));
+        when(reranker.rank(eq("question\nsecond"), anyList())).thenReturn(List.of(
+                new ConfiguredReranker.Rank(0, 0.95),
+                new ConfiguredReranker.Rank(1, 0.50)));
+
+        retrieve("kb", "question", "second");
+        verify(search, times(1)).expandByTerms(eq("server-space"), eq("question second"), anyList(), anySet(), anyInt(), anyInt());
+    }
+
+    @Test void multihopGateDoesNotSkipOnSyntheticFallbackScoreOrWhenGateDisabled() {
+        ready();
+        var a = new KnowledgeVectorSearchService.Hit("a", "doc", "kb", "alpha", .1, "Title", "txt");
+        var b = new KnowledgeVectorSearchService.Hit("b", "doc", "kb", "beta", .2, "Title", "txt");
+        when(search.search("server-space", vector, 5)).thenReturn(List.of(a, b));
+        when(reranker.rank(eq("question"), anyList())).thenReturn(List.of());
+
+        retrieve("kb", "question");
+        verify(search, times(1)).expandByTerms(eq("server-space"), eq("question"), anyList(), anySet(), anyInt(), anyInt());
+
+        reset(search, reranker);
+        ready();
+        properties.setMultihopSkipThreshold(0.0);
+        when(search.search("server-space", vector, 5)).thenReturn(List.of(a, b));
+        when(reranker.rank(eq("question"), anyList())).thenReturn(List.of(
+                new ConfiguredReranker.Rank(0, 0.99),
+                new ConfiguredReranker.Rank(1, 0.10)));
+
+        retrieve("kb", "question");
+        verify(search, times(1)).expandByTerms(eq("server-space"), eq("question"), anyList(), anySet(), anyInt(), anyInt());
+    }
+
     private List<RagEvidence> retrieve(String kbId, String... questions) {
         return service.retrieveRouted(List.of(new RagRetrievalService.Target(kbId, List.of(questions), 0)), () -> false);
     }
