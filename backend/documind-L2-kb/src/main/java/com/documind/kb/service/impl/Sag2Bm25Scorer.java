@@ -32,15 +32,39 @@ public final class Sag2Bm25Scorer {
             List<Candidate<T>> candidates,
             long totalDocs,
             Map<String, Long> docFrequencies) {
+        return rank(question, Map.of(), candidates, totalDocs, docFrequencies);
+    }
+
+    public static <T> List<Scored<T>> rank(
+            String question,
+            Map<String, Double> extraTermWeights,
+            List<Candidate<T>> candidates,
+            long totalDocs,
+            Map<String, Long> docFrequencies) {
         if (candidates == null || candidates.isEmpty()) {
             return List.of();
         }
-        List<String> queryTerms = Sag2LexicalTokenizer.tokenizeQuery(question);
-        if (queryTerms.isEmpty()) {
+        var termWeights = new java.util.LinkedHashMap<String, Double>();
+        for (String term : Sag2LexicalTokenizer.tokenizeQuery(question)) {
+            termWeights.put(term, 1.0);
+        }
+        if (extraTermWeights != null && !extraTermWeights.isEmpty()) {
+            for (var entry : extraTermWeights.entrySet()) {
+                double weight = entry.getValue() == null ? 0.0 : entry.getValue();
+                if (weight <= 0.0 || entry.getKey() == null || entry.getKey().isBlank()) {
+                    continue;
+                }
+                for (String token : Sag2LexicalTokenizer.tokenizeQuery(entry.getKey())) {
+                    termWeights.merge(token, weight, Math::max);
+                }
+            }
+        }
+        if (termWeights.isEmpty()) {
             return candidates.stream()
                     .map(c -> new Scored<>(c.payload(), c.lexicalHint()))
                     .toList();
         }
+        List<String> queryTerms = List.copyOf(termWeights.keySet());
 
         int n = candidates.size();
         var termFreqs = new ArrayList<Map<String, Double>>(n);
@@ -92,7 +116,11 @@ public final class Sag2Bm25Scorer {
                 if (weightedTf <= 0.0) {
                     continue;
                 }
-                score += idfs.get(term) * ((weightedTf * (K1 + 1.0)) / (weightedTf + norm));
+                double queryWeight = termWeights.getOrDefault(term, 1.0);
+                score +=
+                        queryWeight
+                                * idfs.get(term)
+                                * ((weightedTf * (K1 + 1.0)) / (weightedTf + norm));
             }
             entries.add(new Entry<>(candidates.get(i).payload(), score, candidates.get(i).lexicalHint(), i));
         }

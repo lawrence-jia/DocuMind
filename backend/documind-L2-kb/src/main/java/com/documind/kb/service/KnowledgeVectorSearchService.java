@@ -17,6 +17,14 @@ public interface KnowledgeVectorSearchService {
 
     /** Sparse rank is independent of cosine distance. */
     default List<Hit> searchKeywords(String collectionName,String question,int topK){return List.of();}
+    /** Sparse rank augmented with weighted synonym/vector-expanded terms (Table 1 & Table 2). */
+    default List<Hit> searchKeywordsExpanded(
+            String collectionName,
+            String question,
+            java.util.Map<String, Double> extraTermWeights,
+            int topK) {
+        return searchKeywords(collectionName, question, topK);
+    }
     /** SAG2 multi-hop bridge-term expansion with seen-chunk exclusion and rank interleaving. */
     default List<Hit> expandByTerms(
             String collectionName,

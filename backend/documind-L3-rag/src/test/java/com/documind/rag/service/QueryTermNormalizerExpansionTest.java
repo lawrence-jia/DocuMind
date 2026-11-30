@@ -1,0 +1,111 @@
+package com.documind.rag.service;
+
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.*;
+import static org.mockito.Mockito.*;
+
+import com.documind.kb.service.KbTermExpansionService;
+import com.documind.kb.service.KnowledgeBaseCatalog;
+import com.documind.kb.service.KnowledgeVectorSearchService;
+import com.documind.rag.config.RagChatProperties;
+import com.documind.rag.dao.mapper.QueryTermMappingMapper;
+import com.documind.rag.retrieval.RagRetrievalService;
+import com.documind.repository.embedding.EmbeddingService;
+import com.documind.repository.rerank.ConfiguredReranker;
+
+import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
+
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+
+class QueryTermNormalizerExpansionTest {
+
+    @Test
+    void expandBidirectionalMatchesBothDirectionsWithAsciiWordBoundaries() {
+        var mapper = mock(QueryTermMappingMapper.class);
+        when(mapper.selectEnabledGlobalRules())
+                .thenReturn(
+                        List.of(
+                                new QueryTermMappingMapper.Rule("k8s", "Kubernetes"),
+                                new QueryTermMappingMapper.Rule("RAG", "检索增强生成")));
+        var normalizer = new QueryTermNormalizer(mapper);
+
+        assertEquals(List.of("Kubernetes"), normalizer.expandBidirectional("k8s 集群怎么部署"));
+        assertEquals(List.of("k8s"), normalizer.expandBidirectional("Kubernetes 集群怎么部署"));
+        assertEquals(List.of("检索增强生成"), normalizer.expandBidirectional("什么是 RAG 架构"));
+        assertEquals(List.of("RAG"), normalizer.expandBidirectional("检索增强生成的原理"));
+
+        // Word-boundary safety: "storage" must NOT trigger "RAG"
+        assertTrue(normalizer.expandBidirectional("object storage performance").isEmpty());
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void ragRetrievalServiceCombinesTable1AndTable2ExpansionsForKeywordSearch() {
+        var catalog = mock(KnowledgeBaseCatalog.class);
+        var embeddings = mock(EmbeddingService.class);
+        var search = mock(KnowledgeVectorSearchService.class);
+        var reranker = mock(ConfiguredReranker.class);
+        var mapper = mock(QueryTermMappingMapper.class);
+        var termExpansion = mock(KbTermExpansionService.class);
+
+        var scope = new KnowledgeBaseCatalog.Scope("kb-1", "KB", "col-1", "embed-1", true, true);
+        when(catalog.requireReady("kb-1")).thenReturn(scope);
+        when(embeddings.embed(anyString(), eq("embed-1"))).thenReturn(List.of(1.0f, 0.0f));
+        when(search.search(eq("col-1"), any(), anyInt())).thenReturn(List.of());
+        when(mapper.selectEnabledGlobalRules())
+                .thenReturn(List.of(new QueryTermMappingMapper.Rule("k8s", "Kubernetes")));
+        when(termExpansion.expandQueryTerms(eq("col-1"), eq("embed-1"), anyString(), anyDouble(), anyInt()))
+                .thenReturn(Map.of("deploy", 0.42));
+
+        var hit =
+                new KnowledgeVectorSearchService.Hit(
+                        "c-1",
+                        "d-1",
+                        "kb-1",
+                        "Kubernetes deployment guide",
+                        null,
+                        "k8s.md",
+                        "md",
+                        List.of(),
+                        "keyword",
+                        2.5,
+                        List.of("c-1"),
+                        List.of("c-1"));
+        when(search.searchKeywordsExpanded(eq("col-1"), anyString(), anyMap(), anyInt()))
+                .thenReturn(List.of(hit));
+        when(search.searchEntities(anyString(), anyString(), anyInt())).thenReturn(List.of());
+        when(search.searchWikiSources(anyString(), anyString(), anyInt())).thenReturn(List.of());
+        when(search.expand(anyString(), anyList())).thenAnswer(inv -> inv.getArgument(1));
+
+        var props = new RagChatProperties();
+        props.setMultihopExpansionEnabled(false);
+        props.setDppDiversityEnabled(false);
+
+        var service =
+                new RagRetrievalService(
+                        catalog,
+                        embeddings,
+                        search,
+                        props,
+                        Optional.empty(),
+                        reranker,
+                        Optional.empty(),
+                        Optional.of(new QueryTermNormalizer(mapper)),
+                        Optional.of(termExpansion));
+
+        var result =
+                service.retrieveRouted(
+                        List.of(new RagRetrievalService.Target("kb-1", List.of("k8s deploying"), 5)),
+                        () -> false);
+        assertEquals(1, result.size());
+
+        ArgumentCaptor<Map<String, Double>> captor = ArgumentCaptor.forClass(Map.class);
+        verify(search).searchKeywordsExpanded(eq("col-1"), eq("k8s deploying"), captor.capture(), anyInt());
+        Map<String, Double> weights = captor.getValue();
+        assertEquals(0.85, weights.get("Kubernetes"), 1e-6);
+        assertEquals(0.42, weights.get("deploy"), 1e-6);
+    }
+}

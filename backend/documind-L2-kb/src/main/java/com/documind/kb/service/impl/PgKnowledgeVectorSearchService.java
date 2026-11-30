@@ -29,6 +29,15 @@ public class PgKnowledgeVectorSearchService implements KnowledgeVectorSearchServ
 
     @Override
     public List<Hit> searchKeywords(String collectionName, String question, int topK) {
+        return searchKeywordsExpanded(collectionName, question, java.util.Map.of(), topK);
+    }
+
+    @Override
+    public List<Hit> searchKeywordsExpanded(
+            String collectionName,
+            String question,
+            java.util.Map<String, Double> extraTermWeights,
+            int topK) {
         if (collectionName == null
                 || collectionName.isBlank()
                 || question == null
@@ -36,19 +45,61 @@ public class PgKnowledgeVectorSearchService implements KnowledgeVectorSearchServ
                 || topK < 1
                 || topK > 200) throw new ClientException("全文检索参数不合法");
         int candidateLimit = Math.min(200, Math.max(topK * 5, 50));
-        var rows = chunks.searchKeywords(collectionName, question, candidateLimit);
-        if (rows == null || rows.isEmpty()) {
+        var merged = new java.util.LinkedHashMap<String, KnowledgeChunkMapper.VectorHit>();
+        var primaryRows = chunks.searchKeywords(collectionName, question, candidateLimit);
+        if (primaryRows != null) {
+            for (var row : primaryRows) {
+                merged.putIfAbsent(row.id(), row);
+            }
+        }
+        if (extraTermWeights != null && !extraTermWeights.isEmpty()) {
+            int perTermLimit = Math.max(5, Math.min(25, candidateLimit / Math.max(1, extraTermWeights.size())));
+            List<String> excludedIds = List.copyOf(merged.keySet());
+            for (var entry : extraTermWeights.entrySet()) {
+                String term = entry.getKey();
+                double weight = entry.getValue() == null ? 0.0 : entry.getValue();
+                if (term == null || term.isBlank() || weight <= 0.0) {
+                    continue;
+                }
+                var expandedRows =
+                        chunks.searchKeywordByTerm(
+                                collectionName, question, term, excludedIds, perTermLimit);
+                if (expandedRows != null) {
+                    for (var row : expandedRows) {
+                        merged.putIfAbsent(row.id(), row);
+                        if (merged.size() >= candidateLimit + 50) {
+                            break;
+                        }
+                    }
+                }
+                if (merged.size() >= candidateLimit + 50) {
+                    break;
+                }
+            }
+        }
+        if (merged.isEmpty()) {
             return List.of();
         }
+        var rows = List.copyOf(merged.values());
         if (rows.size() == 1) {
             return List.of(lexicalHit(rows.get(0), "keyword"));
         }
-        List<String> queryTerms = Sag2LexicalTokenizer.tokenizeQuery(question);
+        var allQueryTerms = new java.util.LinkedHashSet<>(Sag2LexicalTokenizer.tokenizeQuery(question));
+        if (extraTermWeights != null) {
+            for (var entry : extraTermWeights.entrySet()) {
+                if (entry.getKey() != null
+                        && !entry.getKey().isBlank()
+                        && entry.getValue() != null
+                        && entry.getValue() > 0.0) {
+                    allQueryTerms.addAll(Sag2LexicalTokenizer.tokenizeQuery(entry.getKey()));
+                }
+            }
+        }
         long totalDocs = 0L;
         var docFrequencies = new java.util.HashMap<String, Long>();
-        if (!queryTerms.isEmpty()) {
+        if (!allQueryTerms.isEmpty()) {
             totalDocs = chunks.countEligibleKeywordChunks(collectionName);
-            var dfRows = chunks.countKeywordTermDocs(collectionName, queryTerms);
+            var dfRows = chunks.countKeywordTermDocs(collectionName, List.copyOf(allQueryTerms));
             if (dfRows != null) {
                 for (var df : dfRows) {
                     if (df != null && df.term() != null) {
@@ -70,7 +121,9 @@ public class PgKnowledgeVectorSearchService implements KnowledgeVectorSearchServ
                                             row.distance());
                                 })
                         .toList();
-        return Sag2Bm25Scorer.rank(question, candidates, totalDocs, docFrequencies).stream()
+        return Sag2Bm25Scorer.rank(
+                        question, extraTermWeights, candidates, totalDocs, docFrequencies)
+                .stream()
                 .limit(topK)
                 .map(scored -> lexicalHit(scored.payload(), "keyword", scored.score()))
                 .toList();

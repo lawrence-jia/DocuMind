@@ -1,9 +1,11 @@
 package com.documind.rag.retrieval;
 
 import com.documind.foundation.exceptions.ClientException;
+import com.documind.kb.service.KbTermExpansionService;
 import com.documind.kb.service.KnowledgeBaseCatalog;
 import com.documind.kb.service.KnowledgeVectorSearchService;
 import com.documind.rag.config.RagChatProperties;
+import com.documind.rag.service.QueryTermNormalizer;
 import com.documind.repository.embedding.EmbeddingService;
 import com.documind.repository.rerank.ConfiguredReranker;
 import com.documind.repository.rerank.JevDecisionClient;
@@ -29,6 +31,7 @@ public class RagRetrievalService {
     private static final org.slf4j.Logger log =
             org.slf4j.LoggerFactory.getLogger(RagRetrievalService.class);
     private static final int RRF_K = 60;
+    private static final double SYNONYM_EXPANSION_WEIGHT = 0.85;
     private final KnowledgeBaseCatalog catalog;
     private final EmbeddingService embeddings;
     private final KnowledgeVectorSearchService search;
@@ -36,6 +39,8 @@ public class RagRetrievalService {
     private final Optional<GraphSearchChannel> graph;
     private final ConfiguredReranker reranker;
     private final Optional<JevDecisionClient> jevClient;
+    private final Optional<QueryTermNormalizer> termNormalizer;
+    private final Optional<KbTermExpansionService> termExpansion;
 
     public RagRetrievalService(
             KnowledgeBaseCatalog catalog,
@@ -44,7 +49,36 @@ public class RagRetrievalService {
             RagChatProperties properties,
             Optional<GraphSearchChannel> graph,
             ConfiguredReranker reranker) {
-        this(catalog, embeddings, search, properties, graph, reranker, Optional.empty());
+        this(
+                catalog,
+                embeddings,
+                search,
+                properties,
+                graph,
+                reranker,
+                Optional.empty(),
+                Optional.empty(),
+                Optional.empty());
+    }
+
+    public RagRetrievalService(
+            KnowledgeBaseCatalog catalog,
+            EmbeddingService embeddings,
+            KnowledgeVectorSearchService search,
+            RagChatProperties properties,
+            Optional<GraphSearchChannel> graph,
+            ConfiguredReranker reranker,
+            Optional<JevDecisionClient> jevClient) {
+        this(
+                catalog,
+                embeddings,
+                search,
+                properties,
+                graph,
+                reranker,
+                jevClient,
+                Optional.empty(),
+                Optional.empty());
     }
 
     @Autowired
@@ -55,7 +89,9 @@ public class RagRetrievalService {
             RagChatProperties properties,
             Optional<GraphSearchChannel> graph,
             ConfiguredReranker reranker,
-            Optional<JevDecisionClient> jevClient) {
+            Optional<JevDecisionClient> jevClient,
+            Optional<QueryTermNormalizer> termNormalizer,
+            Optional<KbTermExpansionService> termExpansion) {
         this.catalog = catalog;
         this.embeddings = embeddings;
         this.search = search;
@@ -63,6 +99,8 @@ public class RagRetrievalService {
         this.graph = graph;
         this.reranker = reranker;
         this.jevClient = jevClient;
+        this.termNormalizer = termNormalizer;
+        this.termExpansion = termExpansion;
     }
 
     private record ScoredEvidence(RagEvidence evidence, double score) {}
@@ -103,9 +141,16 @@ public class RagRetrievalService {
                                 hit.chunkId(), hit, (a, b) -> a.distance() <= b.distance() ? a : b);
                 }
             }
-            if (scope.keywordEnabled())
-                for (var hit : search.searchKeywords(scope.collectionName(), question, topK))
+            if (scope.keywordEnabled()) {
+                Map<String, Double> extraTermWeights = collectLexicalExpansions(scope, question);
+                var keywordHits =
+                        extraTermWeights.isEmpty()
+                                ? search.searchKeywords(scope.collectionName(), question, topK)
+                                : search.searchKeywordsExpanded(
+                                        scope.collectionName(), question, extraTermWeights, topK);
+                for (var hit : keywordHits)
                     bestKeyword.merge(hit.chunkId(), hit, (a, b) -> a.score() >= b.score() ? a : b);
+            }
             for (var hit : search.searchEntities(scope.collectionName(), question, topK))
                 bestEntity.merge(hit.chunkId(), hit, (a, b) -> a.score() >= b.score() ? a : b);
             for (var hit : search.searchWikiSources(scope.collectionName(), question, topK))
@@ -140,6 +185,41 @@ public class RagRetrievalService {
                         byScore(bestWikiSource),
                         graphs),
                 600);
+    }
+
+    private Map<String, Double> collectLexicalExpansions(
+            KnowledgeBaseCatalog.Scope scope, String question) {
+        var extra = new LinkedHashMap<String, Double>();
+        if (properties.isSynonymExpansionEnabled() && termNormalizer.isPresent()) {
+            try {
+                for (String term : termNormalizer.get().expandBidirectional(question)) {
+                    extra.merge(term, SYNONYM_EXPANSION_WEIGHT, Math::max);
+                }
+            } catch (RuntimeException failure) {
+                log.debug("Bidirectional synonym expansion skipped: {}", failure.getMessage());
+            }
+        }
+        if (properties.isTermVectorExpansionEnabled()
+                && scope.vectorEnabled()
+                && termExpansion.isPresent()) {
+            try {
+                var vectorTerms =
+                        termExpansion
+                                .get()
+                                .expandQueryTerms(
+                                        scope.collectionName(),
+                                        scope.embeddingModel(),
+                                        question,
+                                        properties.getTermVectorMinSimilarity(),
+                                        properties.getTermVectorMaxExpansions());
+                if (vectorTerms != null) {
+                    vectorTerms.forEach((term, weight) -> extra.merge(term, weight, Math::max));
+                }
+            } catch (RuntimeException failure) {
+                log.debug("Vocabulary term-vector expansion skipped: {}", failure.getMessage());
+            }
+        }
+        return extra;
     }
 
     private List<RagEvidence> byScore(Map<String, KnowledgeVectorSearchService.Hit> hits) {

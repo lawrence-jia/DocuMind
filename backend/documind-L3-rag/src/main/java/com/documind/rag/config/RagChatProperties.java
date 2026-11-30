@@ -27,6 +27,10 @@ public class RagChatProperties {
     private boolean summaryEnabled = true;
     private boolean dppDiversityEnabled = true;
     private boolean multihopExpansionEnabled = true;
+    private boolean synonymExpansionEnabled = true;
+    private boolean termVectorExpansionEnabled = true;
+    @DecimalMin("0.5") @DecimalMax("0.99") private double termVectorMinSimilarity = 0.85;
+    @Min(1) @Max(20) private int termVectorMaxExpansions = 4;
     @Min(0) @Max(2) private int multihopMaxHops = 1;
     @Min(1) @Max(20) private int multihopSeedCount = 5;
     @Min(1) @Max(20) private int multihopTermLimit = 15;

@@ -43,6 +43,8 @@ public class KnowledgeDocumentIndexWriter {
     @Autowired private IngestionStages stages;
     @Autowired private JdbcTemplate jdbc;
     @Autowired private PlatformTransactionManager transactions;
+    @Autowired(required = false) private KbTermEmbeddingService termEmbeddings;
+    @Autowired(required = false) private AutoTermMappingSyncService autoTermMappings;
 
     public void process(
             KnowledgeDocumentDO doc,
@@ -125,6 +127,7 @@ public class KnowledgeDocumentIndexWriter {
                     null);
             stage = "multimodal";
             tx(() -> publish(doc, kb, rows, task, extraction));
+            syncTermExpansionTables(doc, kb, rows);
         } catch (RuntimeException failure) {
             rollback(doc.getId(), task.getTaskVersion());
             stages.record(task, stage, "failed", Map.of(), failure.getMessage());
@@ -257,6 +260,25 @@ public class KnowledgeDocumentIndexWriter {
         } else {
             stages.record(task, "multimodal", "skipped", Map.of("images", 0), null);
             postprocessing.plan(doc, task);
+        }
+    }
+
+    /** Best-effort post-publish update for Table 1 (term embeddings) and Table 2 (auto synonyms). */
+    private void syncTermExpansionTables(
+            KnowledgeDocumentDO doc, KnowledgeBaseDO kb, List<KnowledgeChunkDO> rows) {
+        if (termEmbeddings != null && policy.vector(kb)) {
+            try {
+                termEmbeddings.indexDocumentTerms(doc, kb, rows);
+            } catch (RuntimeException ignored) {
+                // Best-effort: term-embedding sync must never fail document publication.
+            }
+        }
+        if (autoTermMappings != null) {
+            try {
+                autoTermMappings.extractAndUpsertFromDocument(doc, rows);
+            } catch (RuntimeException ignored) {
+                // Best-effort: auto alias extraction must never fail document publication.
+            }
         }
     }
 
