@@ -31,7 +31,7 @@ class RagMultihopRetrievalTest {
 
         var service =
                 new RagRetrievalService(
-                        catalog, embeddings, search, props, Optional.empty(), reranker);
+                        catalog, embeddings, search, props, reranker);
         var scope =
                 new KnowledgeBaseCatalog.Scope("kb", "Library", "col", null, false, true);
         when(catalog.requireReady("kb")).thenReturn(scope);
@@ -101,7 +101,7 @@ class RagMultihopRetrievalTest {
 
         var service =
                 new RagRetrievalService(
-                        catalog, embeddings, search, props, Optional.empty(), reranker, Optional.of(jev));
+                        catalog, embeddings, search, props, reranker, Optional.of(jev));
 
         var result =
                 service.retrieveRouted(
@@ -135,7 +135,7 @@ class RagMultihopRetrievalTest {
 
         var service =
                 new RagRetrievalService(
-                        catalog, embeddings, search, props, Optional.empty(), reranker);
+                        catalog, embeddings, search, props, reranker);
         service.retrieveRouted(
                 List.of(new RagRetrievalService.Target("kb", List.of("q"), 5)), () -> false);
 

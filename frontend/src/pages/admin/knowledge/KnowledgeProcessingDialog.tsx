@@ -10,23 +10,13 @@ import {
   DialogTitle,
   DialogDescription
 } from "@/components/ui/dialog";
-import { MarkdownRenderer } from "@/components/chat/MarkdownRenderer";
 import { getErrorMessage } from "@/utils/error";
 
 type Options = {
   summary?: boolean;
   questions?: boolean;
   autoTag?: boolean;
-  graph?: boolean;
-  wiki?: boolean;
   modelId?: string;
-};
-type Page = {
-  id: string;
-  title: string;
-  content: string;
-  revision: number;
-  sources: Array<{ docId: string; docName: string }>;
 };
 export function KnowledgeProcessingDialog({
   kb,
@@ -41,29 +31,29 @@ export function KnowledgeProcessingDialog({
   const [vector, setVector] = useState(true);
   const [keyword, setKeyword] = useState(true);
   const [models, setModels] = useState<ChatModelCandidate[]>([]);
-  const [pages, setPages] = useState<Page[]>([]);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   useEffect(() => {
     if (!kb) return;
     setError("");
-    setPages([]);
     setVector(kb.vectorEnabled !== false);
     setKeyword(kb.keywordEnabled !== false);
     try {
-      setOptions(JSON.parse(kb.enrichmentConfig || "{}"));
+      const parsed = JSON.parse(kb.enrichmentConfig || "{}") as Options;
+      setOptions({
+        summary: parsed.summary,
+        questions: parsed.questions,
+        autoTag: parsed.autoTag,
+        modelId: parsed.modelId
+      });
     } catch {
       setOptions({});
     }
     let active = true;
-    void Promise.all([
-      getSystemSettings(),
-      api.get<unknown, Page[]>(`/knowledge-base/${kb.id}/wiki`)
-    ])
-      .then(([settings, data]) => {
+    void getSystemSettings()
+      .then((settings) => {
         if (active) {
           setModels(settings.ai.chat.candidates.filter((m) => m.enabled !== false));
-          setPages(data);
         }
       })
       .catch((e) => {
@@ -129,9 +119,7 @@ export function KnowledgeProcessingDialog({
             [
               ["summary", "摘要与文档画像"],
               ["questions", "问题生成"],
-              ["autoTag", "自动标签"],
-              ["graph", "实体关系图谱"],
-              ["wiki", "知识库 Wiki"]
+              ["autoTag", "自动标签"]
             ] as const
           ).map(([key, label]) => (
             <label key={key}>
@@ -170,25 +158,6 @@ export function KnowledgeProcessingDialog({
         >
           保存配置
         </Button>
-        <div className="space-y-5 border-t pt-4">
-          <h3 className="font-medium">Wiki 页面</h3>
-          {pages.length === 0 && (
-            <p className="text-sm text-muted-foreground">
-              暂无页面。开启 Wiki 后，后续导入的文档会自动融合到这里。
-            </p>
-          )}
-          {pages.map((page) => (
-            <article key={page.id} className="space-y-2 rounded border p-4">
-              <h4 className="font-medium">
-                {page.title} · v{page.revision}
-              </h4>
-              <MarkdownRenderer content={page.content} />
-              <p className="text-xs text-muted-foreground">
-                来源：{page.sources?.map((s) => s.docName).join("、")}
-              </p>
-            </article>
-          ))}
-        </div>
       </DialogContent>
     </Dialog>
   );

@@ -21,7 +21,6 @@ public class DocumentProcessingController {
     private final KnowledgeDocumentMapper documents;
     private final KnowledgeBaseMapper bases;
     private final DocumentPostprocessingService post;
-    private final WikiIngestionService wiki;
     private final KnowledgeDocumentTaskService taskService;
     private final IngestionStages stages;
     private final IndexStorageLedger storage;
@@ -112,12 +111,6 @@ public class DocumentProcessingController {
         return Results.success();
     }
 
-    @GetMapping("/knowledge-base/{id}/wiki")
-    public Result<List<Map<String, Object>>> wiki(@PathVariable String id) {
-        requireBase(id);
-        return Results.success(wiki.pages(id));
-    }
-
     @GetMapping("/knowledge-base/{id}/tags")
     public Result<List<Map<String, Object>>> tags(@PathVariable String id) {
         requireBase(id);
@@ -125,31 +118,6 @@ public class DocumentProcessingController {
                 jdbc.queryForList(
                         "SELECT t.id,t.name,count(d.id) document_count FROM t_knowledge_tag t LEFT JOIN t_document_tag dt ON dt.tag_id=t.id LEFT JOIN t_knowledge_document d ON d.id=dt.doc_id AND d.deleted=0 AND d.enabled=1 AND d.chunk_version=dt.parse_version WHERE t.kb_id=? GROUP BY t.id ORDER BY t.name",
                         id));
-    }
-
-    @GetMapping("/knowledge-base/{id}/extracted-graph")
-    public Result<Map<String, Object>> graph(@PathVariable String id) {
-        requireBase(id);
-        String guard =
-                " JOIN t_knowledge_document d ON d.id=g.doc_id AND d.kb_id=g.kb_id JOIN t_knowledge_chunk c ON c.id=g.chunk_id AND c.doc_id=d.id WHERE g.kb_id=? AND d.deleted=0 AND d.enabled=1 AND c.deleted=0 AND c.enabled=1 AND c.published=TRUE AND c.parse_version=d.chunk_version ";
-        return Results.success(
-                Map.of(
-                        "nodes",
-                        jdbc.queryForList(
-                                "SELECT g.*"
-                                        + guard.replace(
-                                                " JOIN t_knowledge_document",
-                                                " FROM t_knowledge_graph_node g JOIN t_knowledge_document")
-                                        + "ORDER BY g.name_key LIMIT 1000",
-                                id),
-                        "relations",
-                        jdbc.queryForList(
-                                "SELECT g.*"
-                                        + guard.replace(
-                                                " JOIN t_knowledge_document",
-                                                " FROM t_knowledge_graph_relation g JOIN t_knowledge_document")
-                                        + "ORDER BY g.source_key,g.target_key LIMIT 2000",
-                                id)));
     }
 
     @GetMapping("/knowledge-base/storage-quota")

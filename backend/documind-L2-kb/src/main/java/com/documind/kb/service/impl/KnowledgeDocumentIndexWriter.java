@@ -5,7 +5,6 @@ import com.documind.doc.parser.DocumentExtraction;
 import com.documind.kb.dao.entity.*;
 import com.documind.kb.dao.mapper.*;
 import com.documind.kb.ingestion.*;
-import com.documind.kb.service.KnowledgeGraphSyncService;
 import com.documind.repository.embedding.ChunkEmbeddingService;
 import com.documind.repository.vector.VectorStoreService;
 import com.documind.repository.vector.config.RagVectorProperties;
@@ -32,7 +31,6 @@ public class KnowledgeDocumentIndexWriter {
     private final VectorStoreService vectorStoreService;
     private final KnowledgeDocumentTaskService taskService;
     private final KnowledgeBaseMapper knowledgeBaseMapper;
-    private final KnowledgeGraphSyncService graphSyncService;
     private final com.documind.kb.multimodal.ImageEnrichmentService images;
     @Autowired private DocumentPostprocessingService postprocessing;
     @Autowired private ChunkEmbeddingService embeddings;
@@ -206,7 +204,6 @@ public class KnowledgeDocumentIndexWriter {
                                 "embeddingModel",
                                 Objects.requireNonNullElse(kb.getEmbeddingModel(), ""))),
                 doc.getId());
-        graphSyncService.deleteDocument(doc.getId());
         stages.record(
                 task,
                 "chunking",

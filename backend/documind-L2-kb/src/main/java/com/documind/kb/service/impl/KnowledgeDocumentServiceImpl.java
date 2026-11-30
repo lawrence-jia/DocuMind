@@ -31,7 +31,6 @@ import com.documind.kb.enums.SourceType;
 import com.documind.kb.mq.event.KnowledgeDocumentChunkEvent;
 import com.documind.kb.service.KnowledgeChunkService;
 import com.documind.kb.service.KnowledgeDocumentService;
-import com.documind.kb.service.KnowledgeGraphSyncService;
 import com.documind.kb.schedule.KnowledgeFileCleanupService;
 import com.documind.kb.schedule.ScheduleStateManager;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -89,7 +88,6 @@ public class KnowledgeDocumentServiceImpl implements KnowledgeDocumentService {
     private final KnowledgeFileCleanupService fileCleanup;
     private final ScheduleStateManager refreshStates;
     private final PlatformTransactionManager transactions;
-    private final KnowledgeGraphSyncService graphSyncService;
 
     @Value("knowledge-document-chunk_topic${unique-name:}")
     private String chunkTopic;
@@ -362,8 +360,6 @@ public class KnowledgeDocumentServiceImpl implements KnowledgeDocumentService {
 
         // 审计日志保留；源文件的删除随数据库事务记账，提交后交给清理任务。
         fileCleanup.retire(docId, documentDO.getFileUrl());
-        // 图谱删除在业务事务提交后异步执行；不能挂在整文重建也调用的向量删除接口上。
-        graphSyncService.deleteDocument(docId);
         log.info("删除文档成功，docId={}, kbId={}", docId, documentDO.getKbId());
     }
 

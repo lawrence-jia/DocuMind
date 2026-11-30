@@ -44,7 +44,6 @@ public class DocumentPostprocessingService {
     @Autowired private IngestionPolicy policies;
     @Autowired private IngestionStages stages;
     @Autowired private IndexStorageLedger storage;
-    @Autowired private WikiIngestionService wiki;
 
     @Autowired
     @org.springframework.beans.factory.annotation.Qualifier("kbDocumentEnrichmentExecutor")
@@ -221,12 +220,6 @@ public class DocumentPostprocessingService {
             if (!batch.isEmpty())
                 plans.add(plan("question", "window-" + sequence, List.copyOf(batch)));
         }
-        if (cfg.isGraph())
-            for (var row : source)
-                if (hasText(row.getContent()))
-                    plans.add(plan("graph", row.getId(), List.of(row.getId())));
-        if (cfg.isWiki() && hasSourceText)
-            plans.add(plan("wiki", "wiki", source.stream().map(KnowledgeChunkDO::getId).toList()));
         stages.record(
                 task(job),
                 "postprocess",
@@ -269,8 +262,6 @@ public class DocumentPostprocessingService {
                     p.get("kind"),
                     p.get("key"),
                     payload);
-            if ("wiki".equals(p.get("kind")))
-                wiki.enqueue(childId, doc.getKbId(), docId, version, cfg.getWikiDebounceSeconds());
         }
         jdbc.update(
                 "UPDATE t_document_postprocess SET status='running',lease_token=NULL,lease_until=NULL WHERE id=? AND lease_token=?",
@@ -1016,7 +1007,6 @@ public class DocumentPostprocessingService {
     @org.springframework.transaction.annotation.Transactional
     public void retireDocument(String id) {
         retire("doc_id", id);
-        wiki.withdrawDocument(id);
     }
 
     @org.springframework.transaction.annotation.Transactional
@@ -1029,7 +1019,6 @@ public class DocumentPostprocessingService {
     public void retireKnowledgeBase(String id) {
         retire("kb_id", id);
         jdbc.update("DELETE FROM t_document_index_allocation WHERE kb_id=?", id);
-        wiki.retireKnowledgeBase(id);
     }
 
     private void retire(String column, String id) {

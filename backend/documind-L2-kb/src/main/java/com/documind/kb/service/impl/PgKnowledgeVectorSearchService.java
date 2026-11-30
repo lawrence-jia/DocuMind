@@ -35,6 +35,9 @@ public class PgKnowledgeVectorSearchService implements KnowledgeVectorSearchServ
     private static final int ANN_CANDIDATE_MULTIPLIER = 4;
     private static final int ANN_MAX_CANDIDATES = 1000;
     private static final int MAX_EXPANSION_DF_TERMS = 64;
+    private static final int MAX_SQL_KEYWORD_TERMS = 6;
+    private static final long LARGE_CORPUS_PRUNE_THRESHOLD = 1000L;
+    private static final double MAX_SQL_TERM_DF_RATIO = 0.10;
     private static final long LEXICAL_STATS_TTL_MS = 5 * 60 * 1000L;
     private static final int MAX_CACHED_TERMS_PER_COLLECTION = 8192;
 
@@ -171,18 +174,31 @@ public class PgKnowledgeVectorSearchService implements KnowledgeVectorSearchServ
                 || topK < 1
                 || topK > 200) throw new ClientException("全文检索参数不合法");
         int candidateLimit = Math.min(200, Math.max(topK * 5, 50));
-        var rows = chunks.searchKeywords(collectionName, question, candidateLimit);
+        List<String> queryTerms = Sag2LexicalTokenizer.tokenizeQuery(question);
+        long totalDocs = 0L;
+        Map<String, Long> docFrequencies = Map.of();
+        String sqlQuestion = question;
+        if (queryTerms.size() > MAX_SQL_KEYWORD_TERMS) {
+            totalDocs = getCachedTotalDocs(collectionName);
+            if (totalDocs >= LARGE_CORPUS_PRUNE_THRESHOLD) {
+                docFrequencies = getCachedTermDocFrequencies(collectionName, queryTerms);
+                sqlQuestion = selectHighIdfSqlQuery(question, queryTerms, totalDocs, docFrequencies);
+            }
+        }
+        var rows = chunks.searchKeywords(collectionName, sqlQuestion, candidateLimit);
+        if ((rows == null || rows.isEmpty()) && !sqlQuestion.equals(question)) {
+            rows = chunks.searchKeywords(collectionName, question, candidateLimit);
+        }
         if (rows == null || rows.isEmpty()) {
             return List.of();
         }
         if (rows.size() == 1) {
             return List.of(lexicalHit(rows.get(0), "keyword"));
         }
-        List<String> queryTerms = Sag2LexicalTokenizer.tokenizeQuery(question);
-        long totalDocs = 0L;
-        Map<String, Long> docFrequencies = Map.of();
-        if (!queryTerms.isEmpty()) {
-            totalDocs = getCachedTotalDocs(collectionName);
+        if (!queryTerms.isEmpty() && docFrequencies.isEmpty()) {
+            if (totalDocs <= 0L) {
+                totalDocs = getCachedTotalDocs(collectionName);
+            }
             docFrequencies = getCachedTermDocFrequencies(collectionName, queryTerms);
         }
         var candidates =
@@ -202,6 +218,48 @@ public class PgKnowledgeVectorSearchService implements KnowledgeVectorSearchServ
                 .limit(topK)
                 .map(scored -> lexicalHit(scored.payload(), "keyword", scored.score()))
                 .toList();
+    }
+
+    private static String selectHighIdfSqlQuery(
+            String originalQuestion,
+            List<String> queryTerms,
+            long totalDocs,
+            Map<String, Long> docFrequencies) {
+        if (queryTerms == null || queryTerms.size() <= MAX_SQL_KEYWORD_TERMS || docFrequencies.isEmpty()) {
+            return originalQuestion;
+        }
+        long maxDf = Math.max(100L, (long) (totalDocs * MAX_SQL_TERM_DF_RATIO));
+        var existing = new ArrayList<Map.Entry<String, Long>>();
+        for (String term : queryTerms) {
+            long df = docFrequencies.getOrDefault(term, 0L);
+            if (df > 0L) {
+                existing.add(Map.entry(term, df));
+            }
+        }
+        if (existing.isEmpty()) {
+            return originalQuestion;
+        }
+        existing.sort(Map.Entry.comparingByValue());
+        var selected = new ArrayList<String>(MAX_SQL_KEYWORD_TERMS);
+        for (var entry : existing) {
+            if (entry.getValue() <= maxDf) {
+                selected.add(entry.getKey());
+                if (selected.size() >= MAX_SQL_KEYWORD_TERMS) {
+                    break;
+                }
+            }
+        }
+        if (selected.size() < 4) {
+            for (var entry : existing) {
+                if (!selected.contains(entry.getKey())) {
+                    selected.add(entry.getKey());
+                    if (selected.size() >= Math.min(MAX_SQL_KEYWORD_TERMS, existing.size())) {
+                        break;
+                    }
+                }
+            }
+        }
+        return selected.isEmpty() ? originalQuestion : String.join(" ", selected);
     }
 
     @Override
@@ -299,19 +357,6 @@ public class PgKnowledgeVectorSearchService implements KnowledgeVectorSearchServ
             }
         }
         return new String[] {"", displayContent};
-    }
-
-    @Override
-    public List<Hit> searchWikiSources(String collectionName, String question, int topK) {
-        if (collectionName == null
-                || collectionName.isBlank()
-                || question == null
-                || question.isBlank()
-                || topK < 1
-                || topK > 200) throw new ClientException("Wiki 检索参数不合法");
-        return chunks.searchWikiSources(collectionName, question, topK).stream()
-                .map(row -> lexicalHit(row, "wiki_source"))
-                .toList();
     }
 
     private Hit lexicalHit(KnowledgeChunkMapper.VectorHit row, String type) {

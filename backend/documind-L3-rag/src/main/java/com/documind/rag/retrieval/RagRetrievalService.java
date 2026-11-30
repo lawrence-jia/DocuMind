@@ -33,7 +33,6 @@ public class RagRetrievalService {
     private final EmbeddingService embeddings;
     private final KnowledgeVectorSearchService search;
     private final RagChatProperties properties;
-    private final Optional<GraphSearchChannel> graph;
     private final ConfiguredReranker reranker;
     private final Optional<JevDecisionClient> jevClient;
 
@@ -42,9 +41,8 @@ public class RagRetrievalService {
             EmbeddingService embeddings,
             KnowledgeVectorSearchService search,
             RagChatProperties properties,
-            Optional<GraphSearchChannel> graph,
             ConfiguredReranker reranker) {
-        this(catalog, embeddings, search, properties, graph, reranker, Optional.empty());
+        this(catalog, embeddings, search, properties, reranker, Optional.empty());
     }
 
     @Autowired
@@ -53,14 +51,12 @@ public class RagRetrievalService {
             EmbeddingService embeddings,
             KnowledgeVectorSearchService search,
             RagChatProperties properties,
-            Optional<GraphSearchChannel> graph,
             ConfiguredReranker reranker,
             Optional<JevDecisionClient> jevClient) {
         this.catalog = catalog;
         this.embeddings = embeddings;
         this.search = search;
         this.properties = properties;
-        this.graph = graph;
         this.reranker = reranker;
         this.jevClient = jevClient;
     }
@@ -79,9 +75,7 @@ public class RagRetrievalService {
             Map<EmbeddingKey, float[]> queryVectors) {
         var bestVector = new HashMap<String, KnowledgeVectorSearchService.Hit>();
         var bestKeyword = new HashMap<String, KnowledgeVectorSearchService.Hit>();
-        var bestWikiSource = new HashMap<String, KnowledgeVectorSearchService.Hit>();
         var bestEntity = new HashMap<String, KnowledgeVectorSearchService.Hit>();
-        var bestGraph = new HashMap<EvidenceKey, RagEvidence.Graph>();
         for (String question : questions) {
             checkCancelled(cancelled);
             if (scope.vectorEnabled()) {
@@ -110,12 +104,6 @@ public class RagRetrievalService {
                     bestKeyword.merge(hit.chunkId(), hit, (a, b) -> a.score() >= b.score() ? a : b);
             for (var hit : search.searchEntities(scope.collectionName(), question, topK))
                 bestEntity.merge(hit.chunkId(), hit, (a, b) -> a.score() >= b.score() ? a : b);
-            for (var hit : search.searchWikiSources(scope.collectionName(), question, topK))
-                bestWikiSource.merge(hit.chunkId(), hit, (a, b) -> a.score() >= b.score() ? a : b);
-            checkCancelled(cancelled);
-            for (var hit :
-                    graph.map(channel -> channel.search(scope, question)).orElseGet(List::of))
-                bestGraph.merge(EvidenceKey.of(hit), hit, (a, b) -> a.score() >= b.score() ? a : b);
         }
 
         var vectors =
@@ -126,21 +114,11 @@ public class RagRetrievalService {
                                         .thenComparing(KnowledgeVectorSearchService.Hit::chunkId))
                         .<RagEvidence>map(RagEvidence.Vector::new)
                         .toList();
-        var graphs =
-                bestGraph.values().stream()
-                        .sorted(
-                                Comparator.comparingDouble(RagEvidence.Graph::score)
-                                        .reversed()
-                                        .thenComparing(RagEvidence.Graph::evidenceId))
-                        .<RagEvidence>map(item -> item)
-                        .toList();
         return fuseChannels(
                 List.of(
                         vectors,
                         byScore(bestKeyword),
-                        byScore(bestEntity),
-                        byScore(bestWikiSource),
-                        graphs),
+                        byScore(bestEntity)),
                 600);
     }
 

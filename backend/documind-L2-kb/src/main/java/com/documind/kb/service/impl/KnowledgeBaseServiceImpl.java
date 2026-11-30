@@ -24,7 +24,6 @@ import com.documind.kb.dao.mapper.KnowledgeBaseMapper;
 import com.documind.kb.dao.mapper.KnowledgeDocumentMapper;
 import com.documind.kb.mq.event.KnowledgeBaseCleanupEvent;
 import com.documind.kb.service.KnowledgeBaseService;
-import com.documind.kb.service.KnowledgeGraphSyncService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
@@ -55,7 +54,6 @@ public class KnowledgeBaseServiceImpl implements KnowledgeBaseService {
     private final EmbeddingModelRegistry models;
     private final KnowledgeBaseInitializer initializer;
     private final PlatformTransactionManager transactions;
-    private final KnowledgeGraphSyncService graphSyncService;
 
     @Value("knowledge-base-cleanup_topic${unique-name:}")
     private String cleanupTopic;
@@ -194,9 +192,6 @@ public class KnowledgeBaseServiceImpl implements KnowledgeBaseService {
                     if(rows == 0){
                         throw new ClientException("知识库不存在或已删除");
                     }
-                    // 本地删除事务提交后清理共享 LightRAG 中该 Collection 的来源；
-                    // 不创建按库实例，不把图谱失败并入向量/对象存储资源清理的重试流程。
-                    graphSyncService.deleteCollection(current.getCollectionName());
                 }
         );
 

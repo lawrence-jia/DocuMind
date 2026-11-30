@@ -27,7 +27,7 @@ class RagRetrievalServiceTest {
     final KnowledgeVectorSearchService search = mock(KnowledgeVectorSearchService.class);
     final RagChatProperties properties = new RagChatProperties();
     final ConfiguredReranker reranker = mock(ConfiguredReranker.class);
-    final RagRetrievalService service = new RagRetrievalService(catalog, embeddings, search, properties, Optional.empty(), reranker);
+    final RagRetrievalService service = new RagRetrievalService(catalog, embeddings, search, properties, reranker);
     final KnowledgeBaseCatalog.Scope scope = new KnowledgeBaseCatalog.Scope("kb", "文档库", "server-space", "kb-model");
     final float[] vector = {1, 2};
 
