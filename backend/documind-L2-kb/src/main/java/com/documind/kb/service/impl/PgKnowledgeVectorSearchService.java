@@ -94,19 +94,6 @@ public class PgKnowledgeVectorSearchService implements KnowledgeVectorSearchServ
                 .toList();
     }
 
-    @Override
-    public List<Hit> searchWikiSources(String collectionName, String question, int topK) {
-        if (collectionName == null
-                || collectionName.isBlank()
-                || question == null
-                || question.isBlank()
-                || topK < 1
-                || topK > 200) throw new ClientException("Wiki 检索参数不合法");
-        return chunks.searchWikiSources(collectionName, question, topK).stream()
-                .map(row -> lexicalHit(row, "wiki_source"))
-                .toList();
-    }
-
     private Hit lexicalHit(KnowledgeChunkMapper.VectorHit row, String type) {
         return new Hit(
                 row.id(),

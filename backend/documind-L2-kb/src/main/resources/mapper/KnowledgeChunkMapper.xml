@@ -99,38 +99,6 @@
         WHERE <include refid="eligible"/> AND c.chunk_type&lt;&gt;'parent_text'
         ORDER BY m.score DESC,m.longest DESC,c.id LIMIT #{limit}
     </select>
-    <select id="searchWikiSources" resultMap="vectorHit">
-        WITH terms AS (SELECT documind_keyword_query(#{question}) AS q),
-        ranked_pages AS MATERIALIZED (
-            SELECT p.id, ts_rank_cd(body.vector, terms.q) AS rank
-            FROM t_wiki_page p JOIN t_knowledge_base kb ON kb.id=p.kb_id
-            CROSS JOIN terms
-            CROSS JOIN LATERAL (SELECT to_tsvector('simple', documind_lexical_text(p.title || ' ' || p.content)) AS vector) body
-            WHERE kb.collection_name=#{collectionName} AND kb.deleted=0 AND p.dirty=FALSE
-              AND body.vector @@ terms.q
-              AND EXISTS (SELECT 1 FROM t_wiki_page_source s WHERE s.page_id=p.id)
-              AND NOT EXISTS (
-                SELECT 1 FROM t_wiki_page_source s
-                LEFT JOIN t_knowledge_document d ON d.id=s.doc_id
-                WHERE s.page_id=p.id AND (d.id IS NULL OR d.kb_id&lt;&gt;p.kb_id OR d.deleted&lt;&gt;0
-                    OR d.enabled&lt;&gt;1 OR d.chunk_version IS DISTINCT FROM s.parse_version))
-            ORDER BY rank DESC,p.id LIMIT #{limit}
-        ),
-        ranked_sources AS (
-            SELECT s.doc_id,s.parse_version,max(p.rank) AS rank
-            FROM ranked_pages p JOIN t_wiki_page_source s ON s.page_id=p.id
-            GROUP BY s.doc_id,s.parse_version
-        )
-        SELECT c.id,c.doc_id,c.kb_id,<include refid="displayContent"/> AS content,
-               c.source_locators::text AS source_locators,d.doc_name,d.file_type,
-               rs.rank * ts_rank_cd(c.search_vector, terms.q) AS distance
-        <include refid="scope"/>
-        JOIN ranked_sources rs ON rs.doc_id=d.id AND rs.parse_version=c.parse_version
-        CROSS JOIN terms
-        WHERE <include refid="eligible"/> AND c.chunk_type IN ('text','image_ocr','image_caption')
-          AND c.search_vector @@ terms.q
-        ORDER BY distance DESC,c.id LIMIT #{limit}
-    </select>
     <resultMap id="contextChunk" type="com.documind.kb.dao.entity.KnowledgeChunkDO" autoMapping="true">
         <id column="id" property="id"/>
         <result column="source_locators" property="sourceLocators" typeHandler="com.documind.foundation.database.JsonbTypeHandler"/>

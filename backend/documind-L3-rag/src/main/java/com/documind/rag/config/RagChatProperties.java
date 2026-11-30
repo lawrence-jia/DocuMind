@@ -25,6 +25,12 @@ public class RagChatProperties {
     @Min(1) @Max(5) private int maxSearchQuestions = 3;
     private boolean queryRewriteEnabled = true;
     private boolean summaryEnabled = true;
+    /** WeKnora 加权 RRF 融合参数（默认 k=60，向量权重 0.7，关键词权重 0.3）。 */
+    @Min(1) @Max(1000) private int rrfK = 60;
+    @DecimalMin("0.0") @DecimalMax("10.0") private double rrfVectorWeight = 0.7;
+    @DecimalMin("0.0") @DecimalMax("10.0") private double rrfKeywordWeight = 0.3;
+    /** WeKnora 低召回本地关键词查询扩展开关。 */
+    private boolean queryExpansionEnabled = true;
     @Min(1) @Max(3600) private int taskTimeoutSeconds = 300;
     @Min(1000) @Max(3_600_000) private long recoveryIntervalMs = 60_000;
     @Min(1) @Max(32) private int maxConcurrentTasks = 4;

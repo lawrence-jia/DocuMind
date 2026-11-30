@@ -19,7 +19,6 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
 import java.util.concurrent.CancellationException;
 import java.util.function.BooleanSupplier;
 
@@ -29,16 +28,16 @@ import java.util.function.BooleanSupplier;
 public class RagRetrievalService {
     private static final org.slf4j.Logger log =
             org.slf4j.LoggerFactory.getLogger(RagRetrievalService.class);
-    private static final int RRF_K = 60;
     private final KnowledgeBaseCatalog catalog;
     private final EmbeddingService embeddings;
     private final KnowledgeVectorSearchService search;
     private final RagChatProperties properties;
-    private final Optional<GraphSearchChannel> graph;
 
     private final ConfiguredReranker reranker;
 
     private record EmbeddingKey(String model, String question) {}
+
+    private record WeightedChannel(List<RagEvidence> items, double weight) {}
 
     private List<RagEvidence> candidates(
             KnowledgeBaseCatalog.Scope scope,
@@ -48,9 +47,7 @@ public class RagRetrievalService {
             Map<EmbeddingKey, float[]> queryVectors) {
         var bestVector = new HashMap<String, KnowledgeVectorSearchService.Hit>();
         var bestKeyword = new HashMap<String, KnowledgeVectorSearchService.Hit>();
-        var bestWikiSource = new HashMap<String, KnowledgeVectorSearchService.Hit>();
         var bestEntity = new HashMap<String, KnowledgeVectorSearchService.Hit>();
-        var bestGraph = new HashMap<EvidenceKey, RagEvidence.Graph>();
         for (String question : questions) {
             checkCancelled(cancelled);
             if (scope.vectorEnabled()) {
@@ -79,12 +76,26 @@ public class RagRetrievalService {
                     bestKeyword.merge(hit.chunkId(), hit, (a, b) -> a.score() >= b.score() ? a : b);
             for (var hit : search.searchEntities(scope.collectionName(), question, topK))
                 bestEntity.merge(hit.chunkId(), hit, (a, b) -> a.score() >= b.score() ? a : b);
-            for (var hit : search.searchWikiSources(scope.collectionName(), question, topK))
-                bestWikiSource.merge(hit.chunkId(), hit, (a, b) -> a.score() >= b.score() ? a : b);
-            checkCancelled(cancelled);
-            for (var hit :
-                    graph.map(channel -> channel.search(scope, question)).orElseGet(List::of))
-                bestGraph.merge(EvidenceKey.of(hit), hit, (a, b) -> a.score() >= b.score() ? a : b);
+        }
+
+        // WeKnora low-recall local keyword query expansion
+        if (scope.keywordEnabled() && properties.isQueryExpansionEnabled()) {
+            var recalled = new HashSet<String>(bestVector.keySet());
+            recalled.addAll(bestKeyword.keySet());
+            if (recalled.size() < topK) {
+                int expTopK = Math.min(200, Math.max(topK * 2, properties.getTopK() * 2));
+                var seenVariants = new HashSet<String>();
+                for (String question : questions) {
+                    for (String variant : WeKnoraQueryExpander.expand(question)) {
+                        if (!seenVariants.add(variant.toLowerCase())) continue;
+                        checkCancelled(cancelled);
+                        for (var hit : search.searchKeywords(scope.collectionName(), variant, expTopK)) {
+                            bestKeyword.merge(
+                                    hit.chunkId(), hit, (a, b) -> a.score() >= b.score() ? a : b);
+                        }
+                    }
+                }
+            }
         }
 
         var vectors =
@@ -95,21 +106,11 @@ public class RagRetrievalService {
                                         .thenComparing(KnowledgeVectorSearchService.Hit::chunkId))
                         .<RagEvidence>map(RagEvidence.Vector::new)
                         .toList();
-        var graphs =
-                bestGraph.values().stream()
-                        .sorted(
-                                Comparator.comparingDouble(RagEvidence.Graph::score)
-                                        .reversed()
-                                        .thenComparing(RagEvidence.Graph::evidenceId))
-                        .<RagEvidence>map(item -> item)
-                        .toList();
-        return fuseChannels(
+        return fuseWeightedChannels(
                 List.of(
-                        vectors,
-                        byScore(bestKeyword),
-                        byScore(bestEntity),
-                        byScore(bestWikiSource),
-                        graphs),
+                        new WeightedChannel(vectors, properties.getRrfVectorWeight()),
+                        new WeightedChannel(byScore(bestKeyword), properties.getRrfKeywordWeight()),
+                        new WeightedChannel(byScore(bestEntity), properties.getRrfKeywordWeight())),
                 600);
     }
 
@@ -212,17 +213,26 @@ public class RagRetrievalService {
 
     /** RRF 合并通道名次，保留原始分数。 */
     private List<RagEvidence> fuseChannels(List<List<RagEvidence>> channels, int topK) {
+        return fuseWeightedChannels(
+                channels.stream().map(c -> new WeightedChannel(c, 1.0)).toList(), topK);
+    }
+
+    /** WeKnora 加权 RRF：score += weight / (rrfK + rank)。 */
+    private List<RagEvidence> fuseWeightedChannels(List<WeightedChannel> channels, int topK) {
+        int rrfK = Math.max(1, properties.getRrfK());
         var candidates = new LinkedHashMap<EvidenceKey, RagEvidence>();
         var scores = new HashMap<EvidenceKey, Double>();
         for (var channel : channels) {
+            if (channel.weight() <= 0.0) continue;
             var seen = new HashSet<EvidenceKey>();
-            for (int i = 0; i < channel.size(); i++) {
-                var item = channel.get(i);
+            var items = channel.items();
+            for (int i = 0; i < items.size(); i++) {
+                var item = items.get(i);
                 var key = EvidenceKey.of(item);
                 if (!seen.add(key)) continue; // 同一路的重复正文不能额外投票。
                 // 仅同库同文档且正文完全一致才合并；先放向量，保留真实业务块及原 distance。
                 candidates.putIfAbsent(key, item);
-                scores.merge(key, 1.0 / (RRF_K + i + 1), Double::sum);
+                scores.merge(key, channel.weight() / (rrfK + i + 1), Double::sum);
             }
         }
         var ranked = new ArrayList<>(candidates.entrySet());

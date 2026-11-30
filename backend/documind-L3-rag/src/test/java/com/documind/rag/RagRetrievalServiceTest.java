@@ -27,7 +27,7 @@ class RagRetrievalServiceTest {
     final KnowledgeVectorSearchService search = mock(KnowledgeVectorSearchService.class);
     final RagChatProperties properties = new RagChatProperties();
     final ConfiguredReranker reranker = mock(ConfiguredReranker.class);
-    final RagRetrievalService service = new RagRetrievalService(catalog, embeddings, search, properties, Optional.empty(), reranker);
+    final RagRetrievalService service = new RagRetrievalService(catalog, embeddings, search, properties, reranker);
     final KnowledgeBaseCatalog.Scope scope = new KnowledgeBaseCatalog.Scope("kb", "文档库", "server-space", "kb-model");
     final float[] vector = {1, 2};
 
@@ -104,6 +104,45 @@ class RagRetrievalServiceTest {
         order.verify(reranker).rank("question", List.of("alpha", "beta"));
         order.verify(search).expand("other-space", List.of(other));
         order.verify(search).expand("server-space", List.of(first));
+    }
+
+    @Test void weightedRrfPrioritizesVectorOverKeywordAtEqualRank() {
+        ready();
+        var denseOnly = new KnowledgeVectorSearchService.Hit("v1", "doc1", "kb", "dense hit", .1, "A", "txt");
+        var kwOnly = new KnowledgeVectorSearchService.Hit("k1", "doc2", "kb", "keyword hit", null, "B", "txt",
+                List.of(), "keyword", .9, List.of("k1"), List.of("k1"));
+        when(search.search("server-space", vector, 5)).thenReturn(List.of(denseOnly));
+        when(search.searchKeywords("server-space", "question", 5)).thenReturn(List.of(kwOnly));
+
+        var result = retrieve("kb", "question");
+        assertEquals(List.of("v1", "k1"), hits(result).stream().map(KnowledgeVectorSearchService.Hit::chunkId).toList());
+    }
+
+    @Test void lowRecallTriggersWeKnoraLocalKeywordQueryExpansion() {
+        when(catalog.requireReady("kb")).thenReturn(new KnowledgeBaseCatalog.Scope("kb", "Text library", "server-space", null, false, true));
+        when(search.expand(anyString(), anyList())).thenAnswer(call -> call.getArgument(1));
+        when(search.searchKeywords("server-space", "什么是特殊教育需要", 5)).thenReturn(List.of());
+        var recovered = new KnowledgeVectorSearchService.Hit("p70", "doc", "kb", "特殊教育需求说明", null, "Title", "txt",
+                List.of(), "keyword", .8, List.of("p70"), List.of("p70"));
+        when(search.searchKeywords("server-space", "特殊教育需要", 10)).thenReturn(List.of(recovered));
+
+        var result = retrieve("kb", "什么是特殊教育需要");
+        assertEquals(List.of("p70"), hits(result).stream().map(KnowledgeVectorSearchService.Hit::chunkId).toList());
+        verify(search).searchKeywords("server-space", "特殊教育需要", 10);
+    }
+
+    @Test void sufficientInitialRecallSkipsWeKnoraQueryExpansion() {
+        when(catalog.requireReady("kb")).thenReturn(new KnowledgeBaseCatalog.Scope("kb", "Text library", "server-space", null, false, true));
+        when(search.expand(anyString(), anyList())).thenAnswer(call -> call.getArgument(1));
+        var fiveHits = java.util.stream.IntStream.range(0, 5)
+                .mapToObj(i -> new KnowledgeVectorSearchService.Hit("c" + i, "doc", "kb", "content " + i, null, "Title", "txt",
+                        List.of(), "keyword", .9 - i * 0.1, List.of("c" + i), List.of("c" + i)))
+                .toList();
+        when(search.searchKeywords("server-space", "什么是特殊教育需要", 5)).thenReturn(fiveHits);
+
+        var result = retrieve("kb", "什么是特殊教育需要");
+        assertEquals(5, result.size());
+        verify(search, never()).searchKeywords(eq("server-space"), eq("特殊教育需要"), anyInt());
     }
 
     private List<RagEvidence> retrieve(String kbId, String... questions) {

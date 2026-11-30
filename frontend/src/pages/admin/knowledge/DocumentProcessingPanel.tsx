@@ -56,9 +56,7 @@ const labels: Record<string, string> = {
   skipped: "跳过",
   summary: "摘要画像",
   question: "问题生成",
-  graph: "图谱",
-  autotag: "自动标签",
-  wiki: "Wiki"
+  autotag: "自动标签"
 };
 const isActive = (status?: string) => status === "running" || status === "finalizing";
 const label = (key: string) => labels[key] ?? key;

@@ -28,8 +28,6 @@ public interface KnowledgeChunkMapper extends BaseMapper<KnowledgeChunkDO> {
     List<VectorHit> searchKeywords(@Param("collectionName") String collectionName,@Param("question") String question,@Param("limit") int limit);
     List<VectorHit> searchEntities(@Param("collectionName") String collectionName,
             @Param("names") List<String> names, @Param("limit") int limit);
-    List<VectorHit> searchWikiSources(@Param("collectionName") String collectionName,
-            @Param("question") String question, @Param("limit") int limit);
     List<KnowledgeChunkDO> eligibleChunks(@Param("collectionName") String collectionName,@Param("ids") List<String> ids);
 
     record VectorHit(String id, String docId, String kbId, String content, String docName,
