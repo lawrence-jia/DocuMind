@@ -36,6 +36,8 @@ public class RagChatProperties {
     /** WeKnora Rerank 阈值与兜底分数（低于阈值触发降级，仍全军覆没且低于兜底分则拒答）。 */
     @DecimalMin("-10.0") @DecimalMax("10.0") private double rerankThreshold = 0.20;
     @DecimalMin("-10.0") @DecimalMax("10.0") private double rerankFallbackMinScore = 0.15;
+    /** 送入 Rerank 模型的单段最大字符数（对齐 WeKnora fitPassages，0 表示不截断）。 */
+    @Min(0) @Max(32_000) private int rerankMaxPassageChars = 4000;
     /** WeKnora Rerank 后 MMR 多样性重排（默认 lambda=0.7）。 */
     private boolean mmrEnabled = true;
     @DecimalMin("0.0") @DecimalMax("1.0") private double mmrLambda = 0.70;

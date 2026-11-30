@@ -131,7 +131,7 @@ public class RagRetrievalService {
                 .toList();
     }
 
-    private List<RagEvidence> rerankAndSelect(
+    private List<ScoredEvidence> rerankCandidates(
             List<String> questions,
             List<ScoredEvidence> candidates,
             int resultLimit,
@@ -147,7 +147,7 @@ public class RagRetrievalService {
                 var order =
                         reranker.rank(
                                 String.join("\n", questions),
-                                pool.stream().map(c -> c.evidence().content()).toList());
+                                pool.stream().map(c -> rerankPassage(c.evidence())).toList());
                 if (!order.isEmpty()) {
                     var valid =
                             order.stream()
@@ -178,16 +178,35 @@ public class RagRetrievalService {
             }
         }
         checkCancelled(cancelled);
+        // Keep enough ranked candidates before parent-slot collapse so sibling children don't starve Top-K.
+        int preCollapseCap = Math.min(scored.size(), Math.max(resultLimit * 4, 20));
+        return scored.subList(0, preCollapseCap);
+    }
 
+    /** WeKnora ModelPassage + fitPassages: prepend document title and trim overly long passages. */
+    private String rerankPassage(RagEvidence evidence) {
+        String content = evidence.content() == null ? "" : evidence.content().strip();
+        String title = evidence.docName() == null ? "" : evidence.docName().strip();
+        String passage =
+                title.isEmpty() || content.startsWith(title) ? content : title + "\n" + content;
+        int limit = properties.getRerankMaxPassageChars();
+        if (limit > 0 && passage.codePointCount(0, passage.length()) > limit) {
+            return passage.substring(0, passage.offsetByCodePoints(0, limit));
+        }
+        return passage;
+    }
+
+    private List<RagEvidence> selectFinalTopK(List<ScoredEvidence> collapsed, int resultLimit) {
+        if (collapsed.isEmpty() || resultLimit <= 0) return List.of();
         List<ScoredEvidence> selected =
-                properties.isMmrEnabled() && scored.size() > 1
+                properties.isMmrEnabled() && collapsed.size() > 1
                         ? WeKnoraMmrSelector.select(
-                                scored,
+                                collapsed,
                                 ScoredEvidence::score,
                                 item -> item.evidence().content(),
                                 resultLimit,
                                 properties.getMmrLambda())
-                        : scored.stream().limit(resultLimit).toList();
+                        : collapsed.stream().limit(resultLimit).toList();
         return selected.stream().map(ScoredEvidence::evidence).toList();
     }
 
@@ -262,18 +281,22 @@ public class RagRetrievalService {
             }
         }
         var fused = targets.size() == 1 ? singleKbResult : fuseChannels(channels, 600);
-        var finalists = rerankAndSelect(List.copyOf(questions), fused, resultLimit, cancelled);
-        return expand(scopes, finalists, cancelled).stream()
+        var reranked = rerankCandidates(List.copyOf(questions), fused, resultLimit, cancelled);
+        var collapsed = expandAndCollapseParentSlots(scopes, reranked, cancelled);
+        return selectFinalTopK(collapsed, resultLimit).stream()
                 .filter(item -> item.content() != null && !item.content().isBlank()).toList();
     }
 
-    private List<RagEvidence> expand(
-            Map<String, KnowledgeBaseCatalog.Scope> scopes, List<RagEvidence> finalists,
+    /** WeKnora ParentSlotAggregation: resolve parent/context chunks and collapse sibling slots before Top-K. */
+    private List<ScoredEvidence> expandAndCollapseParentSlots(
+            Map<String, KnowledgeBaseCatalog.Scope> scopes,
+            List<ScoredEvidence> ranked,
             BooleanSupplier cancelled) {
+        if (ranked.isEmpty()) return List.of();
         var seedsByKb = new LinkedHashMap<String, List<KnowledgeVectorSearchService.Hit>>();
-        for (var item : finalists)
-            if (item instanceof RagEvidence.Vector vector)
-                seedsByKb.computeIfAbsent(item.kbId(), id -> new ArrayList<>()).add(vector.hit());
+        for (var item : ranked)
+            if (item.evidence() instanceof RagEvidence.Vector vector)
+                seedsByKb.computeIfAbsent(vector.kbId(), id -> new ArrayList<>()).add(vector.hit());
 
         var expandedBySeed = new HashMap<String, KnowledgeVectorSearchService.Hit>();
         for (var entry : seedsByKb.entrySet()) {
@@ -283,17 +306,23 @@ public class RagRetrievalService {
                 for (String id : hit.matchedChunkIds()) expandedBySeed.put(id, hit);
         }
 
-        var output = new ArrayList<RagEvidence>();
-        var emitted = new HashSet<String>();
-        for (var item : finalists) {
-            if (item instanceof RagEvidence.Vector seed) {
+        // Collapse hits that resolve to the same parent/canonical chunkId, keeping the highest score.
+        var bySlot = new LinkedHashMap<String, ScoredEvidence>();
+        for (var item : ranked) {
+            if (item.evidence() instanceof RagEvidence.Vector seed) {
                 var hit = expandedBySeed.get(seed.hit().chunkId());
-                if (hit != null && emitted.add(hit.chunkId())) output.add(new RagEvidence.Vector(hit));
+                if (hit == null || hit.content() == null || hit.content().isBlank()) continue;
+                String slotKey = hit.kbId() + ":" + hit.chunkId();
+                bySlot.merge(
+                        slotKey,
+                        new ScoredEvidence(new RagEvidence.Vector(hit), item.score(), item.tieBreaker()),
+                        (existing, incoming) ->
+                                incoming.score() > existing.score() ? incoming : existing);
             } else {
-                output.add(item);
+                bySlot.putIfAbsent("raw:" + System.identityHashCode(item), item);
             }
         }
-        return output;
+        return List.copyOf(bySlot.values());
     }
 
     private void checkCancelled(BooleanSupplier cancelled) {
