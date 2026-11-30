@@ -79,47 +79,89 @@
 
     <!-- Field-weighted PostgreSQL GIN recall (A: title, B: heading, C: body) fed into Java BM25F. -->
     <select id="searchKeywords" resultMap="vectorHit">
-        SELECT c.id,c.doc_id,c.kb_id,<include refid="displayContent"/> AS content,
-               c.source_locators::text AS source_locators,d.doc_name,d.file_type,
-               ts_rank_cd('{0.1, 0.2, 0.4, 1.0}', c.search_vector, documind_keyword_query(#{question})) AS distance
-        <include refid="scope"/>
+        WITH q AS (
+            SELECT documind_keyword_query(#{question}) AS query
+        ),
+        scored AS (
+            SELECT c.id, c.doc_id, c.kb_id,
+                   ts_rank_cd('{0.1, 0.2, 0.4, 1.0}', c.search_vector, q.query) AS distance
+            FROM t_knowledge_chunk c
+            JOIN t_knowledge_document d ON d.id=c.doc_id AND d.kb_id=c.kb_id
+            JOIN t_knowledge_base kb ON kb.id=d.kb_id
+            CROSS JOIN q
+            WHERE kb.collection_name=#{collectionName} AND kb.deleted=0 AND kb.keyword_enabled=TRUE
+              AND d.deleted=0 AND d.enabled=1
+              AND c.deleted=0 AND c.enabled=1 AND c.published=TRUE AND c.chunk_type&lt;&gt;'parent_text'
+              AND c.search_vector @@ q.query
+            ORDER BY distance DESC, c.id
+            LIMIT LEAST(1000, GREATEST(#{limit} * 4, 200))
+        )
+        SELECT c.id, c.doc_id, c.kb_id, <include refid="displayContent"/> AS content,
+               c.source_locators::text AS source_locators, d.doc_name, d.file_type, s.distance
+        FROM scored s
+        JOIN t_knowledge_chunk c ON c.id=s.id AND c.doc_id=s.doc_id AND c.kb_id=s.kb_id
+        JOIN t_knowledge_document d ON d.id=s.doc_id AND d.kb_id=s.kb_id
+        JOIN t_knowledge_base kb ON kb.id=s.kb_id
         WHERE <include refid="eligible"/> AND kb.keyword_enabled=TRUE AND c.chunk_type&lt;&gt;'parent_text'
-          AND c.search_vector @@ documind_keyword_query(#{question})
-        ORDER BY distance DESC,c.id LIMIT #{limit}
+        ORDER BY s.distance DESC, c.id LIMIT #{limit}
     </select>
     <select id="searchKeywordByTerm" resultMap="vectorHit">
         WITH q AS (
             SELECT phraseto_tsquery('simple', #{term}) AS term_q,
                    documind_keyword_query(#{question}) || phraseto_tsquery('simple', #{term}) AS rank_q
+        ),
+        scored AS (
+            SELECT c.id, c.doc_id, c.kb_id,
+                   ts_rank_cd('{0.1, 0.2, 0.4, 1.0}', c.search_vector, q.rank_q) AS distance
+            FROM t_knowledge_chunk c
+            JOIN t_knowledge_document d ON d.id=c.doc_id AND d.kb_id=c.kb_id
+            JOIN t_knowledge_base kb ON kb.id=d.kb_id
+            CROSS JOIN q
+            WHERE kb.collection_name=#{collectionName} AND kb.deleted=0 AND kb.keyword_enabled=TRUE
+              AND d.deleted=0 AND d.enabled=1
+              AND c.deleted=0 AND c.enabled=1 AND c.published=TRUE AND c.chunk_type&lt;&gt;'parent_text'
+              AND c.search_vector @@ q.term_q
+              <if test="excludedIds != null and excludedIds.size() > 0">
+                AND c.id NOT IN
+                <foreach collection="excludedIds" item="id" open="(" separator="," close=")">#{id}</foreach>
+              </if>
+            ORDER BY distance DESC, c.id
+            LIMIT LEAST(1000, GREATEST(#{limit} * 4, 200))
         )
-        SELECT c.id,c.doc_id,c.kb_id,<include refid="displayContent"/> AS content,
-               c.source_locators::text AS source_locators,d.doc_name,d.file_type,
-               ts_rank_cd('{0.1, 0.2, 0.4, 1.0}', c.search_vector, q.rank_q) AS distance
-        <include refid="scope"/>
-        CROSS JOIN q
+        SELECT c.id, c.doc_id, c.kb_id, <include refid="displayContent"/> AS content,
+               c.source_locators::text AS source_locators, d.doc_name, d.file_type, s.distance
+        FROM scored s
+        JOIN t_knowledge_chunk c ON c.id=s.id AND c.doc_id=s.doc_id AND c.kb_id=s.kb_id
+        JOIN t_knowledge_document d ON d.id=s.doc_id AND d.kb_id=s.kb_id
+        JOIN t_knowledge_base kb ON kb.id=s.kb_id
         WHERE <include refid="eligible"/> AND kb.keyword_enabled=TRUE AND c.chunk_type&lt;&gt;'parent_text'
-          AND c.search_vector @@ q.term_q
-          <if test="excludedIds != null and excludedIds.size() > 0">
-            AND c.id NOT IN
-            <foreach collection="excludedIds" item="id" open="(" separator="," close=")">#{id}</foreach>
-          </if>
-        ORDER BY distance DESC,c.id LIMIT #{limit}
+        ORDER BY s.distance DESC, c.id LIMIT #{limit}
     </select>
     <select id="countEligibleKeywordChunks" resultType="long">
         SELECT count(*)
-        <include refid="scope"/>
-        WHERE <include refid="eligible"/> AND kb.keyword_enabled=TRUE AND c.chunk_type&lt;&gt;'parent_text'
+        FROM t_knowledge_chunk c
+        JOIN t_knowledge_document d ON d.id=c.doc_id AND d.kb_id=c.kb_id
+        JOIN t_knowledge_base kb ON kb.id=d.kb_id
+        WHERE kb.collection_name=#{collectionName} AND kb.deleted=0 AND kb.keyword_enabled=TRUE
+          AND d.deleted=0 AND d.enabled=1
+          AND c.deleted=0 AND c.enabled=1 AND c.published=TRUE AND c.chunk_type&lt;&gt;'parent_text'
     </select>
     <select id="countKeywordTermDocs" resultMap="termDocFreq">
-        WITH query_terms(term) AS (
+        WITH target_kb AS (
+            SELECT id FROM t_knowledge_base
+            WHERE collection_name=#{collectionName} AND deleted=0 AND keyword_enabled=TRUE
+        ),
+        query_terms(term) AS (
             VALUES
             <foreach collection="terms" item="term" separator=",">(#{term})</foreach>
         )
         SELECT q.term,
-               (SELECT count(*)
-                <include refid="scope"/>
-                WHERE <include refid="eligible"/> AND kb.keyword_enabled=TRUE AND c.chunk_type&lt;&gt;'parent_text'
-                  AND c.search_vector @@ to_tsquery('simple', quote_literal(q.term))) AS doc_count
+               COALESCE((SELECT count(*)
+                         FROM t_knowledge_chunk c
+                         WHERE c.kb_id IN (SELECT id FROM target_kb)
+                           AND c.deleted=0 AND c.enabled=1 AND c.published=TRUE
+                           AND c.chunk_type&lt;&gt;'parent_text'
+                           AND c.search_vector @@ to_tsquery('simple', quote_literal(q.term))), 0) AS doc_count
         FROM query_terms q
     </select>
     <select id="searchEntities" resultMap="vectorHit">
