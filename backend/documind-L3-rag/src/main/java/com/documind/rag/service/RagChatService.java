@@ -8,10 +8,12 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.documind.rag.prompt.*;
 import com.documind.rag.retrieval.RagRetrievalService;
 import com.documind.rag.stream.RagEvents;
+import com.documind.rag.trace.RagTraceRecorder;
 import com.documind.repository.chat.*;
 import com.documind.repository.embedding.config.AiModelProperties;
 import jakarta.annotation.PreDestroy;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.stereotype.Service;
 import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
@@ -43,6 +45,9 @@ public class RagChatService {
     private final ConcurrentMap<String, Running> running = new ConcurrentHashMap<>();
     private final AtomicBoolean closed = new AtomicBoolean();
     private final Object lifecycle = new Object();
+
+    @Autowired(required = false)
+    private RagTraceRecorder traceRecorder;
 
     public RagChatService(ChatTaskService tasks, RagRetrievalService retrieval, RagPromptBuilder prompts,
                           RagHistoryStore history, QueryTermNormalizer terms, QueryRewriteService rewrite, ObjectMapper json,
@@ -154,6 +159,8 @@ public class RagChatService {
         volatile ScheduledFuture<?> deadline;
         volatile ScheduledFuture<?> heartbeat;
         volatile boolean connected = true;
+        volatile RagTraceRecorder.TraceSession trace;
+        volatile String traceNodeId;
         String phase = "retrieval";
         int answerChars;
 
@@ -176,11 +183,83 @@ public class RagChatService {
                 if (workState != 0) return;
                 workState = 1;
             }
-            try { execute(); }
-            finally {
+            try {
+                beginTrace();
+                execute();
+            } finally {
+                finalizeTraceIfPending();
                 synchronized (workLock) { workState = 2; }
                 releaseSlot();
             }
+        }
+
+        private void beginTrace() {
+            RagTraceRecorder recorder = traceRecorder;
+            if (recorder == null || ended.get()) return;
+            try {
+                trace = recorder.startRun("rag_chat", "RagChatService.run",
+                        registration.conversationId(), registration.taskId(), userId,
+                        request.question(), Map.of());
+            } catch (RuntimeException failure) {
+                log.debug("RAG task {} trace could not start ({})", registration.taskId(),
+                        failure.getClass().getSimpleName());
+                trace = null;
+            }
+        }
+
+        /** 开始一个阶段节点；追踪不可用时返回 null，调用方无需分支处理。 */
+        private String traceStart(String nodeType, String nodeName, String className, String methodName,
+                                  Map<String, Object> extra) {
+            RagTraceRecorder.TraceSession session = trace;
+            if (session == null) return null;
+            try {
+                String nodeId = session.startNode(session.rootNodeId(), 1, nodeType, nodeName,
+                        className, methodName, extra);
+                traceNodeId = nodeId;
+                return nodeId;
+            } catch (RuntimeException failure) {
+                return null;
+            }
+        }
+
+        private void traceFinish(String nodeId, String status, String errorMessage, Map<String, Object> extra) {
+            if (nodeId == null) return;
+            if (Objects.equals(traceNodeId, nodeId)) traceNodeId = null;
+            RagTraceRecorder.TraceSession session = trace;
+            if (session == null) return;
+            try {
+                session.finishNode(nodeId, status, errorMessage, extra);
+            } catch (RuntimeException ignored) {
+                // 追踪失败不影响问答主流程。
+            }
+        }
+
+        private void finalizeTrace(String status, String errorMessage) {
+            RagTraceRecorder.TraceSession session = trace;
+            if (session == null) return;
+            try {
+                if (!session.isFinished()) {
+                    String active = traceNodeId;
+                    if (active != null) {
+                        traceNodeId = null;
+                        session.finishNode(active, "FAILED", errorMessage, null);
+                    }
+                    boolean success = "SUCCESS".equals(status);
+                    String message = success ? null
+                            : errorMessage != null ? errorMessage
+                            : "CANCELLED".equals(status) ? "任务已取消"
+                            : status != null ? status : "任务未完成";
+                    session.finish(success ? "SUCCESS" : "FAILED", message, Map.of("answerChars", answerChars));
+                }
+            } catch (RuntimeException ignored) {
+                // 追踪失败不影响问答主流程。
+            }
+        }
+
+        private void finalizeTraceIfPending() {
+            RagTraceRecorder.TraceSession session = trace;
+            if (session == null || session.isFinished()) return;
+            finalizeTrace("FAILED", "任务未完成");
         }
 
         void discardQueuedWork() {
@@ -221,23 +300,50 @@ public class RagChatService {
             if (ended.get()) return;
             try {
                 phase = "history";
+                String historyNode = traceStart("HISTORY", "会话历史加载", "RagHistoryStore", "load", Map.of());
                 var context = history.load(userId, registration.conversationId(), registration.taskId(), Math.max(1, properties.getHistoryKeepTurns()));
                 context = maybeSummarize(context);
                 if (ended.get() || requested.get() != null) return;
                 var historyMessages = historyMessages(context.turns());
                 String summary = context.summary() == null ? null : context.summary().content();
+                Map<String, Object> historyExtra = new LinkedHashMap<>();
+                historyExtra.put("turns", context.turns().size());
+                historyExtra.put("summarized", summary != null);
+                traceFinish(historyNode, "SUCCESS", null, historyExtra);
                 String question = request.question();
+                String originalQuestion = question;
+                String normalizeNode = traceStart("NORMALIZE", "术语归一化", "QueryTermNormalizer",
+                        "terms.normalize", Map.of("original", originalQuestion));
                 try { question = terms.normalize(question); }
                 catch (RuntimeException failure) { log.warn("RAG task {} term mapping unavailable ({})", registration.taskId(), failure.getClass().getSimpleName()); }
+                Map<String, Object> normalizeExtra = new LinkedHashMap<>();
+                normalizeExtra.put("changed", !Objects.equals(originalQuestion, question));
+                if (!Objects.equals(originalQuestion, question)) normalizeExtra.put("normalized", question);
+                traceFinish(normalizeNode, "SUCCESS", null, normalizeExtra);
                 var rewriteHistory = new ArrayList<ChatMessage>();
                 if (summary != null && !summary.isBlank()) rewriteHistory.add(new ChatMessage(ChatMessage.Role.USER, "对话摘要：" + prefix(summary, properties.getMaxSummaryChars())));
                 rewriteHistory.addAll(historyMessages);
                 phase = "rewrite";
+                String rewriteNode = traceStart("REWRITE", "查询改写", "QueryRewriteService",
+                        "rewrite.rewrite", Map.of("question", question));
                 var queries = rewrite.rewrite(question, rewriteHistory, models.getChat().getDefaultModel(), this::intermediate);
                 if (ended.get() || requested.get() != null) return;
+                traceFinish(rewriteNode, "SUCCESS", null, Map.of("queries", queries));
                 phase = "intent";
+                String routingNode = traceStart("LLM_ROUTING", "意图路由", "IntentRoutingService",
+                        "routing.route", Map.of("queries", queries));
                 var decision = routing == null ? null : routing.route(request.kbIds(), queries, question, this::intermediate, models.getChat().getDefaultModel());
                 if (ended.get() || requested.get() != null) return;
+                Map<String, Object> routingExtra = new LinkedHashMap<>();
+                if (decision == null) {
+                    routingExtra.put("type", "SKIPPED");
+                } else {
+                    routingExtra.put("type", decision.reply() != null ? "REPLY"
+                            : decision.systemPrompt() != null ? "SYSTEM_PROMPT" : "RETRIEVAL");
+                    routingExtra.put("targetKbIds", decision.targets().stream()
+                            .map(RagRetrievalService.Target::kbId).toList());
+                }
+                traceFinish(routingNode, "SUCCESS", null, routingExtra);
                 if (decision != null && decision.reply() != null) { delta(decision.reply()); succeed(); return; }
                 if (decision != null && decision.systemPrompt() != null) {
                     phase = "model";
@@ -248,24 +354,36 @@ public class RagChatService {
                     call.execute(this::delta); succeed(); return;
                 }
                 phase = "retrieval";
+                String retrievalNode = traceStart("RETRIEVAL", "混合检索与重排", "RagRetrievalService",
+                        "retrieval.retrieve", Map.of("kbIds", request.kbIds()));
                 var result = decision != null ? retrieval.retrieveRouted(decision.targets(), () -> ended.get() || requested.get() != null)
                     : queries.size() == 1 ? retrieval.retrieve(request.kbIds().get(0), queries.get(0))
                     : retrieval.retrieveMany(request.kbIds().get(0), queries);
                 if (ended.get() || requested.get() != null) return;
+                traceFinish(retrievalNode, "SUCCESS", null, Map.of("hasEvidence", result.hasEvidence()));
                 if (!result.hasEvidence()) {
                     delta("知识库暂无足够依据回答这个问题，请尝试补充资料或调整问题。");
                     succeed();
                     return;
                 }
                 phase = "prompt";
+                String promptNode = traceStart("PROMPT", "上下文构建", "RagPromptBuilder",
+                        "prompts.build", Map.of("hasEvidence", result.hasEvidence()));
                 var prepared = prompts.build(request.question(), result, summary, historyMessages, decision == null ? "" : decision.instructions());
                 sources = prepared.citations();
+                Map<String, Object> promptExtra = new LinkedHashMap<>();
+                promptExtra.put("citationCount", prepared.citations().size());
+                promptExtra.put("messageCount", prepared.messages().size());
+                traceFinish(promptNode, "SUCCESS", null, promptExtra);
                 phase = "model";
                 String modelId = models.getChat().getDefaultModel();
                 var call = client.newCall(new ChatRequest(modelId, prepared.messages(), properties.getMaxOutputTokens()));
                 modelCall.set(call);
+                String modelNode = traceStart("LLM_PROVIDER", "模型流式生成", "ChatClient",
+                        "client.newCall", Map.of("modelId", modelId));
                 if (ended.get() || requested.get() != null) { call.cancel(); return; }
                 call.execute(this::delta);
+                traceFinish(modelNode, "SUCCESS", null, null);
                 succeed();
             } catch (RuntimeException failure) {
                 var ending = requested.get();
@@ -376,6 +494,7 @@ public class RagChatService {
         }
 
         void delta(String text) {
+            if (text != null && !text.isEmpty()) markFirstToken();
             synchronized (answer) {
                 if (ended.get() || requested.get() != null) throw new CancellationException("任务已结束");
                 int length = text.codePointCount(0, text.length());
@@ -389,6 +508,17 @@ public class RagChatService {
                 connected = false;
                 requestEnd(new Ending("FAILED", ChatTaskService.Failure.DISCONNECTED, "客户端连接已断开"));
                 throw new CancellationException("客户端连接已断开");
+            }
+        }
+
+        /** 记录首个正文 Token 的到达时刻；追踪不可用时静默跳过。 */
+        private void markFirstToken() {
+            RagTraceRecorder.TraceSession session = trace;
+            if (session == null) return;
+            try {
+                session.markFirstToken();
+            } catch (RuntimeException ignored) {
+                // 追踪失败不影响问答主流程。
             }
         }
 
@@ -426,7 +556,7 @@ public class RagChatService {
             String text;
             synchronized (answer) { text = answer.toString(); }
             var savedSources = sources;
-            String status;
+            String status = null;
             String error = ending.error();
             try {
                 phase = "persist";
@@ -461,6 +591,7 @@ public class RagChatService {
             } catch (IOException | IllegalStateException transportFailure) {
                 connected = false;
             } finally {
+                finalizeTrace(status, error);
                 var call = modelCall.get();
                 if (call != null) call.cancel();
                 if (deadline != null) deadline.cancel(false);
