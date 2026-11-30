@@ -1,6 +1,6 @@
 services:
   postgres:
-    image: pgvector/pgvector:pg16
+    image: paradedb/paradedb:latest-pg16
     container_name: documind-postgres
     restart: unless-stopped
     ports:
@@ -8,6 +8,10 @@ services:
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-postgres}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+    command:
+      - postgres
+      - -c
+      - shared_preload_libraries=pg_search
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:

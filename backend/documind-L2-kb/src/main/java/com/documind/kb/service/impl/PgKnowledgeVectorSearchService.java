@@ -44,6 +44,7 @@ public class PgKnowledgeVectorSearchService implements KnowledgeVectorSearchServ
     private final RagVectorProperties vectorProperties;
     private final TransactionTemplate readTransaction;
     private volatile Boolean iterativeScanSupported;
+    private volatile Boolean bm25IndexAvailable;
     private final ConcurrentHashMap<String, LexicalStatsCache> lexicalStatsCaches =
             new ConcurrentHashMap<>();
 
@@ -164,6 +165,21 @@ public class PgKnowledgeVectorSearchService implements KnowledgeVectorSearchServ
         return template;
     }
 
+    private boolean isBm25IndexAvailable() {
+        Boolean cached = bm25IndexAvailable;
+        if (cached != null) {
+            return cached;
+        }
+        try {
+            boolean supported = chunks.hasBm25Index();
+            bm25IndexAvailable = supported;
+            return supported;
+        } catch (RuntimeException ex) {
+            bm25IndexAvailable = false;
+            return false;
+        }
+    }
+
     @Override
     public List<Hit> searchKeywords(String collectionName, String question, int topK) {
         if (collectionName == null
@@ -172,6 +188,19 @@ public class PgKnowledgeVectorSearchService implements KnowledgeVectorSearchServ
                 || question.isBlank()
                 || topK < 1
                 || topK > 200) throw new ClientException("全文检索参数不合法");
+        if (isBm25IndexAvailable()) {
+            String kbId = chunks.findKeywordEnabledKbId(collectionName);
+            if (kbId == null || kbId.isBlank()) {
+                return List.of();
+            }
+            var bm25Rows = chunks.searchKeywordsBm25(kbId, collectionName, question, topK);
+            if (bm25Rows == null || bm25Rows.isEmpty()) {
+                return List.of();
+            }
+            return bm25Rows.stream()
+                    .map(row -> lexicalHit(row, "keyword", row.distance()))
+                    .toList();
+        }
         int candidateLimit = Math.min(200, Math.max(topK * 5, 50));
         List<String> queryTerms = Sag2LexicalTokenizer.tokenizeQuery(question);
         long totalDocs = 0L;

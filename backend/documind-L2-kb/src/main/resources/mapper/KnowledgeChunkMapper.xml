@@ -77,6 +77,42 @@
         </constructor>
     </resultMap>
 
+    <!-- ParadeDB pg_search BM25 support detection & TopKScanExecState query -->
+    <select id="hasBm25Index" resultType="boolean">
+        SELECT to_regclass('public.idx_chunk_bm25') IS NOT NULL
+    </select>
+    <select id="findKeywordEnabledKbId" resultType="string">
+        SELECT id
+        FROM t_knowledge_base
+        WHERE collection_name = #{collectionName}
+          AND deleted = 0
+          AND keyword_enabled = TRUE
+        LIMIT 1
+    </select>
+    <select id="searchKeywordsBm25" resultMap="vectorHit">
+        WITH bm25_hits AS MATERIALIZED (
+            SELECT c.id, c.doc_id, c.kb_id, pdb.score(c.id) AS distance
+            FROM t_knowledge_chunk c
+            WHERE c.kb_id = #{kbId}
+              AND c.deleted = 0
+              AND c.enabled = 1
+              AND c.published = TRUE
+              AND c.chunk_type &lt;&gt; 'parent_text'
+              AND c.index_content ||| #{question}
+            ORDER BY distance DESC
+            LIMIT LEAST(1000, GREATEST(#{limit} * 2, 60))
+        )
+        SELECT c.id, c.doc_id, c.kb_id, <include refid="displayContent"/> AS content,
+               c.source_locators::text AS source_locators, d.doc_name, d.file_type, s.distance
+        FROM bm25_hits s
+        JOIN t_knowledge_chunk c ON c.id = s.id AND c.doc_id = s.doc_id AND c.kb_id = s.kb_id
+        JOIN t_knowledge_document d ON d.id = s.doc_id AND d.kb_id = s.kb_id
+        JOIN t_knowledge_base kb ON kb.id = s.kb_id
+        WHERE <include refid="eligible"/> AND kb.keyword_enabled = TRUE AND c.chunk_type &lt;&gt; 'parent_text'
+        ORDER BY s.distance DESC, c.id
+        LIMIT #{limit}
+    </select>
+
     <!-- Field-weighted PostgreSQL GIN recall (A: title, B: heading, C: body) fed into Java BM25F. -->
     <select id="searchKeywords" resultMap="vectorHit">
         WITH q AS (
