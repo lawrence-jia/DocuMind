@@ -12,8 +12,12 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.StringJoiner;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * pgvector 检索的业务过滤：向量保留不等于允许返回，业务表是启停状态的唯一来源。
@@ -30,11 +34,88 @@ public class PgKnowledgeVectorSearchService implements KnowledgeVectorSearchServ
     private static final int ANN_MIN_CANDIDATES = 80;
     private static final int ANN_CANDIDATE_MULTIPLIER = 4;
     private static final int ANN_MAX_CANDIDATES = 1000;
+    private static final int MAX_EXPANSION_DF_TERMS = 64;
+    private static final long LEXICAL_STATS_TTL_MS = 5 * 60 * 1000L;
+    private static final int MAX_CACHED_TERMS_PER_COLLECTION = 8192;
 
     private final KnowledgeChunkMapper chunks;
     private final RagVectorProperties vectorProperties;
     private final TransactionTemplate readTransaction;
     private volatile Boolean iterativeScanSupported;
+    private final ConcurrentHashMap<String, LexicalStatsCache> lexicalStatsCaches =
+            new ConcurrentHashMap<>();
+
+    private static final class LexicalStatsCache {
+        final long createdAtMs = System.currentTimeMillis();
+        volatile Long totalDocs;
+        final ConcurrentHashMap<String, Long> termDocCounts = new ConcurrentHashMap<>();
+
+        boolean isExpired(long nowMs) {
+            return nowMs - createdAtMs >= LEXICAL_STATS_TTL_MS;
+        }
+    }
+
+    private LexicalStatsCache lexicalStatsCache(String collectionName) {
+        long now = System.currentTimeMillis();
+        return lexicalStatsCaches.compute(
+                collectionName,
+                (key, existing) ->
+                        existing == null || existing.isExpired(now)
+                                ? new LexicalStatsCache()
+                                : existing);
+    }
+
+    private long getCachedTotalDocs(String collectionName) {
+        LexicalStatsCache cache = lexicalStatsCache(collectionName);
+        Long cached = cache.totalDocs;
+        if (cached != null) {
+            return cached;
+        }
+        long total = chunks.countEligibleKeywordChunks(collectionName);
+        cache.totalDocs = total;
+        return total;
+    }
+
+    private Map<String, Long> getCachedTermDocFrequencies(
+            String collectionName, List<String> terms) {
+        if (terms == null || terms.isEmpty()) {
+            return Map.of();
+        }
+        LexicalStatsCache cache = lexicalStatsCache(collectionName);
+        var result = new HashMap<String, Long>(terms.size());
+        var missing = new ArrayList<String>();
+        for (String term : terms) {
+            if (term == null || term.isBlank()) {
+                continue;
+            }
+            Long cached = cache.termDocCounts.get(term);
+            if (cached != null) {
+                result.put(term, cached);
+            } else {
+                missing.add(term);
+            }
+        }
+        if (!missing.isEmpty()) {
+            var dfRows = chunks.countKeywordTermDocs(collectionName, missing);
+            var fetched = new HashMap<String, Long>(missing.size());
+            if (dfRows != null) {
+                for (var df : dfRows) {
+                    if (df != null && df.term() != null) {
+                        fetched.put(df.term(), df.docCount());
+                    }
+                }
+            }
+            boolean allowStore = cache.termDocCounts.size() < MAX_CACHED_TERMS_PER_COLLECTION;
+            for (String term : missing) {
+                long count = fetched.getOrDefault(term, 0L);
+                result.put(term, count);
+                if (allowStore) {
+                    cache.termDocCounts.putIfAbsent(term, count);
+                }
+            }
+        }
+        return result;
+    }
 
     @Autowired
     public PgKnowledgeVectorSearchService(
@@ -150,17 +231,10 @@ public class PgKnowledgeVectorSearchService implements KnowledgeVectorSearchServ
             }
         }
         long totalDocs = 0L;
-        var docFrequencies = new java.util.HashMap<String, Long>();
+        Map<String, Long> docFrequencies = Map.of();
         if (!allQueryTerms.isEmpty()) {
-            totalDocs = chunks.countEligibleKeywordChunks(collectionName);
-            var dfRows = chunks.countKeywordTermDocs(collectionName, List.copyOf(allQueryTerms));
-            if (dfRows != null) {
-                for (var df : dfRows) {
-                    if (df != null && df.term() != null) {
-                        docFrequencies.put(df.term(), df.docCount());
-                    }
-                }
-            }
+            totalDocs = getCachedTotalDocs(collectionName);
+            docFrequencies = getCachedTermDocFrequencies(collectionName, List.copyOf(allQueryTerms));
         }
         var candidates =
                 rows.stream()
@@ -212,18 +286,13 @@ public class PgKnowledgeVectorSearchService implements KnowledgeVectorSearchServ
         if (candidateTerms.isEmpty()) {
             return List.of();
         }
-        long totalDocs = chunks.countEligibleKeywordChunks(collectionName);
-        var docFrequencies = new java.util.HashMap<String, Long>();
+        long totalDocs = getCachedTotalDocs(collectionName);
         List<String> dfQueryTerms =
-                candidateTerms.size() > 256 ? candidateTerms.subList(0, 256) : candidateTerms;
-        var dfRows = chunks.countKeywordTermDocs(collectionName, dfQueryTerms);
-        if (dfRows != null) {
-            for (var df : dfRows) {
-                if (df != null && df.term() != null) {
-                    docFrequencies.put(df.term(), df.docCount());
-                }
-            }
-        }
+                candidateTerms.size() > MAX_EXPANSION_DF_TERMS
+                        ? candidateTerms.subList(0, MAX_EXPANSION_DF_TERMS)
+                        : candidateTerms;
+        Map<String, Long> docFrequencies =
+                getCachedTermDocFrequencies(collectionName, dfQueryTerms);
 
         List<Sag2ExpansionTermExtractor.TermScore> terms =
                 Sag2ExpansionTermExtractor.extract(
