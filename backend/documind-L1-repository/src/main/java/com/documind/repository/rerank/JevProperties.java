@@ -11,9 +11,11 @@ import org.springframework.stereotype.Component;
 @ConfigurationProperties(prefix = "rag.jev")
 public class JevProperties {
     private boolean enabled = false;
+    private String protocol = "systemone";
     private String url;
     private String apiKey;
     private String model = "typesafe/jev-1.13";
+    private String reasoningEffort = "none";
     private int timeoutSeconds = 60;
     private int batchSize = 20;
 
