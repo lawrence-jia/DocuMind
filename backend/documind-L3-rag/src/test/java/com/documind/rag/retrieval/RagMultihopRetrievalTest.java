@@ -46,11 +46,11 @@ class RagMultihopRetrievalTest {
                         "c2", "doc2", "kb", "Helena Vance graduated from ETH Zurich in 1998", null,
                         "Doc2", "md", List.of(), "keyword_expansion", 0.9, List.of("c2"), List.of("c2"));
 
-        when(search.searchKeywords("col", "Where did the founder of Project Orion graduate?", 2))
+        when(search.searchKeywords("col", "Where did the founder of Project Orion graduate?", 30))
                 .thenReturn(List.of(hop0));
         when(search.expandByTerms(eq("col"), anyString(), anyList(), anySet(), anyInt(), anyInt()))
                 .thenReturn(List.of(hop1));
-        when(reranker.rank(anyString(), eq(List.of(hop0.content(), hop1.content()))))
+        when(reranker.rank(anyString(), eq(List.of("Doc1\n" + hop0.content(), "Doc2\n" + hop1.content()))))
                 .thenReturn(List.of(new ConfiguredReranker.Rank(1, 0.95), new ConfiguredReranker.Rank(0, 0.85)));
 
         var result =
@@ -91,12 +91,12 @@ class RagMultihopRetrievalTest {
                         "c2", "doc2", "kb", "Second hop answer passage", null, "Doc2", "md",
                         List.of(), "keyword_expansion", 0.9, List.of("c2"), List.of("c2"));
 
-        when(search.searchKeywords("col", "q", 2)).thenReturn(List.of(hop0));
+        when(search.searchKeywords("col", "q", 30)).thenReturn(List.of(hop0));
         when(search.expandByTerms(eq("col"), anyString(), anyList(), anySet(), anyInt(), anyInt()))
                 .thenReturn(List.of(hop1));
         when(jev.scoreWithContext(eq("q"), anyList(), argThat(ev -> ev.size() == 1)))
                 .thenThrow(new IllegalStateException("JEV timeout"));
-        when(reranker.rank(eq("q"), eq(List.of(hop0.content(), hop1.content()))))
+        when(reranker.rank(eq("q"), eq(List.of("Doc1\n" + hop0.content(), "Doc2\n" + hop1.content()))))
                 .thenReturn(List.of(new ConfiguredReranker.Rank(1, 0.9), new ConfiguredReranker.Rank(0, 0.7)));
 
         var service =
@@ -111,7 +111,7 @@ class RagMultihopRetrievalTest {
         assertEquals(2, result.size());
         assertEquals("c2", ((RagEvidence.Vector) result.get(0)).hit().chunkId());
         verify(jev).scoreWithContext(eq("q"), anyList(), argThat(ev -> ev.size() == 1));
-        verify(reranker).rank(eq("q"), eq(List.of(hop0.content(), hop1.content())));
+        verify(reranker).rank(eq("q"), eq(List.of("Doc1\n" + hop0.content(), "Doc2\n" + hop1.content())));
     }
 
     @Test
@@ -126,7 +126,7 @@ class RagMultihopRetrievalTest {
         when(catalog.requireReady("kb"))
                 .thenReturn(new KnowledgeBaseCatalog.Scope("kb", "Library", "col", null, false, true));
         when(search.expand(anyString(), anyList())).thenAnswer(c -> c.getArgument(1));
-        when(search.searchKeywords("col", "q", 5))
+        when(search.searchKeywords("col", "q", 30))
                 .thenReturn(
                         List.of(
                                 new KnowledgeVectorSearchService.Hit(
