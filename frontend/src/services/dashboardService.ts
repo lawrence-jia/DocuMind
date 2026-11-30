@@ -2,8 +2,8 @@ import { api } from "@/services/api";
 
 export type DashboardKpi = {
   value: number;
-  delta?: number;
-  deltaPct?: number;
+  delta?: number | null;
+  deltaPct?: number | null;
 };
 
 export type DashboardOverview = {
@@ -11,6 +11,8 @@ export type DashboardOverview = {
   compareWindow: string;
   updatedAt: number;
   kpis: {
+    totalKnowledgeBases: DashboardKpi;
+    totalDocuments: DashboardKpi;
     totalUsers: DashboardKpi;
     activeUsers: DashboardKpi;
     totalSessions: DashboardKpi;
@@ -22,17 +24,17 @@ export type DashboardOverview = {
 
 export type DashboardPerformance = {
   window: string;
-  avgLatencyMs: number;
-  p95LatencyMs: number;
-  successRate: number;
-  errorRate: number;
-  noDocRate: number;
-  slowRate: number;
+  avgLatencyMs: number | null;
+  p95LatencyMs: number | null;
+  successRate: number | null;
+  errorRate: number | null;
+  noDocRate: number | null;
+  slowRate: number | null;
 };
 
 export type DashboardTrendPoint = {
   ts: number;
-  value: number;
+  value: number | null;
 };
 
 export type DashboardTrendSeries = {

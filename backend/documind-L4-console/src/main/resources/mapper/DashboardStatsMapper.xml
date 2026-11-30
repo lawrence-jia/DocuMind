@@ -1,0 +1,167 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.documind.console.dao.mapper.DashboardStatsMapper">
+    <resultMap id="countPair" type="com.documind.console.dao.mapper.DashboardStatsMapper$CountPair">
+        <constructor>
+            <arg column="current_count" javaType="_long"/>
+            <arg column="previous_count" javaType="_long"/>
+        </constructor>
+    </resultMap>
+
+    <resultMap id="taskStats" type="com.documind.console.dao.mapper.DashboardStatsMapper$TaskStats">
+        <constructor>
+            <arg column="total" javaType="_long"/>
+            <arg column="successes" javaType="_long"/>
+            <arg column="failures" javaType="_long"/>
+            <arg column="avg_ms" javaType="double"/>
+            <arg column="p95_ms" javaType="double"/>
+            <arg column="slow" javaType="_long"/>
+        </constructor>
+    </resultMap>
+
+    <resultMap id="sessionBucket" type="com.documind.console.dao.mapper.DashboardStatsMapper$SessionBucket">
+        <constructor>
+            <arg column="bucket" javaType="_int"/>
+            <arg column="sessions" javaType="_long"/>
+        </constructor>
+    </resultMap>
+
+    <resultMap id="messageBucket" type="com.documind.console.dao.mapper.DashboardStatsMapper$MessageBucket">
+        <constructor>
+            <arg column="bucket" javaType="_int"/>
+            <arg column="messages" javaType="_long"/>
+            <arg column="active_users" javaType="_long"/>
+        </constructor>
+    </resultMap>
+
+    <resultMap id="taskBucket" type="com.documind.console.dao.mapper.DashboardStatsMapper$TaskBucket">
+        <constructor>
+            <arg column="bucket" javaType="_int"/>
+            <arg column="total" javaType="_long"/>
+            <arg column="failures" javaType="_long"/>
+            <arg column="avg_ms" javaType="double"/>
+            <arg column="slow" javaType="_long"/>
+        </constructor>
+    </resultMap>
+
+    <sql id="conversations">
+        FROM t_conversation c
+        JOIN t_user u ON u.id = c.user_id AND u.deleted = 0
+        WHERE c.deleted = 0
+    </sql>
+
+    <sql id="messages">
+        FROM t_message m
+        JOIN t_conversation c ON c.conversation_id = m.conversation_id AND c.user_id = m.user_id AND c.deleted = 0
+        JOIN t_user u ON u.id = m.user_id AND u.deleted = 0
+        WHERE m.deleted = 0
+    </sql>
+
+    <sql id="tasks">
+        FROM t_chat_task t
+        JOIN t_conversation c ON c.conversation_id = t.conversation_id AND c.user_id = t.user_id AND c.deleted = 0
+        JOIN t_user u ON u.id = t.user_id AND u.deleted = 0
+        WHERE t.status IN ('SUCCESS', 'FAILED')
+    </sql>
+
+    <sql id="taskMeasures">
+        count(*) AS total,
+        count(*) FILTER (WHERE t.status = 'FAILED') AS failures,
+        avg(extract(epoch FROM (t.finished_at - t.create_time)) * 1000) AS avg_ms,
+        count(*) FILTER (WHERE t.finished_at - t.create_time > interval '20 seconds') AS slow
+    </sql>
+
+    <select id="countUsers" resultMap="countPair">
+        SELECT count(*) AS current_count,
+               count(*) FILTER (WHERE u.create_time &lt; #{start}) AS previous_count
+        FROM t_user u
+        WHERE u.deleted = 0 AND u.create_time &lt; #{end}
+    </select>
+
+    <select id="countActiveUsers" resultMap="countPair">
+        SELECT count(DISTINCT m.user_id) FILTER (WHERE m.create_time >= #{start}) AS current_count,
+               count(DISTINCT m.user_id) FILTER (WHERE m.create_time &lt; #{start}) AS previous_count
+        <include refid="messages"/>
+        AND m.role = 'user' AND m.create_time >= #{previous} AND m.create_time &lt; #{end}
+    </select>
+
+    <select id="countSessions" resultMap="countPair">
+        SELECT count(*) AS current_count,
+               count(*) FILTER (WHERE c.create_time &lt; #{start}) AS previous_count
+        <include refid="conversations"/>
+        AND c.create_time &lt; #{end}
+    </select>
+
+    <select id="countPeriodSessions" resultMap="countPair">
+        SELECT count(*) FILTER (WHERE c.create_time >= #{start}) AS current_count,
+               count(*) FILTER (WHERE c.create_time &lt; #{start}) AS previous_count
+        <include refid="conversations"/>
+        AND c.create_time >= #{previous} AND c.create_time &lt; #{end}
+    </select>
+
+    <select id="countMessages" resultMap="countPair">
+        SELECT count(*) AS current_count,
+               count(*) FILTER (WHERE m.create_time &lt; #{start}) AS previous_count
+        <include refid="messages"/>
+        AND m.create_time &lt; #{end}
+    </select>
+
+    <select id="countPeriodMessages" resultMap="countPair">
+        SELECT count(*) FILTER (WHERE m.create_time >= #{start}) AS current_count,
+               count(*) FILTER (WHERE m.create_time &lt; #{start}) AS previous_count
+        <include refid="messages"/>
+        AND m.create_time >= #{previous} AND m.create_time &lt; #{end}
+    </select>
+
+    <select id="countKnowledgeBases" resultMap="countPair">
+        SELECT count(*) AS current_count,
+               count(*) FILTER (WHERE k.create_time &lt; #{start}) AS previous_count
+        FROM t_knowledge_base k
+        WHERE k.deleted = 0 AND k.create_time &lt; #{end}
+    </select>
+
+    <select id="countDocuments" resultMap="countPair">
+        SELECT count(*) AS current_count,
+               count(*) FILTER (WHERE d.create_time &lt; #{start}) AS previous_count
+        FROM t_knowledge_document d
+        JOIN t_knowledge_base k ON k.id = d.kb_id AND k.deleted = 0
+        WHERE d.deleted = 0 AND d.create_time &lt; #{end}
+    </select>
+
+    <select id="selectTaskStats" resultMap="taskStats">
+        SELECT <include refid="taskMeasures"/>,
+               count(*) FILTER (WHERE t.status = 'SUCCESS') AS successes,
+               percentile_cont(0.95) WITHIN GROUP
+                   (ORDER BY extract(epoch FROM (t.finished_at - t.create_time)) * 1000) AS p95_ms
+        <include refid="tasks"/>
+        AND t.finished_at >= #{start} AND t.finished_at &lt; #{end}
+    </select>
+
+    <select id="selectSessionBuckets" resultMap="sessionBucket">
+        SELECT floor(extract(epoch FROM (c.create_time - CAST(#{window.start} AS timestamp)))
+                     / #{bucketSeconds})::integer AS bucket,
+               count(*) AS sessions
+        <include refid="conversations"/>
+        AND c.create_time >= #{window.start} AND c.create_time &lt; #{window.end}
+        GROUP BY 1
+    </select>
+
+    <select id="selectMessageBuckets" resultMap="messageBucket">
+        SELECT floor(extract(epoch FROM (m.create_time - CAST(#{window.start} AS timestamp)))
+                     / #{bucketSeconds})::integer AS bucket,
+               count(*) AS messages,
+               count(DISTINCT m.user_id) FILTER (WHERE m.role = 'user') AS active_users
+        <include refid="messages"/>
+        AND m.create_time >= #{window.start} AND m.create_time &lt; #{window.end}
+        GROUP BY 1
+    </select>
+
+    <select id="selectTaskBuckets" resultMap="taskBucket">
+        SELECT floor(extract(epoch FROM (t.finished_at - CAST(#{window.start} AS timestamp)))
+                     / #{bucketSeconds})::integer AS bucket,
+               <include refid="taskMeasures"/>
+        <include refid="tasks"/>
+        AND t.finished_at >= #{window.start} AND t.finished_at &lt; #{window.end}
+        GROUP BY 1
+    </select>
+</mapper>

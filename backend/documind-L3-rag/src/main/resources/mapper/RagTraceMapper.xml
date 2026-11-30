@@ -1,0 +1,138 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.documind.rag.trace.RagTraceMapper">
+
+    <resultMap id="runRow" type="com.documind.rag.trace.RagTraceMapper$RunRow">
+        <constructor>
+            <idArg column="trace_id" javaType="string"/>
+            <arg column="trace_name" javaType="string"/>
+            <arg column="entry_method" javaType="string"/>
+            <arg column="conversation_id" javaType="string"/>
+            <arg column="task_id" javaType="string"/>
+            <arg column="user_id" javaType="string"/>
+            <arg column="status" javaType="string"/>
+            <arg column="error_message" javaType="string"/>
+            <arg column="start_time" javaType="java.time.LocalDateTime"/>
+            <arg column="end_time" javaType="java.time.LocalDateTime"/>
+            <arg column="duration_ms" javaType="java.lang.Long"/>
+            <arg column="extra_data" javaType="string"/>
+            <arg column="username" javaType="string"/>
+        </constructor>
+    </resultMap>
+
+    <resultMap id="nodeRow" type="com.documind.rag.trace.RagTraceMapper$NodeRow">
+        <constructor>
+            <idArg column="trace_id" javaType="string"/>
+            <idArg column="node_id" javaType="string"/>
+            <arg column="parent_node_id" javaType="string"/>
+            <arg column="depth" javaType="java.lang.Integer"/>
+            <arg column="node_type" javaType="string"/>
+            <arg column="node_name" javaType="string"/>
+            <arg column="class_name" javaType="string"/>
+            <arg column="method_name" javaType="string"/>
+            <arg column="status" javaType="string"/>
+            <arg column="error_message" javaType="string"/>
+            <arg column="start_time" javaType="java.time.LocalDateTime"/>
+            <arg column="end_time" javaType="java.time.LocalDateTime"/>
+            <arg column="duration_ms" javaType="java.lang.Long"/>
+            <arg column="extra_data" javaType="string"/>
+        </constructor>
+    </resultMap>
+
+    <sql id="runFilters">
+        r.deleted = 0
+        <if test="traceId != null and traceId != ''">
+            AND TRIM(r.trace_id) = #{traceId}
+        </if>
+        <if test="conversationId != null and conversationId != ''">
+            AND TRIM(r.conversation_id) = #{conversationId}
+        </if>
+        <if test="taskId != null and taskId != ''">
+            AND TRIM(r.task_id) = #{taskId}
+        </if>
+        <if test="status != null and status != ''">
+            AND UPPER(r.status) = UPPER(#{status})
+        </if>
+    </sql>
+
+    <sql id="runColumns">
+        r.trace_id, r.trace_name, r.entry_method, r.conversation_id, r.task_id, r.user_id,
+        r.status, r.error_message, r.start_time, r.end_time, r.duration_ms, r.extra_data,
+        u.username AS username
+    </sql>
+
+    <insert id="insertRun">
+        INSERT INTO t_rag_trace_run
+            (id, trace_id, trace_name, entry_method, conversation_id, task_id, user_id,
+             status, start_time, extra_data, deleted)
+        VALUES
+            (#{id}, #{traceId}, #{traceName,jdbcType=VARCHAR}, #{entryMethod,jdbcType=VARCHAR},
+             #{conversationId,jdbcType=VARCHAR}, #{taskId,jdbcType=VARCHAR}, #{userId,jdbcType=VARCHAR},
+             #{status}, #{startTime}, #{extraData,jdbcType=VARCHAR}, 0)
+    </insert>
+
+    <update id="finishRun">
+        UPDATE t_rag_trace_run
+        SET status = #{status},
+            error_message = #{errorMessage,jdbcType=VARCHAR},
+            end_time = #{endTime,jdbcType=TIMESTAMP},
+            duration_ms = #{durationMs,jdbcType=BIGINT},
+            extra_data = #{extraData,jdbcType=VARCHAR},
+            update_time = CURRENT_TIMESTAMP
+        WHERE id = #{id} AND deleted = 0
+    </update>
+
+    <insert id="insertNode">
+        INSERT INTO t_rag_trace_node
+            (id, trace_id, node_id, parent_node_id, depth, node_type, node_name, class_name,
+             method_name, status, start_time, end_time, duration_ms, extra_data, deleted)
+        VALUES
+            (#{id}, #{traceId}, #{nodeId}, #{parentNodeId,jdbcType=VARCHAR}, #{depth,jdbcType=INTEGER},
+             #{nodeType,jdbcType=VARCHAR}, #{nodeName,jdbcType=VARCHAR}, #{className,jdbcType=VARCHAR},
+             #{methodName,jdbcType=VARCHAR}, #{status}, #{startTime},
+             #{endTime,jdbcType=TIMESTAMP}, #{durationMs,jdbcType=BIGINT}, #{extraData,jdbcType=VARCHAR}, 0)
+    </insert>
+
+    <update id="finishNode">
+        UPDATE t_rag_trace_node
+        SET status = #{status},
+            error_message = #{errorMessage,jdbcType=VARCHAR},
+            end_time = #{endTime,jdbcType=TIMESTAMP},
+            duration_ms = #{durationMs,jdbcType=BIGINT},
+            extra_data = #{extraData,jdbcType=VARCHAR},
+            update_time = CURRENT_TIMESTAMP
+        WHERE id = #{id} AND deleted = 0
+    </update>
+
+    <select id="countRuns" resultType="long">
+        SELECT count(*)
+        FROM t_rag_trace_run r
+        WHERE <include refid="runFilters"/>
+    </select>
+
+    <select id="selectRunPage" resultMap="runRow">
+        SELECT <include refid="runColumns"/>
+        FROM t_rag_trace_run r
+        LEFT JOIN t_user u ON u.id = r.user_id
+        WHERE <include refid="runFilters"/>
+        ORDER BY r.start_time DESC, r.id DESC
+        LIMIT #{limit} OFFSET #{offset}
+    </select>
+
+    <select id="selectRunByTraceId" resultMap="runRow">
+        SELECT <include refid="runColumns"/>
+        FROM t_rag_trace_run r
+        LEFT JOIN t_user u ON u.id = r.user_id
+        WHERE r.deleted = 0 AND TRIM(r.trace_id) = #{traceId}
+        LIMIT 1
+    </select>
+
+    <select id="selectNodesByTraceId" resultMap="nodeRow">
+        SELECT trace_id, node_id, parent_node_id, depth, node_type, node_name, class_name,
+               method_name, status, error_message, start_time, end_time, duration_ms, extra_data
+        FROM t_rag_trace_node
+        WHERE trace_id = #{traceId} AND deleted = 0
+        ORDER BY start_time ASC, depth ASC, id ASC
+    </select>
+
+</mapper>

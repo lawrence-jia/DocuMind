@@ -1,0 +1,213 @@
+.message-composer {
+  border: 1px solid var(--border-default);
+  border-radius: 20px;
+  background: var(--bg-primary);
+  padding: 16px 16px 12px;
+  box-shadow: 0 4px 20px -8px rgb(38 40 36 / 10%);
+  transition:
+    border-color 150ms ease,
+    box-shadow 150ms ease;
+}
+.message-composer[data-focused="true"] {
+  border-color: var(--primary-light);
+  box-shadow:
+    0 0 0 3px rgb(53 96 82 / 5%),
+    0 4px 20px -8px rgb(38 40 36 / 10%);
+}
+.message-composer .composer-textarea {
+  display: block;
+  width: 100%;
+  min-height: 64px;
+  max-height: 160px;
+  resize: none;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  padding: 4px 4px 8px;
+  font-size: 15px;
+  line-height: 1.75;
+  color: var(--text-primary);
+  box-shadow: none;
+  field-sizing: fixed;
+}
+.message-composer .composer-textarea:focus-visible {
+  outline: none;
+  box-shadow: none;
+}
+.composer-textarea::placeholder {
+  color: var(--text-tertiary);
+}
+.composer-toggle {
+  display: inline-flex;
+  min-height: 34px;
+  align-items: center;
+  gap: 8px;
+  border: 1px solid var(--border-default);
+  border-radius: 8px;
+  padding: 6px 10px;
+  font-size: 12px;
+  color: var(--text-tertiary);
+  transition:
+    background 150ms ease,
+    color 150ms ease;
+}
+.composer-toggle:hover {
+  background: var(--bg-secondary);
+  color: var(--accent-primary);
+}
+.composer-toggle[aria-pressed="true"] {
+  background: var(--bg-active);
+  border-color: var(--border-accent);
+  color: var(--accent-primary);
+}
+.composer-toggle:disabled {
+  opacity: 0.5;
+}
+.composer-send {
+  display: inline-flex;
+  width: 36px;
+  height: 36px;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  background: var(--text-primary);
+  color: var(--text-on-accent);
+  transition: background 150ms ease;
+}
+.composer-send:hover {
+  background: var(--accent-primary);
+}
+.composer-send:disabled {
+  background: var(--bg-tertiary);
+  color: var(--text-muted);
+}
+.composer-send[data-streaming="true"] {
+  background: var(--error-bg);
+  color: var(--error);
+}
+
+.login-book {
+  display: flex;
+  width: 232px;
+  height: 166px;
+  perspective: 650px;
+}
+.login-book__page {
+  position: relative;
+  display: flex;
+  width: 50%;
+  height: 100%;
+  flex-direction: column;
+  gap: 12px;
+  padding: 35px 22px;
+  border: 1px solid var(--border-accent);
+  background: var(--bg-secondary);
+}
+.login-book__page--left {
+  transform: rotateY(22deg) rotate(-8deg);
+  transform-origin: right center;
+  border-radius: 8px 2px 2px 8px;
+}
+.login-book__page--right {
+  transform: rotateY(-22deg) rotate(8deg);
+  transform-origin: left center;
+  border-radius: 2px 8px 8px 2px;
+  background: var(--bg-primary);
+}
+.login-book__page i {
+  display: block;
+  height: 1px;
+  width: 100%;
+  background: var(--border-accent);
+}
+.login-book__page i:last-child {
+  width: 60%;
+}
+.login-book__page--right::after {
+  content: "";
+  position: absolute;
+  right: 24px;
+  top: -1px;
+  height: 47px;
+  width: 15px;
+  background: var(--primary-light);
+  clip-path: polygon(0 0, 100% 0, 100% 100%, 50% 80%, 0 100%);
+}
+
+.chat-sidebar {
+  width: 248px;
+  background: var(--bg-tertiary);
+}
+.chat-sidebar .session-entry {
+  min-height: 38px;
+}
+.chat-header {
+  background: var(--bg-secondary);
+}
+.chat-header__title {
+  max-width: min(48vw, 520px);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.assistant-mark {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 12px;
+  color: var(--text-tertiary);
+  font-size: 12px;
+}
+.user-message {
+  background: var(--bg-tertiary);
+  color: var(--text-primary);
+  padding: 12px 18px;
+  border-radius: 18px 18px 5px 18px;
+  line-height: 1.7;
+}
+.thinking-panel {
+  border: 1px solid #d6e3d6;
+  border-radius: 12px;
+  background: #f1f5ef;
+}
+
+@media (max-width: 639px) {
+  .message-composer {
+    padding: 12px;
+    border-radius: 16px;
+  }
+  .message-composer .composer-textarea {
+    font-size: 16px;
+  }
+  .welcome-screen > div {
+    padding-block: 8px;
+  }
+  .welcome-screen h1 {
+    font-size: 30px;
+  }
+  .welcome-screen .grid > button {
+    display: grid;
+    grid-template-columns: 28px 1fr;
+    column-gap: 8px;
+    padding: 12px 14px;
+  }
+  .welcome-screen .grid > button > div {
+    grid-row: span 2;
+    margin: 0;
+    align-self: center;
+  }
+  .welcome-screen .grid > button > div svg:last-child {
+    display: none;
+  }
+  .welcome-screen .grid > button > span {
+    margin: 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .message-composer,
+  .composer-toggle,
+  .composer-send {
+    transition: none;
+  }
+}

@@ -1,0 +1,82 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.documind.kb.dao.mapper.KnowledgeFileCleanupMapper">
+    <resultMap id="claim" type="com.documind.kb.dao.mapper.KnowledgeFileCleanupMapper$Claim">
+        <constructor>
+            <arg column="id" javaType="string"/>
+            <arg column="file_url" javaType="string"/>
+            <arg column="exec_id" javaType="string"/>
+            <arg column="attempt" javaType="_int"/>
+        </constructor>
+    </resultMap>
+
+    <insert id="insertStaged">
+        INSERT INTO t_knowledge_file_cleanup (id, doc_id, file_url, exec_id, state, deadline, next_attempt_time)
+        VALUES (#{id}, #{docId}, #{url}, #{execId}, 'staged', #{deadline,jdbcType=TIMESTAMP}, CURRENT_TIMESTAMP)
+    </insert>
+
+    <insert id="upsertPending">
+        INSERT INTO t_knowledge_file_cleanup (id, doc_id, file_url, state, next_attempt_time)
+        VALUES (#{id}, #{docId}, #{url}, 'pending', CURRENT_TIMESTAMP)
+        ON CONFLICT (file_url) DO UPDATE SET state = 'pending',
+            <if test="clearExecution">exec_id = NULL,</if>
+            next_attempt_time = CURRENT_TIMESTAMP, update_time = CURRENT_TIMESTAMP
+    </insert>
+
+    <select id="lockCandidate" resultType="string">
+        SELECT state FROM t_knowledge_file_cleanup
+        WHERE file_url = #{url} AND exec_id = #{execId} AND doc_id = #{docId}
+          AND (deadline IS NULL OR deadline > CURRENT_TIMESTAMP)
+        FOR UPDATE
+    </select>
+
+    <delete id="deleteCandidate">
+        DELETE FROM t_knowledge_file_cleanup WHERE file_url = #{url}
+    </delete>
+
+    <sql id="cleanupQueue">
+        FROM t_knowledge_file_cleanup q
+        LEFT JOIN t_knowledge_document_schedule_exec e ON e.id = q.exec_id
+        WHERE q.next_attempt_time &lt;= CURRENT_TIMESTAMP
+          AND (q.state IN ('pending', 'deleting', 'deleted') OR
+               (q.state = 'staged' AND
+                ((e.id IS NULL AND (q.deadline IS NULL OR q.deadline &lt;= CURRENT_TIMESTAMP))
+                 OR e.status &lt;> 'running' OR e.deadline &lt;= CURRENT_TIMESTAMP)))
+    </sql>
+
+    <select id="selectDue" resultType="string">
+        SELECT q.id <include refid="cleanupQueue"/>
+        <if test="docId != null">AND q.doc_id = #{docId}</if>
+        ORDER BY q.next_attempt_time, q.id LIMIT #{limit}
+    </select>
+
+    <select id="selectClaim" resultMap="claim">
+        SELECT q.id, q.file_url, q.exec_id, q.attempts + 1 AS attempt
+        <include refid="cleanupQueue"/>
+        AND q.id = #{id}
+        FOR UPDATE OF q SKIP LOCKED
+    </select>
+
+    <select id="isReferenced" resultType="boolean">
+        SELECT EXISTS (SELECT 1 FROM t_knowledge_document WHERE file_url = #{url} AND deleted = 0)
+    </select>
+
+    <update id="deferReferenced">
+        UPDATE t_knowledge_file_cleanup
+        SET next_attempt_time = #{next}, last_error = '文件仍被文档引用'
+        WHERE id = #{id}
+    </update>
+
+    <update id="markDeleting">
+        UPDATE t_knowledge_file_cleanup
+        SET state = 'deleting', attempts = #{attempt}, next_attempt_time = #{next}, update_time = CURRENT_TIMESTAMP
+        WHERE id = #{id}
+    </update>
+
+    <update id="finish">
+        UPDATE t_knowledge_file_cleanup
+        SET state = #{state}, next_attempt_time = #{next,jdbcType=TIMESTAMP},
+            last_error = #{error,jdbcType=VARCHAR}, update_time = CURRENT_TIMESTAMP
+        WHERE id = #{id} AND state = 'deleting' AND attempts = #{attempt}
+    </update>
+</mapper>

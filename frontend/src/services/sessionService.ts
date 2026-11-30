@@ -1,4 +1,5 @@
 import { api } from "@/services/api";
+import type { Source, ChatAttachment } from "@/types";
 
 export interface ConversationVO {
   conversationId: string;
@@ -11,14 +12,21 @@ export interface ConversationMessageVO {
   conversationId: string;
   role: string;
   content: string;
+  images?: ChatAttachment[];
+  attachments?: ChatAttachment[];
   thinkingContent?: string | null;
   thinkingDuration?: number | null;
   vote: number | null;
   createTime?: string;
+  sources?: Source[] | null;
+  taskId?: string | null;
+  status?: "RUNNING" | "SUCCESS" | "FAILED" | "CANCELLED" | null;
+  errorCode?: string | null;
+  errorMessage?: string | null;
 }
 
 export async function listSessions() {
-  return api.get<ConversationVO[]>("/conversations");
+  return api.get<ConversationVO[], ConversationVO[]>("/conversations");
 }
 
 export async function deleteSession(conversationId: string) {
@@ -30,5 +38,5 @@ export async function renameSession(conversationId: string, title: string) {
 }
 
 export async function listMessages(conversationId: string) {
-  return api.get<ConversationMessageVO[]>(`/conversations/${conversationId}/messages`);
+  return api.get<ConversationMessageVO[], ConversationMessageVO[]>(`/conversations/${conversationId}/messages`);
 }

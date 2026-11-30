@@ -1,3 +1,6 @@
+import { ResourceError } from "@/components/common/ResourceError";
+import { useResourceRequest } from "@/hooks/useResourceRequest";
+import { useDefaultPageSize } from "@/hooks/useDefaultPageSize";
 import { useEffect, useMemo, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { GitBranch, Pencil, RefreshCw, Search, X } from "lucide-react";
@@ -42,6 +45,7 @@ import {
   getIntentTree,
   type IntentNodeTree
 } from "@/services/intentTreeService";
+import { getKnowledgeBases } from "@/services/knowledgeService";
 import { getErrorMessage } from "@/utils/error";
 
 const ALL_VALUE = "__ALL__";
@@ -57,16 +61,16 @@ const LEVEL_OPTIONS = [
 const KIND_OPTIONS = [
   { value: 0, label: "KB" },
   { value: 1, label: "SYSTEM" },
-  { value: 2, label: "MCP" }
+
 ];
 
 const FILTER_SELECT_TRIGGER_CLASS =
-  "h-10 text-sm border-slate-200 focus:ring-0 focus:ring-offset-0 focus-visible:ring-0 focus-visible:ring-offset-0 data-[state=open]:border-slate-200 data-[state=open]:ring-0";
+  "h-10 text-sm border-border focus:ring-0 focus:ring-offset-0 focus-visible:ring-0 focus-visible:ring-offset-0 data-[state=open]:border-border data-[state=open]:ring-0";
 const FILTER_INPUT_CLASS =
-  "h-10 border-slate-200 pl-10 text-sm focus-visible:ring-0 focus-visible:ring-offset-0 focus-visible:border-slate-200";
+  "h-10 border-border pl-10 text-sm focus-visible:ring-0 focus-visible:ring-offset-0 focus-visible:border-border";
 
 type FlatIntentNode = {
-  id: number;
+  id: string;
   intentCode: string;
   name: string;
   level: number;
@@ -75,6 +79,7 @@ type FlatIntentNode = {
   description?: string | null;
   examples?: string | null;
   collectionName?: string | null;
+  collectionNames?: string[] | null;
   mcpToolId?: string | null;
   topK?: number | null;
   enabled: number;
@@ -123,6 +128,7 @@ const flattenIntentTree = (
       description: node.description,
       examples: node.examples,
       collectionName: node.collectionName,
+      collectionNames: node.collectionNames,
       mcpToolId: node.mcpToolId,
       topK: node.topK,
       enabled: node.enabled === 0 ? 0 : 1,
@@ -156,10 +162,12 @@ const resolveLevelBadgeClass = (value: number) => {
   if (value === 0) return "border-[#91d5ff] bg-[#e6f7ff] text-[#1890FF]";
   if (value === 1) return "border-[#b7eb8f] bg-[#f6ffed] text-[#52C41A]";
   if (value === 2) return "border-[#ffd591] bg-[#fff7e6] text-[#FA8C16]";
-  return "border-slate-200 bg-slate-50 text-slate-600";
+  return "border-border bg-muted text-muted-foreground";
 };
 
 export function IntentListPage() {
+  const requests=useResourceRequest();
+  const [resourceError,setResourceError]=useState("");
   const location = useLocation();
   const navigate = useNavigate();
   const [tree, setTree] = useState<IntentNodeTree[]>([]);
@@ -170,25 +178,33 @@ export function IntentListPage() {
   const [parentFilter, setParentFilter] = useState(ALL_VALUE);
   const [keyword, setKeyword] = useState("");
   const [pageNo, setPageNo] = useState(1);
-  const [pageSize, setPageSize] = useState(PAGE_SIZE_OPTIONS[0]);
-  const [selectedIds, setSelectedIds] = useState<number[]>([]);
+  const defaultPageSize=useDefaultPageSize();
+  const [pageSize, setPageSize] = useState<number>(defaultPageSize);
+  useEffect(() => { setPageSize(defaultPageSize); setPageNo(1); }, [defaultPageSize]);
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [batchSubmitting, setBatchSubmitting] = useState<null | "enable" | "disable" | "delete">(null);
+  const [knowledgeBaseNameMap, setKnowledgeBaseNameMap] = useState<Map<string, string>>(new Map());
 
   const loadIntentTree = async () => {
+    const ticket=requests.begin();setResourceError("");
     try {
       setLoading(true);
       const data = await getIntentTree();
+      if(!requests.current(ticket)) return;
       setTree(data || []);
     } catch (error) {
-      toast.error(getErrorMessage(error, "加载意图列表失败"));
-      console.error(error);
+      if(!requests.current(ticket)) return;
+      setResourceError(getErrorMessage(error,"意图数据读取失败"));
     } finally {
-      setLoading(false);
+      if(requests.current(ticket))setLoading(false);
     }
   };
 
   useEffect(() => {
     loadIntentTree();
+    getKnowledgeBases()
+      .then((data) => setKnowledgeBaseNameMap(new Map(data.map((kb) => [kb.collectionName, kb.name]))))
+      .catch((error) => console.error(error));
   }, []);
 
   const rows = useMemo(() => flattenIntentTree(tree), [tree]);
@@ -277,7 +293,7 @@ export function IntentListPage() {
     setPageNo(1);
   };
 
-  const toggleRowSelect = (id: number, checked: boolean) => {
+  const toggleRowSelect = (id: string, checked: boolean) => {
     setSelectedIds((prev) => {
       if (checked) {
         if (prev.includes(id)) return prev;
@@ -337,9 +353,14 @@ export function IntentListPage() {
     }
   };
 
+  const resolveCollections = (row: FlatIntentNode) =>
+    row.collectionNames?.length ? row.collectionNames : row.collectionName ? [row.collectionName] : [];
+
   const resolveResourceText = (row: FlatIntentNode) => {
     if (row.kind === 0) {
-      return row.collectionName || "-";
+      return resolveCollections(row)
+        .map((collectionName) => knowledgeBaseNameMap.get(collectionName) || collectionName)
+        .join("、") || "-";
     }
     if (row.kind === 2) {
       return row.mcpToolId || "-";
@@ -354,6 +375,7 @@ export function IntentListPage() {
 
   return (
     <div className="admin-page">
+      <ResourceError message={resourceError} stale={tree.length>0} onRetry={()=>void loadIntentTree()} />
       <div className="admin-page-header">
         <div>
           <h1 className="admin-page-title">意图列表</h1>
@@ -362,10 +384,10 @@ export function IntentListPage() {
       </div>
 
       <div className="space-y-3">
-        <div className="rounded-xl border border-slate-200 bg-white p-3">
+        <div className="rounded-xl border border-border bg-card p-3">
           <div className="flex flex-col gap-3 lg:flex-row lg:items-center">
             <div className="relative w-full lg:min-w-[280px] lg:max-w-[420px] lg:flex-1">
-              <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+              <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
               <Input
                 value={keyword}
                 onChange={(event) => {
@@ -462,7 +484,7 @@ export function IntentListPage() {
 
               <Button
                 variant="outline"
-                className="h-10 gap-1.5 border-slate-200 px-3 text-sm"
+                className="h-10 gap-1.5 border-border px-3 text-sm"
                 onClick={loadIntentTree}
                 disabled={loading}
               >
@@ -486,8 +508,8 @@ export function IntentListPage() {
         <CardContent className="space-y-3 pt-4">
           {selectedRows.length > 0 ? (
             <div className="-mx-6">
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-none border-y border-slate-200/80 bg-slate-50 px-6 py-2">
-                <span className="text-sm font-medium text-slate-700">已选 {selectedRows.length} 项</span>
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-none border-y border-border/80 bg-muted px-6 py-2">
+                <span className="text-sm font-medium text-foreground">已选 {selectedRows.length} 项</span>
                 <div className="flex flex-wrap items-center gap-2">
                   <Button
                     size="sm"
@@ -541,9 +563,9 @@ export function IntentListPage() {
             </div>
           ) : null}
 
-          {loading ? (
+          {loading && !tree.length ? (
             <div className="py-10 text-center text-muted-foreground">加载中...</div>
-          ) : pageRows.length === 0 ? (
+          ) : resourceError && !tree.length ? null : pageRows.length === 0 ? (
             <div className="py-10 text-center text-muted-foreground">
               {rows.length === 0
                 ? "暂无意图节点，请先在意图树配置中创建"
@@ -577,7 +599,7 @@ export function IntentListPage() {
                 {pageRows.map((row) => (
                   <TableRow
                     key={row.id}
-                    className="group text-[13px] hover:!bg-slate-50"
+                    className="group text-[13px] hover:!bg-muted"
                   >
                     <TableCell>
                       <Checkbox
@@ -590,8 +612,8 @@ export function IntentListPage() {
                     <TableCell>
                       <div className="space-y-0.5">
                         <div className="flex items-center gap-2">
-                          <span className="font-semibold text-slate-900">{row.name}</span>
-                          <span className="rounded-full border border-slate-200 bg-slate-50 px-2 py-0.5 font-mono text-xs text-slate-600">
+                          <span className="font-semibold text-foreground">{row.name}</span>
+                          <span className="rounded-full border border-border bg-muted px-2 py-0.5 font-mono text-xs text-muted-foreground">
                             {row.intentCode}
                           </span>
                         </div>
@@ -617,8 +639,8 @@ export function IntentListPage() {
                               className={cn(
                                 "rounded px-1.5 py-0.5 text-xs transition-colors",
                                 index === row.pathNames.length - 1
-                                  ? "bg-slate-100 text-slate-600 font-medium hover:bg-slate-200"
-                                  : "text-slate-400 hover:bg-slate-100 hover:text-slate-600"
+                                  ? "bg-secondary text-muted-foreground font-medium hover:bg-muted"
+                                  : "text-muted-foreground hover:bg-secondary hover:text-muted-foreground"
                               )}
                               onClick={() =>
                                 navigate(
@@ -633,25 +655,53 @@ export function IntentListPage() {
                       </div>
                     </TableCell>
                     <TableCell>
-                      <div className="space-y-0.5">
-                        <div
-                          className="truncate text-sm text-slate-700"
-                          title={resolveResourceText(row)}
-                        >
-                          {resolveResourceText(row)}
-                        </div>
-                        <p className="text-xs text-slate-400">TopK: {row.topK ?? "全局默认"}</p>
+                      <div className="space-y-1">
+                        {row.kind === 0 ? (
+                          resolveCollections(row).length === 0 ? (
+                            <span className="text-sm text-muted-foreground">-</span>
+                          ) : (
+                            <div
+                              className="flex flex-wrap items-center gap-1"
+                              title={resolveResourceText(row)}
+                            >
+                              {resolveCollections(row)
+                                .slice(0, 2)
+                                .map((collectionName) => (
+                                  <Badge
+                                    key={collectionName}
+                                    variant="secondary"
+                                    className="max-w-[9rem] truncate font-normal"
+                                  >
+                                    {knowledgeBaseNameMap.get(collectionName) || collectionName}
+                                  </Badge>
+                                ))}
+                              {resolveCollections(row).length > 2 ? (
+                                <Badge variant="outline" className="font-normal text-muted-foreground">
+                                  +{resolveCollections(row).length - 2}
+                                </Badge>
+                              ) : null}
+                            </div>
+                          )
+                        ) : (
+                          <div
+                            className="truncate text-sm text-foreground"
+                            title={resolveResourceText(row)}
+                          >
+                            {resolveResourceText(row)}
+                          </div>
+                        )}
+                        <p className="text-xs text-muted-foreground">TopK: {row.topK ?? "全局默认"}</p>
                       </div>
                     </TableCell>
                     <TableCell>
-                      <span className="font-medium text-slate-700">{row.exampleCount}</span>
+                      <span className="font-medium text-foreground">{row.exampleCount}</span>
                     </TableCell>
                     <TableCell>
                       <Badge
                         variant={row.enabled === 0 ? "secondary" : "default"}
                         className={cn(
                           row.enabled === 0
-                            ? "border-[#d9d9d9] bg-[#fafafa] text-[#8c8c8c] font-semibold"
+                            ? "border-[#d9d9d9] bg-background text-[#8c8c8c] font-semibold"
                             : "border-[#b7eb8f] bg-[#f6ffed] text-[#52C41A] font-semibold"
                         )}
                       >
@@ -659,7 +709,7 @@ export function IntentListPage() {
                       </Badge>
                     </TableCell>
                     <TableCell
-                      className="sticky right-0 z-10 bg-white shadow-[-1px_0_0_rgba(226,232,240,1)] group-hover:bg-slate-50"
+                      className="sticky right-0 z-10 bg-card shadow-[-1px_0_0_rgba(226,232,240,1)] group-hover:bg-muted"
                     >
                       <div className="flex items-center gap-2">
                         <Button
@@ -705,7 +755,7 @@ export function IntentListPage() {
       </Card>
 
       {showPagination ? (
-        <div className="mt-4 flex flex-wrap items-center justify-between gap-2 text-sm text-slate-500">
+        <div className="mt-4 flex flex-wrap items-center justify-between gap-2 text-sm text-muted-foreground">
           <span>
             共 {total} 条，显示 {rangeStart}-{rangeEnd}
           </span>

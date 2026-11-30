@@ -1,0 +1,73 @@
+package com.documind.repository.embedding.config;
+
+import com.fasterxml.jackson.annotation.JsonIgnore;
+import lombok.Data;
+import lombok.ToString;
+import org.springframework.boot.context.properties.ConfigurationProperties;
+import org.springframework.stereotype.Component;
+
+import java.util.ArrayList;
+import java.util.List;
+
+/**
+ * AI 模型配置属性（集中绑定 application.yml 中的 ai 前缀）
+ */
+@Data
+@Component
+@ConfigurationProperties(prefix = "ai")
+public class AiModelProperties {
+
+    /** 每批按条数和 Unicode 字符总量限流；失败不自动重试。 */
+    private int embeddingMaxConcurrent = 4;
+    private int embeddingBatchSize = 32;
+    private int embeddingBatchMaxChars = 32_000;
+
+    private ModelGroup embedding = new ModelGroup();
+    private ChatModelGroup chat = new ChatModelGroup();
+    private ModelGroup rerank = new ModelGroup();
+
+    @Data
+    public static class ChatModelGroup {
+        private String defaultModel;
+        private String visionModel;
+        private List<ChatModelCandidate> candidates = new ArrayList<>();
+    }
+
+    @Data
+    public static class ChatModelCandidate {
+        private String id;
+        private String protocol;
+        private String model;
+        private String url;
+        @JsonIgnore
+        @ToString.Exclude
+        private transient String apiKey;
+        private Boolean enabled = true;
+        private boolean supportsImages=false;
+        private int connectTimeoutSeconds = 10;
+        private int readTimeoutSeconds = 60;
+        private int callTimeoutSeconds = 240;
+        private String maxTokensField = "max_tokens";
+        private int maxEventBytes = 262_144;
+        private long maxResponseBytes = 8_388_608;
+    }
+
+    @Data
+    public static class ModelGroup {
+        private String defaultModel;
+        private List<ModelCandidate> candidates = new ArrayList<>();
+    }
+
+    @Data
+    public static class ModelCandidate {
+        @JsonIgnore @ToString.Exclude private transient String apiKey;
+        private String id;
+        private String provider;
+        private String model;
+        private String url;
+        private Integer dimension = 768;
+        private Integer priority = 1;
+        private Boolean enabled = true;
+        private Boolean supportsThinking = false;
+    }
+}

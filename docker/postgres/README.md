@@ -1,159 +1,43 @@
-# DocuMind PostgreSQL Docker
+# DocuMind PostgreSQL
 
-本地开发环境的 PostgreSQL 数据库容器（含 pgvector 扩展）。
+本地开发数据库使用 PostgreSQL 16 + pgvector，Compose 为 [docker-compose.yml](docker-compose.yml)。以下命令均在仓库根目录执行。
 
-## 目录结构
-
-```
-docker/postgres/
-├── docker-compose.yml   # Docker Compose 配置
-├── .env                 # 环境变量（敏感信息，不提交 Git）
-└── README.md            # 说明文档
-```
-
-## 镜像说明
-
-- 基础镜像：`pgvector/pgvector:pg16`
-- 包含 PostgreSQL 16 + pgvector 扩展
-- 无需手动安装 pgvector 扩展
-
-## 快速开始
-
-### 1. 启动数据库
+## 启动与连接
 
 ```bash
-cd docker/postgres
-docker compose up -d
+docker compose -f docker/postgres/docker-compose.yml up -d
 ```
-
-### 2. 验证启动
 
 ```bash
-# 查看容器状态
-docker compose ps
-
-# 查看日志
-docker compose logs -f
-
-# 测试连接
-docker exec -it documind-postgres psql -U postgres -c "SELECT version();"
-
-# 验证 pgvector 扩展已加载
-docker exec -it documind-postgres psql -U postgres -c "SELECT * FROM pg_extension WHERE extname = 'vector';"
+docker exec documind-postgres pg_isready -U postgres
 ```
 
-### 3. 创建应用数据库
+默认连接 `jdbc:postgresql://localhost:5432/documind`，开发用户名/密码默认 `postgres`，实际值以私有配置为准。不要将开发密码用于生产环境。
 
-**注意：** 容器启动后**不会自动创建**应用数据库，需要手动创建。
+Compose 不指定应用数据库名；**仅全新环境且目标库不存在时**创建一次：
 
 ```bash
-# 创建 documind 数据库
-docker exec -it documind-postgres psql -U postgres -c "
-CREATE DATABASE documind 
-  WITH 
-    ENCODING = 'UTF8'
-    LC_COLLATE = 'en_US.utf8'
-    LC_CTYPE = 'en_US.utf8'
-    TEMPLATE = template0;
-"
-
-# 验证创建成功
-docker exec -it documind-postgres psql -U postgres -c "\l"
+docker exec documind-postgres createdb -U postgres documind
 ```
 
-### 4. 连接数据库
+镜像提供 pgvector 扩展文件；每个数据库仍须启用 `vector`。业务结构由应用 Flyway 管理，不使用 JPA / Hibernate 自动建表或 `create-drop`。全新库可通过 `docs/database/schema_pg.sql` 初始化。已有数据库升级遵循 Flyway 版本化迁移。
 
-| 方式 | 连接信息 |
-|------|----------|
-| **本地应用** | `jdbc:postgresql://localhost:5432/documind` |
-| **用户名** | `postgres` |
-| **密码** | `postgres`（见 `.env`） |
-| **DBeaver/DataGrip** | Host: `localhost`, Port: `5432`, DB: `documind` |
-
-### 5. 停止数据库
+## 停止与持久化
 
 ```bash
-docker compose down
+docker compose -f docker/postgres/docker-compose.yml stop
 ```
 
-### 6. 保留数据停止（推荐）
+业务数据保存在 Compose 卷 `postgres_data` 中（本机实际名称通常为 `postgres_postgres_data`）。`stop` 保留容器和数据，普通 `down` 移除容器/网络但保留命名卷。
 
-```bash
-docker compose down --volumes  # 删除数据卷
-# 或
-docker compose stop           # 仅停止，保留数据
-```
-
-## 数据持久化
-
-- 数据存储在 Docker 卷 `postgres_data` 中
-- 即使删除容器，数据仍然保留
-- 如需完全清理：
-  ```bash
-  docker compose down --volumes
-  ```
-
-## 环境变量
-
-| 变量 | 默认值 | 说明 |
-|------|--------|------|
-| `POSTGRES_USER` | `postgres` | 数据库用户名 |
-| `POSTGRES_PASSWORD` | `postgres` | 数据库密码 |
-
-**注意：** 移除了 `POSTGRES_DB`，不再自动创建应用数据库。
-
-## 手动创建数据库
-
-### 方式 1: 使用 psql 命令行
-
-```bash
-docker exec -it documind-postgres psql -U postgres -c "CREATE DATABASE documind;"
-```
-
-### 方式 2: 使用 SQL 文件
-
-```bash
-# 创建 init-db.sql
-cat > init-db.sql << EOF
-CREATE DATABASE documind 
-  WITH 
-    ENCODING = 'UTF8'
-    LC_COLLATE = 'en_US.utf8'
-    LC_CTYPE = 'en_US.utf8'
-    TEMPLATE = template0;
-EOF
-
-# 执行
-docker exec -i documind-postgres psql -U postgres < init-db.sql
-```
-
-### 方式 3: 让 Spring Boot 自动创建
-
-配置 `application-local.yml`：
-```yaml
-jpa:
-  hibernate:
-    ddl-auto: create-drop
-```
-
-启动后端时，Hibernate 会自动创建数据库（如果连接的是默认的 `postgres` 数据库，需要先手动创建 `documind`）。
+**禁止把 `down --volumes` 当作保留数据的停止方式：它会删除数据库卷。** 清理测试资源时须核对所属项目，不能删除业务库或其它项目卷。
 
 ## 备份与恢复
 
-### 备份
+统一使用 `scripts/backup.py`，备份输出到私有 `.backups/`，不在本目录堆积 `backup.sql`、`before-*.backup` 或临时迁移副本：
+
 ```bash
-docker exec documind-postgres pg_dump -U postgres documind > backup.sql
+python3 -I scripts/backup.py backup
 ```
 
-### 恢复
-```bash
-docker exec -i documind-postgres psql -U postgres documind < backup.sql
-```
-
-## 注意事项
-
-1. **敏感信息**：`.env` 文件包含密码，禁止提交 Git
-2. **端口冲突**：确保 `5432` 端口未被占用
-3. **数据安全**：生产环境请修改默认密码
-4. **手动创建数据库**：容器启动后需手动创建应用数据库
-5. **pgvector 扩展**：镜像已预装，无需额外配置
+工具校验 pg_dump 归档并记录 manifest；在线备份只包含数据库，不包含对象文件。恢复默认写入新的隔离目标，拒绝静默覆盖业务库。全量 DDL 结构见 [schema_pg.sql](../../docs/database/schema_pg.sql)。

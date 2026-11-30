@@ -6,69 +6,66 @@ export interface SystemSettings {
     maxRequestSize: number;
   };
   rag: {
-    default: {
-      collectionName: string;
-      dimension: number;
-      metricType: string;
+    default: { dimension: number };
+    retrieval: {
+      topK: number;
+      maxDistance: number;
+      maxContextChars: number;
+      maxInputBytes: number;
+      maxOutputTokens: number;
     };
-    queryRewrite: {
-      enabled: boolean;
-    };
-    rateLimit: {
-      global: {
-        enabled: boolean;
-        maxConcurrent: number;
-        maxWaitSeconds: number;
-        leaseSeconds: number;
-        pollIntervalMs: number;
-      };
-    };
+    queryRewrite: { enabled: boolean; maxSearchQuestions: number };
     memory: {
       historyKeepTurns: number;
-      summaryStartTurns: number;
+      maxHistoryChars: number;
       summaryEnabled: boolean;
+      summaryStartTurns: number;
       summaryMaxChars: number;
-      titleMaxLength: number;
+    };
+    execution: {
+      maxConcurrentTasks: number;
+      maxQueuedTasks: number;
+      taskTimeoutSeconds: number;
+      maxAnswerChars: number;
     };
   };
   ai: {
-    providers: Record<
-      string,
-      {
-        url: string;
-        apiKey?: string | null;
-        endpoints: Record<string, string>;
-      }
-    >;
-    selection: {
-      failureThreshold: number;
-      openDurationMs: number;
-    };
-    stream: {
-      messageChunkSize: number;
-    };
-    chat: ModelGroup;
-    embedding: ModelGroup;
-    rerank: ModelGroup;
+    chat: { defaultModel: string | null; candidates: ChatModelCandidate[] };
+    embedding: { defaultModel: string | null; candidates: ModelCandidate[] };
   };
 }
 
-export interface ModelGroup {
-  defaultModel?: string | null;
-  deepThinkingModel?: string | null;
-  candidates: ModelCandidate[];
+export interface ChatModelCandidate {
+  id: string;
+  protocol: string | null;
+  model: string | null;
+  serviceOrigin: string | null;
+  enabled: boolean | null;
+  apiKeyConfigured: boolean;
 }
 
 export interface ModelCandidate {
   id: string;
   provider: string;
   model: string;
-  url?: string | null;
+  serviceOrigin?: string | null;
   dimension?: number | null;
   priority?: number | null;
   enabled?: boolean | null;
-  supportsThinking?: boolean | null;
 }
+
+export interface RuntimeOverview {
+  build: { name: string; version: string | null; buildTime: string | null; revision: string | null; sourceDirty: string; startedAt: number; javaVersion: string };
+  targetSchemaVersion: string;
+  database: { type: string; origin: string | null; credentialsConfigured: boolean };
+  redis: { type: string; host: string; port: number; authenticationConfigured: boolean };
+  messageQueue: { type: string; origins: string[] };
+  storage: { type: string; origin: string | null; publicOrigin: string | null; documentBucket: string; assetBucket: string; region: string | null };
+}
+export interface DependencyCheck { name: string; status: string; checkedAt: number; durationMs: number; error: string | null; details: { schemaState?: string; schemaVersion?: string; migratedAt?: string; check?: string; registeredBrokers?: number } }
+export interface RuntimeHealth { status: string; checkedAt: number; cached: boolean; checks: DependencyCheck[] }
+export async function getRuntimeOverview() {return api.get<RuntimeOverview,RuntimeOverview>("/admin/system");}
+export async function getRuntimeHealth() {return api.get<RuntimeHealth,RuntimeHealth>("/admin/system/health");}
 
 export async function getSystemSettings(): Promise<SystemSettings> {
   return api.get<SystemSettings, SystemSettings>("/rag/settings");

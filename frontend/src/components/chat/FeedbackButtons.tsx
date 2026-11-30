@@ -25,6 +25,7 @@ export function FeedbackButtons({
   alwaysVisible
 }: FeedbackButtonsProps) {
   const submitFeedback = useChatStore((state) => state.submitFeedback);
+  const pending = useChatStore((state) => state.feedbackPendingIds.includes(messageId));
   const [held, setHeld] = React.useState(false);
   const hideTimerRef = React.useRef<number | null>(null);
 
@@ -88,7 +89,7 @@ export function FeedbackButtons({
         size="icon"
         onClick={handleCopy}
         aria-label="复制内容"
-        className="h-8 w-8 text-[#999999] hover:bg-[#F5F5F5] hover:text-[#666666]"
+        className="h-8 w-8 text-muted-foreground hover:bg-secondary hover:text-muted-foreground"
       >
         <Copy className="h-4 w-4" />
       </Button>
@@ -96,9 +97,11 @@ export function FeedbackButtons({
         variant="ghost"
         size="icon"
         onClick={() => handleFeedback("like")}
+        disabled={pending}
+        aria-pressed={feedback === "like"}
         aria-label="点赞"
         className={cn(
-          "h-8 w-8 text-[#999999] hover:text-[#10B981] hover:bg-[#F5F5F5]",
+          "h-8 w-8 text-muted-foreground hover:text-[#10B981] hover:bg-secondary",
           feedback === "like" && "text-[#10B981]"
         )}
       >
@@ -108,9 +111,11 @@ export function FeedbackButtons({
         variant="ghost"
         size="icon"
         onClick={() => handleFeedback("dislike")}
+        disabled={pending}
+        aria-pressed={feedback === "dislike"}
         aria-label="点踩"
         className={cn(
-          "h-8 w-8 text-[#999999] hover:text-[#EF4444] hover:bg-[#F5F5F5]",
+          "h-8 w-8 text-muted-foreground hover:text-[#EF4444] hover:bg-secondary",
           feedback === "dislike" && "text-[#EF4444]"
         )}
       >

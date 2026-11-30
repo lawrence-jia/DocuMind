@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.documind.kb.dao.mapper.KnowledgeBaseMapper">
+    <resultMap id="knowledgeBase" type="com.documind.kb.dao.entity.KnowledgeBaseDO">
+        <id column="id" property="id"/>
+        <result column="name" property="name"/>
+        <result column="embedding_model" property="embeddingModel"/>
+        <result column="collection_name" property="collectionName"/>
+        <result column="init_status" property="initStatus"/>
+        <result column="init_error" property="initError"/>
+        <result column="next_init_time" property="nextInitTime"/>
+        <result column="created_by" property="createdBy"/>
+        <result column="updated_by" property="updatedBy"/>
+        <result column="create_time" property="createTime"/>
+        <result column="update_time" property="updateTime"/>
+        <result column="deleted" property="deleted"/>
+    </resultMap>
+
+    <select id="selectIncludingDeleted" resultMap="knowledgeBase">
+        SELECT id, name, embedding_model, collection_name, init_status, init_error, next_init_time,
+               created_by, updated_by, create_time, update_time, deleted
+        FROM t_knowledge_base WHERE id = #{id}
+    </select>
+
+    <sql id="dueInitialization">
+        deleted = 0 AND init_status IN ('initializing', 'failed') AND next_init_time &lt;= CURRENT_TIMESTAMP
+    </sql>
+
+    <select id="selectDueInitialization" resultType="string">
+        SELECT id FROM t_knowledge_base WHERE <include refid="dueInitialization"/>
+        ORDER BY next_init_time LIMIT 20
+    </select>
+
+    <update id="claimInitialization">
+        UPDATE t_knowledge_base
+        SET init_status = 'initializing', init_error = NULL, next_init_time = #{lease}, update_time = CURRENT_TIMESTAMP
+        WHERE id = #{id} AND <include refid="dueInitialization"/>
+    </update>
+
+    <update id="finishInitialization">
+        UPDATE t_knowledge_base
+        SET init_status = #{status}, init_error = #{error,jdbcType=VARCHAR},
+            next_init_time = #{next,jdbcType=TIMESTAMP}, update_time = CURRENT_TIMESTAMP
+        WHERE id = #{id} AND deleted = 0 AND init_status = 'initializing' AND next_init_time = #{lease}
+    </update>
+</mapper>

@@ -2,11 +2,14 @@ import React from "react";
 import ReactDOM from "react-dom/client";
 
 import App from "@/App";
-import { useAuthStore } from "@/stores/authStore";
+import { initializeAuthSynchronization, useAuthStore } from "@/stores/authStore";
 import { useThemeStore } from "@/stores/themeStore";
 import "@/styles/globals.css";
+import "@/styles/workspace.css";
+import "@/styles/theme.css";
 
 useThemeStore.getState().initialize();
+initializeAuthSynchronization();
 useAuthStore.getState().checkAuth();
 
 let scrollIdleTimer: ReturnType<typeof setTimeout> | null = null;

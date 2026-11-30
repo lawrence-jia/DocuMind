@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.documind.repository.resource.ResourceMapper">
+  <sql id="columns">handle,scope_id,provider,bucket,object_key,mime_type,original_name,size,content_hash,dedup_key,state,orphan_after,create_time,update_time</sql>
+  <insert id="stage">
+    INSERT INTO t_stored_resource(handle,scope_id,provider,bucket,object_key,mime_type,original_name,size,content_hash,dedup_key,state,orphan_after)
+    VALUES(#{r.handle},#{r.scopeId},#{r.provider},#{r.bucket},#{r.objectKey},#{r.mimeType},#{r.originalName},#{r.size},#{r.contentHash},#{r.dedupKey},'staging',#{r.orphanAfter})
+    ON CONFLICT DO NOTHING
+  </insert>
+  <select id="find" resultType="com.documind.repository.resource.StoredResource">SELECT <include refid="columns"/> FROM t_stored_resource WHERE handle=#{handle}</select>
+  <select id="lock" resultType="com.documind.repository.resource.StoredResource">SELECT <include refid="columns"/> FROM t_stored_resource WHERE handle=#{handle} FOR UPDATE</select>
+  <select id="reusable" resultType="com.documind.repository.resource.StoredResource">SELECT <include refid="columns"/> FROM t_stored_resource WHERE scope_id=#{scope} AND dedup_key=#{hash} AND state IN ('staging','active')</select>
+  <update id="activate">UPDATE t_stored_resource SET state='active',update_time=CURRENT_TIMESTAMP WHERE handle=#{handle} AND state IN ('staging','active')</update>
+  <insert id="bind">
+    INSERT INTO t_resource_binding(handle,owner_type,owner_id,relation,claim_key,expires_at)
+    VALUES(#{b.handle},#{b.ownerType},#{b.ownerId},#{b.relation},#{b.claimKey},#{b.expiresAt})
+    ON CONFLICT(handle,owner_type,owner_id,relation,claim_key) DO UPDATE SET expires_at=
+    CASE WHEN t_resource_binding.expires_at IS NULL OR EXCLUDED.expires_at IS NULL THEN NULL
+         ELSE GREATEST(t_resource_binding.expires_at,EXCLUDED.expires_at) END
+  </insert>
+  <select id="bindings" resultType="com.documind.repository.resource.ResourceMapper$Binding">SELECT handle,owner_type,owner_id,relation,claim_key,expires_at FROM t_resource_binding WHERE handle=#{handle} AND (expires_at IS NULL OR expires_at &gt; CURRENT_TIMESTAMP)</select>
+  <delete id="release">DELETE FROM t_resource_binding WHERE owner_type=#{type} AND owner_id=#{id}</delete>
+  <delete id="releaseClaim">DELETE FROM t_resource_binding WHERE owner_type=#{type} AND owner_id=#{id} AND claim_key=#{claim}</delete>
+  <select id="cleanupCandidates" resultType="string">
+    SELECT r.handle FROM t_stored_resource r WHERE r.state IN ('staging','active','deleting') AND r.orphan_after &lt; CURRENT_TIMESTAMP
+    AND NOT EXISTS(SELECT 1 FROM t_resource_binding b WHERE b.handle=r.handle AND (b.expires_at IS NULL OR b.expires_at &gt; CURRENT_TIMESTAMP))
+    ORDER BY r.orphan_after LIMIT 100
+  </select>
+  <select id="activeClaims" resultType="int">SELECT count(*) FROM t_resource_binding WHERE handle=#{handle} AND (expires_at IS NULL OR expires_at &gt; CURRENT_TIMESTAMP)</select>
+  <update id="deleting">UPDATE t_stored_resource SET state='deleting',update_time=CURRENT_TIMESTAMP WHERE handle=#{handle}</update>
+  <update id="deleted">UPDATE t_stored_resource SET state='deleted',update_time=CURRENT_TIMESTAMP WHERE handle=#{handle}</update>
+  <insert id="grant">INSERT INTO t_resource_access_grant(token_hash,handle,user_id,expires_at) VALUES(#{hash},#{handle},#{user},#{expires})</insert>
+  <select id="findGrant" resultType="com.documind.repository.resource.ResourceMapper$Grant">SELECT handle,user_id,expires_at FROM t_resource_access_grant WHERE token_hash=#{hash} AND revoked_at IS NULL AND expires_at &gt; CURRENT_TIMESTAMP</select>
+  <update id="revoke">UPDATE t_resource_access_grant SET revoked_at=CURRENT_TIMESTAMP WHERE token_hash=#{hash} AND user_id=#{user}</update>
+  <delete id="cleanGrants">DELETE FROM t_resource_access_grant WHERE expires_at &lt; CURRENT_TIMESTAMP OR revoked_at IS NOT NULL</delete>
+</mapper>

@@ -1,0 +1,53 @@
+name: Product checks
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  frontend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm --prefix frontend ci
+      - run: ./frontend/node_modules/.bin/tsc --noEmit -p frontend/tsconfig.app.json
+      - run: node frontend/scripts/test-account-polish.mjs && node frontend/scripts/test-product-preferences.mjs && node frontend/scripts/test-dashboard.mjs
+      - run: npm --prefix frontend run build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: frontend-dist
+          path: frontend/dist
+  backend-product:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+          cache: maven
+      - run: python3 scripts/check-persistence-boundaries.py
+      - run: >-
+          mvn -B -ntp -f backend/pom.xml -pl documind-L5-app -am
+          -Dtest=PasswordServiceTest,AuthPasswordUpgradeTest,UserAccountPolishTest,UserPreferencesTest,GlobalExceptionHandlerTest,AvatarImageCodecTest,AuditExportTest,SystemRuntimeControllerTest,DashboardServiceTest,DashboardServicePostgresTest,QueryTermMappingControllerTest,MapperMigrationPostgresTest,KnowledgeScheduleExecutorTest
+          -Dsurefire.failIfNoSpecifiedTests=false test
+        env:
+          DOCUMIND_TEST_JDBC_URL: jdbc:postgresql://localhost:${{ job.services.postgres.ports[5432] }}/postgres

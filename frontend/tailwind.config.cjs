@@ -5,6 +5,21 @@ module.exports = {
   theme: {
     extend: {
       colors: {
+        brand: {
+          50: "#f1f5ef", 100: "#e4ede3", 200: "#c4d5c6", 300: "#a1bba6",
+          400: "#739586", 500: "#4d7a65", 600: "#3f6c59", 700: "#356052",
+          800: "#294d41", 900: "#244236", 950: "#172e25"
+        },
+        slate: {
+          50: "#f7f7f3", 100: "#f0f0ea", 200: "#e3e4dd", 300: "#d0d3c7",
+          400: "#85897e", 500: "#74776c", 600: "#5d6257", 700: "#51554d",
+          800: "#363a32", 900: "#262824", 950: "#1d201a"
+        },
+        gray: {
+          50: "#f7f7f3", 100: "#f0f0ea", 200: "#e3e4dd", 300: "#d0d3c7",
+          400: "#85897e", 500: "#74776c", 600: "#5d6257", 700: "#51554d",
+          800: "#363a32", 900: "#262824", 950: "#1d201a"
+        },
         background: "hsl(var(--background))",
         foreground: "hsl(var(--foreground))",
         card: "hsl(var(--card))",
@@ -28,14 +43,14 @@ module.exports = {
         "chat-assistant": "hsl(var(--chat-assistant))"
       },
       fontFamily: {
-        display: ["'Space Grotesk'", "ui-sans-serif", "system-ui"],
-        body: ["'DM Sans'", "ui-sans-serif", "system-ui"],
-        mono: ["'JetBrains Mono'", "ui-monospace", "SFMono-Regular"]
+        display: ["Georgia", "'Songti SC'", "STSong", "SimSun", "serif"],
+        body: ["'Avenir Next'", "'Segoe UI'", "'PingFang SC'", "'Hiragino Sans GB'", "'Microsoft YaHei'", "sans-serif"],
+        mono: ["SFMono-Regular", "Consolas", "'Liberation Mono'", "monospace"]
       },
       boxShadow: {
-        soft: "0 24px 60px -30px rgba(10, 10, 15, 0.65)",
-        glow: "0 0 0 1px rgba(59, 130, 246, 0.2), 0 16px 40px rgba(59, 130, 246, 0.25)",
-        neon: "0 0 30px rgba(59, 130, 246, 0.35)"
+        soft: "0 16px 48px -12px rgb(38 40 36 / 12%)",
+        glow: "0 0 0 3px rgb(53 96 82 / 8%)",
+        neon: "0 2px 8px rgb(38 40 36 / 4%)"
       },
       keyframes: {
         "fade-up": {

@@ -1,0 +1,146 @@
+server:
+  port: ${SERVER_PORT:9090}
+  servlet:
+    context-path: /api/documind
+spring:
+  application:
+    name: DocuMind
+  datasource:
+    url: jdbc:postgresql://${DB_HOST:documind-postgres}:${DB_PORT:5432}/${DB_NAME:documind}
+    username: ${DB_USERNAME:postgres}
+    password: ${DB_PASSWORD:}
+    hikari:
+      maximum-pool-size: ${DB_POOL_MAX_SIZE:10}
+      connection-timeout: 5000
+  data:
+    redis:
+      host: ${REDIS_HOST:documind-redis}
+      port: ${REDIS_PORT:6379}
+      password: ${REDIS_PASSWORD:}
+      database: ${REDIS_DATABASE:0}
+      timeout: 2s
+      connect-timeout: 2s
+  flyway:
+    enabled: true
+    baseline-on-migrate: false
+    clean-disabled: true
+  servlet:
+    multipart:
+      max-file-size: 50MB
+      max-request-size: 100MB
+rocketmq:
+  name-server: ${ROCKETMQ_NAME_SERVER:documind-rmq-namesrv:9876}
+  producer:
+    group: documind-producer${UNIQUE_NAME:}
+    send-message-timeout: 10000
+unique-name: ${UNIQUE_NAME:}
+sa-token:
+  token-name: Authorization
+  timeout: ${SESSION_TIMEOUT_SECONDS:86400}
+  is-concurrent: true
+  is-share: false
+  is-read-cookie: false
+  is-log: false
+mybatis-plus:
+  configuration:
+    map-underscore-to-camel-case: true
+  global-config:
+    db-config:
+      logic-delete-field: deleted
+      logic-delete-value: 1
+      logic-not-delete-value: 0
+rag:
+  document:
+    enrichment:
+      # Optional model work runs after chunk/image publication; all disabled by default.
+      summary: ${DOCUMENT_SUMMARY_ENABLED:false}
+      questions: ${DOCUMENT_QUESTIONS_ENABLED:false}
+      graph: ${DOCUMENT_CHUNK_GRAPH_ENABLED:false}
+      auto-tag: ${DOCUMENT_AUTO_TAG_ENABLED:false}
+      wiki: ${DOCUMENT_WIKI_ENABLED:false}
+      wiki-debounce-seconds: 15
+      finalization-timeout-seconds: 21600
+      model-id: ${DOCUMENT_ENRICHMENT_MODEL_ID:}
+      questions-per-chunk: 3
+      max-input-chars: 24000
+      lease-seconds: 600
+      max-attempts: 3
+    multimodal:
+      enabled: ${DOCUMENT_MULTIMODAL_ENABLED:true}
+      model-id: ${DOCUMENT_IMAGE_VLM_MODEL_ID:}
+      max-retries: ${DOCUMENT_IMAGE_MAX_RETRIES:3}
+      timeout-seconds: ${DOCUMENT_IMAGE_TIMEOUT_SECONDS:600}
+      ocr-language: ${DOCUMENT_IMAGE_OCR_LANGUAGE:chi_sim+eng}
+  vector:
+    type: pg
+    dimension: 768
+  storage:
+    type: s3
+    kb-bucket: ${STORAGE_DOCUMENT_BUCKET:documind-sources}
+    asset-bucket: ${STORAGE_ASSET_BUCKET:documind-assets}
+    resource-bucket: ${RESOURCE_BUCKET:documind-resources}
+    s3:
+      endpoint: ${STORAGE_ENDPOINT:http://documind-rustfs:9000}
+      public-url: ${STORAGE_PUBLIC_URL:http://localhost:9000}
+      access-key: ${STORAGE_ACCESS_KEY:}
+      secret-key: ${STORAGE_SECRET_KEY:}
+      region: ${STORAGE_REGION:us-east-1}
+      path-style: true
+  graph:
+    type: ${GRAPH_TYPE:none}
+    lightrag:
+      base-url: ${GRAPH_BASE_URL:http://host.docker.internal:9621}
+      api-key: ${GRAPH_API_KEY:}
+      query-mode: ${GRAPH_QUERY_MODE:hybrid}
+    retrieval-enabled: ${GRAPH_RETRIEVAL_ENABLED:false}
+  resources:
+    proxy-enabled: ${RESOURCE_PROXY_ENABLED:true}
+    external-base-url: ${RESOURCE_EXTERNAL_BASE_URL:}
+    grant-seconds: ${RESOURCE_GRANT_SECONDS:300}
+    temporary-hours: ${CHAT_ATTACHMENT_HOURS:24}
+    orphan-grace-minutes: ${RESOURCE_ORPHAN_GRACE_MINUTES:60}
+    keep-image-hosts: ${IMAGE_HOST_KEEP_URL:}
+  guidance:
+    enabled: ${RAG_GUIDANCE_ENABLED:true}
+ai:
+  embedding:
+    default-model: snowflake-arctic-embed-768
+    candidates:
+      - id: snowflake-arctic-embed-768
+        provider: ollama
+        model: ${EMBEDDING_MODEL:snowflake-arctic-embed:m-long}
+        url: ${EMBEDDING_BASE_URL:http://host.docker.internal:11434}
+        dimension: 768
+        enabled: true
+  rerank:
+    default-model: ${RERANK_MODEL_ID:}
+    candidates:
+      - id: ${RERANK_MODEL_ID:custom-rerank}
+        provider: generic
+        model: ${RERANK_MODEL_NAME:}
+        url: ${RERANK_ENDPOINT:}
+        api-key: ${RERANK_API_KEY:}
+        enabled: ${RERANK_ENABLED:false}
+  chat:
+    default-model: ${CHAT_MODEL_ID:custom-chat}
+    vision-model: ${CHAT_VISION_MODEL_ID:}
+    candidates:
+      - id: ${CHAT_MODEL_ID:custom-chat}
+        protocol: openai-compatible
+        model: ${CHAT_MODEL_NAME:}
+        url: ${CHAT_API_BASE_URL:}
+        api-key: ${CHAT_API_KEY:}
+        enabled: ${CHAT_MODEL_ENABLED:false}
+        supports-images: ${CHAT_SUPPORTS_IMAGES:false}
+documind:
+  bootstrap:
+    admin-password: ${APP_ADMIN_PASSWORD:}
+  audit:
+    retention-enabled: ${AUDIT_RETENTION_ENABLED:true}
+    retention-days: ${AUDIT_RETENTION_DAYS:180}
+    cleanup-cron: ${AUDIT_CLEANUP_CRON:0 17 2 * * *}
+logging:
+  level:
+    org.apache.rocketmq: WARN
+
+# Optional document-image VLM; OCR falls back to the repository DocReader service.

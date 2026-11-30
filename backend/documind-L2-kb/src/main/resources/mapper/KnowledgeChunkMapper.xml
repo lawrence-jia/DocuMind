@@ -1,0 +1,196 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.documind.kb.dao.mapper.KnowledgeChunkMapper">
+    <resultMap id="vectorHit" type="com.documind.kb.dao.mapper.KnowledgeChunkMapper$VectorHit">
+        <constructor>
+            <arg column="id" javaType="string"/>
+            <arg column="doc_id" javaType="string"/>
+            <arg column="kb_id" javaType="string"/>
+            <arg column="content" javaType="string"/>
+            <arg column="doc_name" javaType="string"/>
+            <arg column="file_type" javaType="string"/>
+            <arg column="distance" javaType="_double"/>
+            <arg column="source_locators" javaType="string"/>
+        </constructor>
+    </resultMap>
+
+    <sql id="scope">
+        FROM t_knowledge_chunk c
+        JOIN t_knowledge_document d ON d.id=c.doc_id AND d.kb_id=c.kb_id
+        JOIN t_knowledge_base kb ON kb.id=d.kb_id
+    </sql>
+    <sql id="eligible">
+        kb.collection_name=#{collectionName} AND kb.deleted=0 AND d.deleted=0 AND d.enabled=1
+        AND c.deleted=0 AND c.enabled=1 AND c.published=TRUE
+        AND (c.parent_chunk_id IS NULL OR EXISTS(
+          SELECT 1 FROM t_knowledge_chunk p WHERE p.id=c.parent_chunk_id AND p.doc_id=c.doc_id AND p.kb_id=c.kb_id AND p.deleted=0 AND p.enabled=1 AND p.published=TRUE
+          AND (p.parent_chunk_id IS NULL OR EXISTS(SELECT 1 FROM t_knowledge_chunk gp WHERE gp.id=p.parent_chunk_id AND gp.doc_id=p.doc_id AND gp.kb_id=p.kb_id AND gp.deleted=0 AND gp.enabled=1 AND gp.published=TRUE))))
+    </sql>
+    <sql id="displayContent">CASE WHEN c.context_header &lt;&gt; '' THEN c.context_header || E'\n\n' || COALESCE(NULLIF(c.context_body,''),c.content) ELSE COALESCE(NULLIF(c.context_body,''),c.content) END</sql>
+    <select id="searchVectors" resultMap="vectorHit">
+        WITH ann AS (
+            SELECT v.id,v.collection_name,v.content,v.metadata,
+                   v.embedding &lt;=> CAST(#{vector} AS vector) AS distance
+            FROM t_knowledge_vector v
+            WHERE v.collection_name=#{collectionName} AND v.embedding IS NOT NULL
+            ORDER BY v.embedding &lt;=> CAST(#{vector} AS vector)
+            LIMIT LEAST(1000, GREATEST(#{limit} * 4, 80))
+        )
+        SELECT a.id,c.doc_id,c.kb_id,<include refid="displayContent"/> AS content,
+               d.doc_name,d.file_type,a.distance,c.source_locators::text AS source_locators
+        <include refid="scope"/>
+        JOIN ann a ON a.id=c.id AND a.collection_name=kb.collection_name
+        WHERE <include refid="eligible"/> AND kb.vector_enabled=TRUE AND c.chunk_type&lt;&gt;'parent_text'
+          AND a.metadata->>'doc_id'=d.id AND a.content=c.content
+        ORDER BY a.distance,a.id LIMIT #{limit}
+    </select>
+    <select id="searchVectorsExact" resultMap="vectorHit">
+        WITH eligible AS MATERIALIZED (
+            SELECT v.id,c.doc_id,c.kb_id,<include refid="displayContent"/> AS content,
+                   c.source_locators::text AS source_locators,v.embedding,d.doc_name,d.file_type
+            <include refid="scope"/>
+            JOIN t_knowledge_vector v ON v.id=c.id AND v.collection_name=kb.collection_name
+            WHERE <include refid="eligible"/> AND kb.vector_enabled=TRUE AND c.chunk_type&lt;&gt;'parent_text'
+              AND v.metadata->>'doc_id'=d.id AND v.content=c.content AND v.embedding IS NOT NULL
+        )
+        SELECT id,doc_id,kb_id,content,doc_name,file_type,source_locators,embedding &lt;=> CAST(#{vector} AS vector) AS distance
+        FROM eligible ORDER BY distance,id LIMIT #{limit}
+    </select>
+    <select id="hasAtLeastCollectionVectors" resultType="boolean">
+        SELECT count(*) >= #{threshold} FROM (
+            SELECT 1 FROM t_knowledge_vector
+            WHERE collection_name=#{collectionName} AND embedding IS NOT NULL
+            LIMIT #{threshold}
+        ) sampled
+    </select>
+    <select id="supportsHnswIterativeScan" resultType="boolean">
+        SELECT CAST('[0]' AS vector) IS NOT NULL
+           AND EXISTS (SELECT 1 FROM pg_settings WHERE name='hnsw.iterative_scan')
+    </select>
+    <select id="enableHnswIterativeScan" resultType="string">
+        SELECT set_config('hnsw.iterative_scan','relaxed_order',true)
+    </select>
+    <resultMap id="termDocFreq" type="com.documind.kb.dao.mapper.KnowledgeChunkMapper$TermDocFreq">
+        <constructor>
+            <arg column="term" javaType="string"/>
+            <arg column="doc_count" javaType="_long"/>
+        </constructor>
+    </resultMap>
+
+    <!-- Field-weighted PostgreSQL GIN recall (A: title, B: heading, C: body) fed into Java BM25F. -->
+    <select id="searchKeywords" resultMap="vectorHit">
+        WITH q AS (
+            SELECT documind_keyword_query(#{question}) AS query
+        ),
+        scored AS (
+            SELECT c.id, c.doc_id, c.kb_id,
+                   ts_rank_cd('{0.1, 0.2, 0.4, 1.0}', c.search_vector, q.query) AS distance
+            FROM t_knowledge_chunk c
+            JOIN t_knowledge_document d ON d.id=c.doc_id AND d.kb_id=c.kb_id
+            JOIN t_knowledge_base kb ON kb.id=d.kb_id
+            CROSS JOIN q
+            WHERE kb.collection_name=#{collectionName} AND kb.deleted=0 AND kb.keyword_enabled=TRUE
+              AND d.deleted=0 AND d.enabled=1
+              AND c.deleted=0 AND c.enabled=1 AND c.published=TRUE AND c.chunk_type&lt;&gt;'parent_text'
+              AND c.search_vector @@ q.query
+            ORDER BY distance DESC, c.id
+            LIMIT LEAST(1000, GREATEST(#{limit} * 4, 200))
+        )
+        SELECT c.id, c.doc_id, c.kb_id, <include refid="displayContent"/> AS content,
+               c.source_locators::text AS source_locators, d.doc_name, d.file_type, s.distance
+        FROM scored s
+        JOIN t_knowledge_chunk c ON c.id=s.id AND c.doc_id=s.doc_id AND c.kb_id=s.kb_id
+        JOIN t_knowledge_document d ON d.id=s.doc_id AND d.kb_id=s.kb_id
+        JOIN t_knowledge_base kb ON kb.id=s.kb_id
+        WHERE <include refid="eligible"/> AND kb.keyword_enabled=TRUE AND c.chunk_type&lt;&gt;'parent_text'
+        ORDER BY s.distance DESC, c.id LIMIT #{limit}
+    </select>
+    <select id="searchKeywordByTerm" resultMap="vectorHit">
+        WITH q AS (
+            SELECT phraseto_tsquery('simple', #{term}) AS term_q,
+                   documind_keyword_query(#{question}) || phraseto_tsquery('simple', #{term}) AS rank_q
+        ),
+        scored AS (
+            SELECT c.id, c.doc_id, c.kb_id,
+                   ts_rank_cd('{0.1, 0.2, 0.4, 1.0}', c.search_vector, q.rank_q) AS distance
+            FROM t_knowledge_chunk c
+            JOIN t_knowledge_document d ON d.id=c.doc_id AND d.kb_id=c.kb_id
+            JOIN t_knowledge_base kb ON kb.id=d.kb_id
+            CROSS JOIN q
+            WHERE kb.collection_name=#{collectionName} AND kb.deleted=0 AND kb.keyword_enabled=TRUE
+              AND d.deleted=0 AND d.enabled=1
+              AND c.deleted=0 AND c.enabled=1 AND c.published=TRUE AND c.chunk_type&lt;&gt;'parent_text'
+              AND c.search_vector @@ q.term_q
+              <if test="excludedIds != null and excludedIds.size() > 0">
+                AND c.id NOT IN
+                <foreach collection="excludedIds" item="id" open="(" separator="," close=")">#{id}</foreach>
+              </if>
+            ORDER BY distance DESC, c.id
+            LIMIT LEAST(1000, GREATEST(#{limit} * 4, 200))
+        )
+        SELECT c.id, c.doc_id, c.kb_id, <include refid="displayContent"/> AS content,
+               c.source_locators::text AS source_locators, d.doc_name, d.file_type, s.distance
+        FROM scored s
+        JOIN t_knowledge_chunk c ON c.id=s.id AND c.doc_id=s.doc_id AND c.kb_id=s.kb_id
+        JOIN t_knowledge_document d ON d.id=s.doc_id AND d.kb_id=s.kb_id
+        JOIN t_knowledge_base kb ON kb.id=s.kb_id
+        WHERE <include refid="eligible"/> AND kb.keyword_enabled=TRUE AND c.chunk_type&lt;&gt;'parent_text'
+        ORDER BY s.distance DESC, c.id LIMIT #{limit}
+    </select>
+    <select id="countEligibleKeywordChunks" resultType="long">
+        SELECT count(*)
+        FROM t_knowledge_chunk c
+        JOIN t_knowledge_document d ON d.id=c.doc_id AND d.kb_id=c.kb_id
+        JOIN t_knowledge_base kb ON kb.id=d.kb_id
+        WHERE kb.collection_name=#{collectionName} AND kb.deleted=0 AND kb.keyword_enabled=TRUE
+          AND d.deleted=0 AND d.enabled=1
+          AND c.deleted=0 AND c.enabled=1 AND c.published=TRUE AND c.chunk_type&lt;&gt;'parent_text'
+    </select>
+    <select id="countKeywordTermDocs" resultMap="termDocFreq">
+        WITH target_kb AS (
+            SELECT id FROM t_knowledge_base
+            WHERE collection_name=#{collectionName} AND deleted=0 AND keyword_enabled=TRUE
+        ),
+        query_terms(term) AS (
+            VALUES
+            <foreach collection="terms" item="term" separator=",">(#{term})</foreach>
+        )
+        SELECT q.term,
+               COALESCE((SELECT count(*)
+                         FROM t_knowledge_chunk c
+                         WHERE c.kb_id IN (SELECT id FROM target_kb)
+                           AND c.deleted=0 AND c.enabled=1 AND c.published=TRUE
+                           AND c.chunk_type&lt;&gt;'parent_text'
+                           AND c.search_vector @@ to_tsquery('simple', quote_literal(q.term))), 0) AS doc_count
+        FROM query_terms q
+    </select>
+    <select id="searchEntities" resultMap="vectorHit">
+        WITH matches AS (
+            SELECT e.chunk_id,e.doc_id,e.kb_id, count(*)::double precision AS score,
+                   max(char_length(e.entity_key)) AS longest
+            FROM t_knowledge_base kb
+            JOIN t_chunk_entity e ON e.kb_id=kb.id
+            JOIN t_knowledge_chunk c ON c.id=e.chunk_id AND c.doc_id=e.doc_id AND c.kb_id=e.kb_id
+            WHERE kb.collection_name=#{collectionName} AND kb.deleted=0 AND e.entity_key IN
+            <foreach collection="names" item="name" open="(" separator="," close=")">#{name}</foreach>
+              AND strpos(lower(normalize(c.content,NFKC)), e.entity_key) &gt; 0
+            GROUP BY e.chunk_id,e.doc_id,e.kb_id
+        )
+        SELECT c.id,c.doc_id,c.kb_id,<include refid="displayContent"/> AS content,
+               c.source_locators::text AS source_locators,d.doc_name,d.file_type,m.score AS distance
+        <include refid="scope"/>
+        JOIN matches m ON m.chunk_id=c.id AND m.doc_id=c.doc_id AND m.kb_id=c.kb_id
+        WHERE <include refid="eligible"/> AND c.chunk_type&lt;&gt;'parent_text'
+        ORDER BY m.score DESC,m.longest DESC,c.id LIMIT #{limit}
+    </select>
+    <resultMap id="contextChunk" type="com.documind.kb.dao.entity.KnowledgeChunkDO" autoMapping="true">
+        <id column="id" property="id"/>
+        <result column="source_locators" property="sourceLocators" typeHandler="com.documind.foundation.database.JsonbTypeHandler"/>
+        <result column="relation_chunks" property="relationChunks" typeHandler="com.documind.foundation.database.JsonbTypeHandler"/>
+        <result column="evidence_chunk_ids" property="evidenceChunkIds" typeHandler="com.documind.foundation.database.JsonbTypeHandler"/>
+    </resultMap>
+    <select id="eligibleChunks" resultMap="contextChunk">
+        SELECT c.* <include refid="scope"/> WHERE <include refid="eligible"/> AND c.id IN
+        <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach>
+    </select>
+</mapper>

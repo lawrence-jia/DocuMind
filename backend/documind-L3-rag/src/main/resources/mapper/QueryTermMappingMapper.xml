@@ -1,0 +1,95 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.documind.rag.dao.mapper.QueryTermMappingMapper">
+    <resultMap id="mappingRow" type="com.documind.rag.dao.mapper.QueryTermMappingMapper$MappingRow">
+        <constructor>
+            <idArg column="id" javaType="string"/>
+            <arg column="domain" javaType="string"/>
+            <arg column="source_term" javaType="string"/>
+            <arg column="target_term" javaType="string"/>
+            <arg column="match_type" javaType="_int"/>
+            <arg column="priority" javaType="_int"/>
+            <arg column="enabled" javaType="_int"/>
+            <arg column="remark" javaType="string"/>
+            <arg column="create_by" javaType="string"/>
+            <arg column="update_by" javaType="string"/>
+            <arg column="create_time" javaType="java.time.LocalDateTime"/>
+            <arg column="update_time" javaType="java.time.LocalDateTime"/>
+            <arg column="deleted" javaType="_int"/>
+        </constructor>
+    </resultMap>
+
+    <resultMap id="rule" type="com.documind.rag.dao.mapper.QueryTermMappingMapper$Rule">
+        <constructor>
+            <arg column="source_term" javaType="string"/>
+            <arg column="target_term" javaType="string"/>
+        </constructor>
+    </resultMap>
+
+    <sql id="columns">
+        id, domain, source_term, target_term, match_type, priority, enabled, remark,
+        create_by, update_by, create_time, update_time, deleted
+    </sql>
+
+    <sql id="globalFilter">
+        deleted = 0 AND domain IS NULL
+    </sql>
+
+    <sql id="globalSearch">
+        <include refid="globalFilter"/>
+        AND (position(lower(#{keyword}) in lower(source_term)) > 0
+             OR position(lower(#{keyword}) in lower(target_term)) > 0)
+    </sql>
+
+    <sql id="ruleOrder">
+        ORDER BY priority ASC, char_length(source_term) DESC, id ASC
+    </sql>
+
+    <select id="countGlobal" resultType="long">
+        SELECT count(*) FROM t_query_term_mapping WHERE <include refid="globalSearch"/>
+    </select>
+
+    <select id="selectGlobalPage" resultMap="mappingRow">
+        SELECT <include refid="columns"/>
+        FROM t_query_term_mapping
+        WHERE <include refid="globalSearch"/>
+        <include refid="ruleOrder"/>
+        LIMIT #{limit} OFFSET #{offset}
+    </select>
+
+    <select id="selectGlobalForUpdate" resultMap="mappingRow">
+        SELECT <include refid="columns"/>
+        FROM t_query_term_mapping
+        WHERE id = #{id} AND <include refid="globalFilter"/>
+        FOR UPDATE
+    </select>
+
+    <insert id="insertGlobal">
+        INSERT INTO t_query_term_mapping
+            (id, domain, source_term, target_term, match_type, priority, enabled, remark, create_by, update_by, deleted)
+        VALUES (#{id}, NULL, #{value.sourceTerm}, #{value.targetTerm}, #{value.matchType}, #{value.priority},
+                #{value.enabled}, #{value.remark,jdbcType=VARCHAR}, #{user}, #{user}, 0)
+    </insert>
+
+    <update id="updateGlobal">
+        UPDATE t_query_term_mapping
+        SET source_term = #{value.sourceTerm}, target_term = #{value.targetTerm},
+            match_type = #{value.matchType}, priority = #{value.priority}, enabled = #{value.enabled},
+            remark = #{value.remark,jdbcType=VARCHAR}, update_by = #{user}, update_time = CURRENT_TIMESTAMP
+        WHERE id = #{id} AND <include refid="globalFilter"/>
+    </update>
+
+    <update id="softDeleteGlobal">
+        UPDATE t_query_term_mapping
+        SET deleted = 1, update_by = #{user}, update_time = CURRENT_TIMESTAMP
+        WHERE id = #{id} AND <include refid="globalFilter"/>
+    </update>
+
+    <select id="selectEnabledGlobalRules" resultMap="rule">
+        SELECT source_term, target_term
+        FROM t_query_term_mapping
+        WHERE <include refid="globalFilter"/> AND enabled = 1 AND match_type = 1
+        <include refid="ruleOrder"/>
+        LIMIT 1000
+    </select>
+</mapper>

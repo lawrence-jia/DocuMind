@@ -1,0 +1,67 @@
+/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements.  See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the "License"); you may not use this file except in compliance with
+ * the License.  You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package com.documind.kb.controller.dto;
+
+import lombok.Data;
+
+@Data
+public class KnowledgeDocumentUpdateRequest {
+
+    /**
+     * 文档名称
+     */
+    private String docName;
+
+    private String parserEngine;
+    private String parserConfig;
+
+    /**
+     * 处理模式：chunk / pipeline
+     */
+    private String processMode;
+
+    /**
+     * 分块策略（CHUNK 模式），如 fixed_size、structure_aware
+     */
+    private String chunkStrategy;
+
+    /**
+     * 分块参数 JSON（CHUNK 模式），如 {"chunkSize":512,"overlapSize":128}
+     */
+    private String chunkConfig;
+
+    /**
+     * Pipeline ID（PIPELINE 模式）
+     */
+    private String pipelineId;
+
+    /**
+     * 来源位置（URL 必填；省略/null 保留，空字符串会被拒绝）
+     */
+    private String sourceLocation;
+
+    /**
+     * 是否开启定时拉取：1-启用，0-禁用
+     */
+    private Integer scheduleEnabled;
+
+    /**
+     * 定时表达式（省略/null 保留，空字符串在关闭同步时清空）
+     */
+    private String scheduleCron;
+}

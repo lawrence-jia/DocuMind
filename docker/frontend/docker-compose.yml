@@ -1,0 +1,16 @@
+services:
+  frontend:
+    build:
+      context: ../../frontend
+      dockerfile: Dockerfile
+      args:
+        NGINX_IMAGE: ${NGINX_IMAGE:-nginx:alpine@sha256:785835ea65db4bba6f021acc0f3be91b0fef76a53fe41f8588c6698d2aed0606}
+    environment:
+      BACKEND_UPSTREAM: ${BACKEND_UPSTREAM:-http://host.docker.internal:9090}
+    image: documind-frontend:latest
+    container_name: documind-frontend
+    restart: unless-stopped
+    ports:
+      - "3080:80"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"

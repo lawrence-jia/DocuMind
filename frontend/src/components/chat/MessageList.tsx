@@ -12,9 +12,10 @@ interface MessageListProps {
   isLoading: boolean;
   isStreaming: boolean;
   sessionKey?: string | null;
+  onOpenSources: (messageId: string, index?: number) => void;
 }
 
-export function MessageList({ messages, isLoading, isStreaming, sessionKey }: MessageListProps) {
+export function MessageList({ messages, isLoading, isStreaming, sessionKey, onOpenSources }: MessageListProps) {
   const virtuosoRef = React.useRef<VirtuosoHandle | null>(null);
   const scrollerRef = React.useRef<HTMLElement | null>(null);
   const lastSessionRef = React.useRef<string | null>(null);
@@ -223,7 +224,7 @@ export function MessageList({ messages, isLoading, isStreaming, sessionKey }: Me
       ({ className, ...props }, ref) => (
         <div
           ref={ref}
-          className={cn("mx-auto max-w-[840px] space-y-10 px-6 pt-10 pb-2 md:px-8", className)}
+          className={cn("mx-auto max-w-[800px] space-y-10 px-5 pt-8 pb-2 sm:px-8", className)}
           {...props}
         />
       )
@@ -268,7 +269,7 @@ export function MessageList({ messages, isLoading, isStreaming, sessionKey }: Me
             className={cn(index === messages.length - 1 && "animate-fade-up")}
             onMouseDown={handleTripleClickDown}
           >
-            <MessageItem message={message} isLast={index === messages.length - 1} />
+            <MessageItem message={message} isLast={index === messages.length - 1} onOpenSources={onOpenSources} />
           </div>
         )}
       />

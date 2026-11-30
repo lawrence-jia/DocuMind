@@ -1,3 +1,9 @@
+# Product operation artifacts (may contain database or object data)
+.backups/
+.tmp/
+docker/backend/releases/
+docker/backup/*.local.json
+
 # Maven
 target/
 pom.xml.tag
@@ -192,3 +198,8 @@ $RECYCLE.BIN/
 *.rar
 *.tar
 *.zip
+
+# Python document extraction service
+backend/docreader/.venv/
+__pycache__/
+.pytest_cache/

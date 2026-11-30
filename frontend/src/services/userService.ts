@@ -1,4 +1,6 @@
 import { api } from "@/services/api";
+import type { CurrentUser } from "@/types";
+import type { UserPreferences } from "@/types/preferences";
 
 export interface UserItem {
   id: string;
@@ -57,6 +59,17 @@ export async function updateUser(id: string, payload: UserUpdatePayload): Promis
 export async function deleteUser(id: string): Promise<void> {
   await api.delete(`/users/${id}`);
 }
+
+export async function updateProfile(payload: { username: string; avatar: string }): Promise<void> {
+  await api.put("/user/me", payload);
+}
+
+export async function uploadAvatar(file: File): Promise<CurrentUser> {
+  const body=new FormData();body.append("file",file);
+  return api.post<CurrentUser,CurrentUser>("/user/avatar",body);
+}
+export async function resetAvatar(): Promise<CurrentUser> {return api.delete<CurrentUser,CurrentUser>("/user/avatar");}
+export async function updatePreferences(value: UserPreferences): Promise<CurrentUser> {return api.put<CurrentUser,CurrentUser>("/user/preferences",value);}
 
 export async function changePassword(payload: ChangePasswordPayload): Promise<void> {
   await api.put("/user/password", payload);

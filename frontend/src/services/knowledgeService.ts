@@ -1,10 +1,15 @@
 import { api } from "./api";
 
 export interface KnowledgeBase {
+  vectorEnabled?: boolean;
+  keywordEnabled?: boolean;
+  enrichmentConfig?: string;
   id: string;
   name: string;
   embeddingModel: string;
   collectionName: string;
+  initStatus?: "ready" | "initializing" | "failed";
+  initError?: string | null;
   createdBy?: string | null;
   documentCount?: number;
   createTime?: string;
@@ -12,9 +17,17 @@ export interface KnowledgeBase {
 }
 
 export interface KnowledgeDocument {
+  processingStage?: string;
+  pendingSubtasksCount?: number;
+  processingErrors?: string;
+  summary?: string;
+  summaryProfile?: string;
+  chunkingDiagnostics?: string | null;
   id: string;
   kbId: string;
   docName: string;
+  parserEngine?: string;
+  parserConfig?: string;
   sourceType?: string | null;
   sourceLocation?: string | null;
   scheduleEnabled?: number | null;
@@ -37,6 +50,17 @@ export interface KnowledgeDocument {
 }
 
 export interface KnowledgeChunk {
+  chunkType?: string | null;
+  parentChunkId?: string | null;
+  startOffset?: number | null;
+  endOffset?: number | null;
+  contextHeader?: string | null;
+  contextBody?: string | null;
+  sourceLocators?: string | null;
+  preChunkId?: string | null;
+  nextChunkId?: string | null;
+  relationChunks?: string | null;
+  evidenceChunkIds?: string | null;
   id: string;
   kbId?: string;
   docId: string;
@@ -58,7 +82,11 @@ export interface KnowledgeDocumentSearchItem {
 }
 
 export interface KnowledgeDocumentChunkLog {
+  chunkingDiagnostics?: string | null;
+  stage?: string | null;
   id: string;
+  taskVersion?: number | null;
+  deadline?: string | null;
   docId: string;
   status: string;
   processMode?: string | null;
@@ -87,6 +115,9 @@ export interface PageResult<T> {
 }
 
 export interface KnowledgeBaseUpdatePayload {
+  vectorEnabled?: boolean;
+  keywordEnabled?: boolean;
+  enrichmentConfig?: string;
   name?: string;
   embeddingModel?: string;
 }
@@ -99,6 +130,8 @@ export interface KnowledgeDocumentPageParams {
 }
 
 export interface KnowledgeDocumentUploadPayload {
+  parserEngine?: string;
+  parserConfig?: string;
   sourceType: "file" | "url";
   file?: File | null;
   sourceLocation?: string | null;
@@ -120,17 +153,24 @@ export interface KnowledgeChunkPageParams {
 export interface ChunkStrategyOption {
   value: string;
   label: string;
-  defaultConfig: Record<string, number>;
+  defaultConfig: Record<string, unknown>;
 }
 
 export const getChunkStrategies = async (): Promise<ChunkStrategyOption[]> => {
   return api.get<ChunkStrategyOption[], ChunkStrategyOption[]>("/knowledge-base/chunk-strategies");
 };
 
-export const getKnowledgeBases = async (current = 1, size = 200, name?: string): Promise<KnowledgeBase[]> => {
-  const page = await api.get<PageResult<KnowledgeBase>, PageResult<KnowledgeBase>>("/knowledge-base", {
-    params: { current, size, name: name || undefined }
-  });
+export const getKnowledgeBases = async (
+  current = 1,
+  size = 200,
+  name?: string
+): Promise<KnowledgeBase[]> => {
+  const page = await api.get<PageResult<KnowledgeBase>, PageResult<KnowledgeBase>>(
+    "/knowledge-base",
+    {
+      params: { current, size, name: name || undefined }
+    }
+  );
   return page?.records || [];
 };
 
@@ -152,7 +192,10 @@ export const createKnowledgeBase = async (data: Partial<KnowledgeBase>): Promise
   return api.post<string, string>("/knowledge-base", data);
 };
 
-export const updateKnowledgeBase = async (id: string, data: KnowledgeBaseUpdatePayload): Promise<void> => {
+export const updateKnowledgeBase = async (
+  id: string,
+  data: KnowledgeBaseUpdatePayload
+): Promise<void> => {
   await api.put(`/knowledge-base/${id}`, data);
 };
 
@@ -169,26 +212,32 @@ export const getDocumentsPage = async (
   kbId: string,
   params: KnowledgeDocumentPageParams = {}
 ): Promise<PageResult<KnowledgeDocument>> => {
-  return api.get<PageResult<KnowledgeDocument>, PageResult<KnowledgeDocument>>(`/knowledge-base/${kbId}/docs`, {
-    params: {
-      current: params.current ?? 1,
-      size: params.size ?? 10,
-      status: params.status || undefined,
-      keyword: params.keyword || undefined
+  return api.get<PageResult<KnowledgeDocument>, PageResult<KnowledgeDocument>>(
+    `/knowledge-base/${kbId}/docs`,
+    {
+      params: {
+        current: params.current ?? 1,
+        size: params.size ?? 10,
+        status: params.status || undefined,
+        keyword: params.keyword || undefined
+      }
     }
-  });
+  );
 };
 
 export const searchKnowledgeDocuments = async (
   keyword: string,
   limit = 8
 ): Promise<KnowledgeDocumentSearchItem[]> => {
-  return api.get<KnowledgeDocumentSearchItem[], KnowledgeDocumentSearchItem[]>("/knowledge-base/docs/search", {
-    params: {
-      keyword,
-      limit
+  return api.get<KnowledgeDocumentSearchItem[], KnowledgeDocumentSearchItem[]>(
+    "/knowledge-base/docs/search",
+    {
+      params: {
+        keyword,
+        limit
+      }
     }
-  });
+  );
 };
 
 export const getDocuments = async (
@@ -204,6 +253,8 @@ export const uploadDocument = async (
   payload: KnowledgeDocumentUploadPayload
 ): Promise<KnowledgeDocument> => {
   const formData = new FormData();
+  if (payload.parserEngine) formData.append("parserEngine", payload.parserEngine);
+  if (payload.parserConfig) formData.append("parserConfig", payload.parserConfig);
   formData.append("sourceType", payload.sourceType);
   if (payload.file) {
     formData.append("file", payload.file);
@@ -229,27 +280,36 @@ export const uploadDocument = async (
   if (payload.pipelineId) {
     formData.append("pipelineId", payload.pipelineId);
   }
-  return api.post<KnowledgeDocument, KnowledgeDocument>(`/knowledge-base/${kbId}/docs/upload`, formData, {
-    headers: {
-      "Content-Type": "multipart/form-data"
+  return api.post<KnowledgeDocument, KnowledgeDocument>(
+    `/knowledge-base/${kbId}/docs/upload`,
+    formData,
+    {
+      headers: {
+        "Content-Type": "multipart/form-data"
+      }
     }
-  });
+  );
 };
 
 export const getDocument = async (docId: string): Promise<KnowledgeDocument> => {
   return api.get<KnowledgeDocument, KnowledgeDocument>(`/knowledge-base/docs/${docId}`);
 };
 
-export const updateDocument = async (docId: string, data: {
-  docName?: string;
-  processMode?: string;
-  chunkStrategy?: string;
-  chunkConfig?: string;
-  pipelineId?: string;
-  sourceLocation?: string;
-  scheduleEnabled?: number;
-  scheduleCron?: string;
-}): Promise<void> => {
+export const updateDocument = async (
+  docId: string,
+  data: {
+    docName?: string;
+    parserEngine?: string;
+    parserConfig?: string;
+    processMode?: string;
+    chunkStrategy?: string;
+    chunkConfig?: string;
+    pipelineId?: string;
+    sourceLocation?: string;
+    scheduleEnabled?: number;
+    scheduleCron?: string;
+  }
+): Promise<void> => {
   await api.put(`/knowledge-base/docs/${docId}`, data);
 };
 
@@ -311,7 +371,11 @@ export const deleteChunk = async (docId: string, chunkId: string): Promise<void>
   await api.delete(`/knowledge-base/docs/${docId}/chunks/${chunkId}`);
 };
 
-export const toggleChunk = async (docId: string, chunkId: string, enabled: boolean): Promise<void> => {
+export const toggleChunk = async (
+  docId: string,
+  chunkId: string,
+  enabled: boolean
+): Promise<void> => {
   await api.patch(`/knowledge-base/docs/${docId}/chunks/${chunkId}/enable`, null, {
     params: { value: enabled }
   });
@@ -329,13 +393,20 @@ export const batchToggleChunks = async (
   );
 };
 
-export const previewDocument = async (docId: string): Promise<string> => {
-  return api.get<unknown, string>(`/knowledge-base/docs/${docId}/preview`);
+export const previewDocument = async (docId: string, signal?: AbortSignal): Promise<string> => {
+  return api.get<unknown, string>(`/knowledge-base/docs/${docId}/preview`, {
+    signal,
+    timeout: 330000
+  });
 };
 
 // 拉取文档源文件二进制(带鉴权)，用于 xlsx 在线预览 / csv 解码
-export const fetchDocumentFile = async (docId: string): Promise<ArrayBuffer> => {
+export const fetchDocumentFile = async (
+  docId: string,
+  signal?: AbortSignal
+): Promise<ArrayBuffer> => {
   return api.get<unknown, ArrayBuffer>(`/knowledge-base/docs/${docId}/file`, {
+    signal,
     responseType: "arraybuffer"
   });
 };
@@ -356,3 +427,50 @@ export const getChunkLogsPage = async (
     }
   );
 };
+
+export interface DocumentParsingCapabilities {
+  rules?: Record<string, string>;
+  engines?: Array<{
+    name: string;
+    description: string;
+    available: boolean;
+    ocr?: boolean;
+    file_types?: string[];
+    ocr_languages?: string[];
+    unavailable_reason?: string;
+    provider?: string;
+  }>;
+  mimeTypes: string[];
+  ocr: boolean;
+  maxChars: number;
+  timeoutSeconds: number;
+}
+export const getDocumentParsingCapabilities = async (): Promise<DocumentParsingCapabilities> =>
+  api.get<unknown, DocumentParsingCapabilities>("/knowledge-base/docs/parsing-capabilities");
+
+export interface DocumentExtractionView {
+  id: string;
+  document: {
+    markdown: string;
+    engine: string;
+    metadata: Record<string, unknown>;
+    sourceBlocks: Array<{ start: number; end: number; locator: Record<string, unknown> }>;
+    assets: Array<{
+      id: string;
+      originalRef: string;
+      mimeType: string;
+      ocrText: string;
+      sourceType: string;
+    }>;
+  };
+}
+export const parseDocument = (
+  docId: string,
+  force = false,
+  signal?: AbortSignal
+): Promise<DocumentExtractionView> =>
+  api.post<unknown, DocumentExtractionView>(`/knowledge-base/docs/${docId}/parse`, null, {
+    params: { force },
+    signal,
+    timeout: 330000
+  });

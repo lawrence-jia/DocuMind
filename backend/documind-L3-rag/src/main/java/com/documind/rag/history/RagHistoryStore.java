@@ -1,0 +1,83 @@
+package com.documind.rag.history;
+
+import cn.hutool.core.util.IdUtil;
+import com.documind.foundation.exceptions.ClientException;
+import com.documind.rag.dao.mapper.RagHistoryMapper;
+import com.documind.rag.dao.mapper.RagHistoryMapper.SummaryWrite;
+import com.documind.rag.dao.mapper.RagHistoryMapper.TaskScope;
+import com.documind.rag.dao.mapper.RagHistoryMapper.TurnQuery;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.support.TransactionTemplate;
+
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+
+@Service
+public class RagHistoryStore {
+    private final RagHistoryMapper historyMapper;
+    private final TransactionTemplate transactions;
+
+    public RagHistoryStore(RagHistoryMapper historyMapper, PlatformTransactionManager transactionManager) {
+        this.historyMapper = historyMapper;
+        transactions = new TransactionTemplate(transactionManager);
+        transactions.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+    }
+
+    public History load(String userId, String conversationId, String currentTaskId, int limit) {
+        if (limit < 1 || limit > 100) throw new IllegalArgumentException("历史轮数必须在 1 至 100 之间");
+        var scope = new TaskScope(userId, conversationId, currentTaskId);
+        if (!historyMapper.hasRunningTask(scope)) {
+            throw new ClientException("会话或任务不存在，或无权访问");
+        }
+        var stored = historyMapper.selectSummary(scope);
+        Summary summary = stored == null ? null : new Summary(stored.content(), stored.throughTaskId(), stored.version());
+        String afterTaskId = summary == null ? null : summary.throughTaskId();
+        var recent = queryTurns(new TurnQuery(scope, afterTaskId, null, false, limit + 1));
+        boolean hasOverflow = recent.size() > limit;
+        if (hasOverflow) recent.remove(recent.size() - 1);
+        Collections.reverse(recent);
+        List<Turn> older = new ArrayList<>();
+        boolean hasMoreOlder = false;
+        if (hasOverflow) {
+            older = queryTurns(new TurnQuery(scope, afterTaskId, recent.get(0).taskId(), true, limit + 1));
+            hasMoreOlder = older.size() > limit;
+            if (hasMoreOlder) older.remove(older.size() - 1);
+        }
+        return new History(List.copyOf(recent), summary, List.copyOf(older), hasMoreOlder);
+    }
+
+    private List<Turn> queryTurns(TurnQuery query) {
+        return new ArrayList<>(historyMapper.selectTurns(query).stream()
+                .map(row -> new Turn(row.taskId(), row.user(), row.assistant()))
+                .toList());
+    }
+
+    public boolean saveSummary(String userId, String conversationId, String currentTaskId, long expectedVersion,
+                               String throughTaskId, String content) {
+        if (expectedVersion < 0 || content == null || content.isBlank() || content.codePointCount(0, content.length()) > 10_000)
+            throw new IllegalArgumentException("摘要内容或版本不合法");
+        var scope = new TaskScope(userId, conversationId, currentTaskId);
+        return Boolean.TRUE.equals(transactions.execute(status -> {
+            if (historyMapper.lockLiveConversation(scope) == null) return false;
+            String messageId = historyMapper.selectSummaryTarget(scope, throughTaskId);
+            if (messageId == null) return false;
+            var old = historyMapper.lockSummary(scope);
+            if (old == null) {
+                if (expectedVersion != 0) return false;
+                return historyMapper.insertSummary(new SummaryWrite(scope, IdUtil.getSnowflakeNextIdStr(),
+                        messageId, throughTaskId, content, expectedVersion)) == 1;
+            }
+            if (old.version() != expectedVersion) return false;
+            if (old.throughTaskId() != null && !historyMapper.isLaterTask(old.throughTaskId(), throughTaskId)) return false;
+            return historyMapper.updateSummary(new SummaryWrite(scope, null, messageId, throughTaskId,
+                    content, expectedVersion)) == 1;
+        }));
+    }
+
+    public record Turn(String taskId, String question, String answer) { }
+    public record Summary(String content, String throughTaskId, long version) { }
+    public record History(List<Turn> turns, Summary summary, List<Turn> olderTurns, boolean hasMoreOlder) { }
+}

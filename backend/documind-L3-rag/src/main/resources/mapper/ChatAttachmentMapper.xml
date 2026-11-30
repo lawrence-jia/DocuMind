@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.documind.rag.attachment.ChatAttachmentMapper">
+  <sql id="columns">id,user_id,conversation_id,message_id,name,file_type,mime_type,size,file_hash,resource_ref,kind,status,extraction_json,error_message,expires_at,create_time,update_time</sql>
+  <insert id="insert">INSERT INTO t_chat_attachment(id,user_id,name,file_type,mime_type,size,file_hash,resource_ref,kind,status,expires_at)
+    VALUES(#{a.id},#{a.userId},#{a.name},#{a.fileType},#{a.mimeType},#{a.size},#{a.fileHash},#{a.resourceRef},#{a.kind},#{a.status},#{a.expiresAt})</insert>
+  <select id="find" resultType="com.documind.rag.attachment.ChatAttachmentDO">SELECT <include refid="columns"/> FROM t_chat_attachment WHERE id=#{id}</select>
+  <select id="lock" resultType="com.documind.rag.attachment.ChatAttachmentDO">SELECT <include refid="columns"/> FROM t_chat_attachment WHERE id=#{id} FOR UPDATE</select>
+  <update id="parsed">UPDATE t_chat_attachment SET status=#{a.status},extraction_json=#{a.extractionJson,typeHandler=com.documind.foundation.database.JsonbTypeHandler},error_message=#{a.errorMessage},update_time=CURRENT_TIMESTAMP WHERE id=#{a.id} AND status='parsing' AND expires_at &gt; CURRENT_TIMESTAMP</update>
+  <update id="bindMessage">UPDATE t_chat_attachment SET message_id=#{a.messageId},conversation_id=#{a.conversationId},expires_at=#{a.expiresAt},update_time=CURRENT_TIMESTAMP
+    WHERE id=#{a.id} AND user_id=#{a.userId} AND message_id IS NULL AND status='ready' AND expires_at &gt; CURRENT_TIMESTAMP</update>
+  <select id="forMessage" resultType="com.documind.rag.attachment.ChatAttachmentDO">SELECT <include refid="columns"/> FROM t_chat_attachment WHERE user_id=#{user} AND message_id=#{message} ORDER BY create_time,id</select>
+  <select id="forContext" resultType="com.documind.rag.attachment.ChatAttachmentDO">
+    SELECT a.id,a.user_id,a.conversation_id,a.message_id,a.name,a.file_type,a.mime_type,a.size,a.file_hash,a.resource_ref,a.kind,a.status,a.extraction_json,a.error_message,a.expires_at,a.create_time,a.update_time
+    FROM t_chat_attachment a JOIN t_message m ON m.id=a.message_id AND m.user_id=a.user_id AND m.deleted=0
+    JOIN t_message cur ON cur.id=#{message} AND cur.user_id=#{user} AND cur.conversation_id=#{conversation} AND cur.deleted=0
+    JOIN t_conversation c ON c.conversation_id=a.conversation_id AND c.user_id=a.user_id AND c.deleted=0
+    WHERE a.user_id=#{user} AND a.conversation_id=#{conversation} AND a.status='ready' AND (a.expires_at IS NULL OR a.expires_at &gt; CURRENT_TIMESTAMP)
+      AND (m.create_time &lt; cur.create_time OR m.create_time=cur.create_time AND m.id &lt;= cur.id)
+    ORDER BY m.create_time DESC,m.id DESC,a.id LIMIT 20
+  </select>
+  <select id="expired" resultType="com.documind.rag.attachment.ChatAttachmentDO">SELECT <include refid="columns"/> FROM t_chat_attachment WHERE expires_at &lt; CURRENT_TIMESTAMP AND status NOT IN ('expired','deleted') ORDER BY expires_at LIMIT 100</select>
+  <update id="expire">UPDATE t_chat_attachment SET status='expired',extraction_json=NULL,update_time=CURRENT_TIMESTAMP WHERE id=#{id} AND expires_at &lt; CURRENT_TIMESTAMP</update>
+  <update id="deleteUnbound">UPDATE t_chat_attachment SET status='deleted',extraction_json=NULL,expires_at=CURRENT_TIMESTAMP,update_time=CURRENT_TIMESTAMP WHERE user_id=#{user} AND id=#{id} AND message_id IS NULL</update>
+  <select id="forConversation" resultType="com.documind.rag.attachment.ChatAttachmentDO">SELECT <include refid="columns"/> FROM t_chat_attachment WHERE user_id=#{user} AND conversation_id=#{conversation}</select>
+  <update id="deleteConversation">UPDATE t_chat_attachment SET status='deleted',extraction_json=NULL,expires_at=CURRENT_TIMESTAMP WHERE user_id=#{user} AND conversation_id=#{conversation}</update>
+</mapper>

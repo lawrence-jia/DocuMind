@@ -1,8 +1,9 @@
 import * as React from "react";
-import { Brain, Lightbulb, Send, Square } from "lucide-react";
+import { ArrowUp, Square, Paperclip, X, Loader2, FileText } from "lucide-react";
 
 import { Textarea } from "@/components/ui/textarea";
-import { cn } from "@/lib/utils";
+import { useChatAttachments } from "@/hooks/useChatAttachments";
+import { AttachmentPreview } from "@/components/chat/AttachmentPreview";
 import { useChatStore } from "@/stores/chatStore";
 
 export function ChatInput() {
@@ -14,10 +15,21 @@ export function ChatInput() {
     sendMessage,
     isStreaming,
     cancelGeneration,
-    deepThinkingEnabled,
-    setDeepThinkingEnabled,
-    inputFocusKey
+    selectedKnowledgeBaseIds,
+    directChat,
+    cancelRequested,
+    isLoading,
+    messages,
+    inputFocusKey,
+    currentSessionId
   } = useChatStore();
+  const attachments = useChatAttachments(currentSessionId);
+  const fileInput = React.useRef<HTMLInputElement>(null);
+  const [dragging, setDragging] = React.useState(false);
+  const uploading = attachments.pending.some((file) => file.status !== "ready");
+  const hasBackgroundTask =
+    !isStreaming &&
+    messages.some((message) => message.role === "assistant" && message.status === "streaming");
 
   const focusInput = React.useCallback(() => {
     const el = textareaRef.current;
@@ -48,34 +60,128 @@ export function ChatInput() {
       focusInput();
       return;
     }
-    if (!value.trim()) return;
-    const next = value;
+    if (
+      (!value.trim() && !attachments.pending.length) ||
+      uploading ||
+      isLoading ||
+      hasBackgroundTask
+    )
+      return;
+    const next = value.trim() || "请分析附件内容";
+    const selected = attachments.pending;
+    const revision = attachments.revision();
+    attachments.clear();
     setValue("");
     focusInput();
-    await sendMessage(next);
+    const accepted = await sendMessage(
+      next,
+      selected.flatMap((file) => (file.value ? [file.value] : []))
+    );
+    if (!accepted) {
+      attachments.restore(selected, revision);
+      if (attachments.revision() === revision) setValue((previous) => previous || next);
+    }
     focusInput();
   };
 
-  const hasContent = value.trim().length > 0;
+  const hasContent = value.trim().length > 0 || attachments.pending.length > 0;
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-3">
       <div
-        className={cn(
-          "relative flex flex-col rounded-2xl border bg-white px-4 pt-3 pb-2 transition-all duration-200",
-          isFocused
-            ? "border-[#D4D4D4] shadow-[0_4px_12px_rgba(0,0,0,0.06)]"
-            : "border-[#E5E5E5] hover:border-[#D4D4D4]"
-        )}
+        className="message-composer"
+        data-focused={isFocused}
+        data-dragging={dragging || undefined}
+        onDragOver={(event) => {
+          if (event.dataTransfer.types.includes("Files")) {
+            event.preventDefault();
+            setDragging(true);
+          }
+        }}
+        onDragLeave={(event) => {
+          if (!event.currentTarget.contains(event.relatedTarget as Node)) setDragging(false);
+        }}
+        onDrop={(event) => {
+          event.preventDefault();
+          setDragging(false);
+          if (!isStreaming && !isLoading && !hasBackgroundTask)
+            void attachments.add(Array.from(event.dataTransfer.files));
+        }}
       >
+        <input
+          ref={fileInput}
+          type="file"
+          multiple
+          className="sr-only"
+          aria-label="选择聊天附件"
+          accept=".txt,.md,.markdown,.csv,.tsv,.json,.jsonl,.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.epub,.html,.htm,.mhtml,.xmind,.png,.jpg,.jpeg,.gif,.webp"
+          onChange={(event) => {
+            const files = Array.from(event.target.files || []);
+            event.target.value = "";
+            void attachments.add(files);
+          }}
+        />
+        {dragging && (
+          <p className="mb-2 rounded-lg border border-dashed border-primary p-3 text-center text-sm">
+            松开以上传图片或文档
+          </p>
+        )}
+        {attachments.pending.length > 0 && (
+          <div className="mb-3 flex flex-wrap gap-2" aria-label="待发送附件">
+            {attachments.pending.map((file) => (
+              <div
+                key={file.key}
+                className="flex max-w-full items-center gap-2 rounded-lg border border-border bg-background px-3 py-2 text-xs"
+              >
+                {file.status === "uploading" ? (
+                  <Loader2 className="h-4 w-4 shrink-0 animate-spin" />
+                ) : (
+                  <FileText className="h-4 w-4 shrink-0" />
+                )}
+                <span className="max-w-[180px] truncate" title={file.name}>
+                  {file.name}
+                </span>
+                <span
+                  className={
+                    file.status === "failed" ? "text-destructive" : "text-muted-foreground"
+                  }
+                >
+                  {file.status === "uploading"
+                    ? "上传与解析中…"
+                    : file.status === "failed"
+                      ? file.error || "上传失败"
+                      : "已就绪"}
+                </span>
+                {file.status === "ready" && file.value?.kind === "document" && (
+                  <AttachmentPreview file={file.value} />
+                )}
+                <button
+                  type="button"
+                  onClick={() => attachments.remove(file.key)}
+                  aria-label={`移除 ${file.name}`}
+                  className="rounded p-1 hover:bg-accent"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
         <div className="relative">
           <Textarea
             ref={textareaRef}
             value={value}
             onChange={(event) => setValue(event.target.value)}
-            placeholder={deepThinkingEnabled ? "输入需要深度分析的问题..." : "输入你的问题..."}
-            className="max-h-40 min-h-[44px] w-full resize-none border-0 bg-transparent px-2 pt-2 pb-2 pr-2 text-[15px] text-[#333333] shadow-none placeholder:text-[#999999] focus-visible:ring-0"
+            placeholder="输入你的问题..."
+            className="composer-textarea min-h-[44px]"
             rows={1}
+            onPaste={(event) => {
+              const files = Array.from(event.clipboardData.files);
+              if (files.length && !isStreaming && !isLoading && !hasBackgroundTask) {
+                event.preventDefault();
+                void attachments.add(files);
+              }
+            }}
             onFocus={() => setIsFocused(true)}
             onBlur={() => setIsFocused(false)}
             onCompositionStart={() => {
@@ -87,7 +193,11 @@ export function ChatInput() {
             onKeyDown={(event) => {
               if (event.key === "Enter" && !event.shiftKey) {
                 const nativeEvent = event.nativeEvent as KeyboardEvent;
-                if (nativeEvent.isComposing || isComposingRef.current || nativeEvent.keyCode === 229) {
+                if (
+                  nativeEvent.isComposing ||
+                  isComposingRef.current ||
+                  nativeEvent.keyCode === 229
+                ) {
                   return;
                 }
                 event.preventDefault();
@@ -96,60 +206,48 @@ export function ChatInput() {
             }}
             aria-label="聊天输入框"
           />
-          <div className="pointer-events-none absolute bottom-0 left-0 right-0 h-[10px] bg-gradient-to-b from-white/0 via-white/40 to-white/90" />
         </div>
-        <div className="relative mt-2 flex items-center">
-          <button
-            type="button"
-            onClick={() => setDeepThinkingEnabled(!deepThinkingEnabled)}
-            disabled={isStreaming}
-            aria-pressed={deepThinkingEnabled}
-            className={cn(
-              "absolute left-0 rounded-lg border px-3 py-1.5 text-xs font-medium transition-all",
-              deepThinkingEnabled
-                ? "border-[#BFDBFE] bg-[#DBEAFE] text-[#2563EB]"
-                : "border-transparent bg-[#F5F5F5] text-[#999999] hover:bg-[#EEEEEE]",
-              isStreaming && "cursor-not-allowed opacity-60"
-            )}
-          >
-            <span className="inline-flex items-center gap-2">
-              <Brain className={cn("h-3.5 w-3.5", deepThinkingEnabled && "text-[#3B82F6]")} />
-              深度思考
-              {deepThinkingEnabled ? (
-                <span className="h-2 w-2 rounded-full bg-[#3B82F6] animate-pulse" />
-              ) : null}
-            </span>
-          </button>
+        <div className="mt-3 flex items-center justify-between gap-3 px-1 pb-1">
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              disabled={
+                isStreaming || isLoading || hasBackgroundTask || attachments.pending.length >= 5
+              }
+              onClick={() => fileInput.current?.click()}
+              title="上传图片或文档（也可粘贴、拖放）"
+              aria-label="上传聊天附件"
+              className="composer-toggle"
+            >
+              <Paperclip className="h-4 w-4" />
+              附件
+            </button>
+          </div>
           <button
             type="button"
             onClick={handleSubmit}
-            disabled={!hasContent && !isStreaming}
-            aria-label={isStreaming ? "停止生成" : "发送消息"}
-            className={cn(
-              "ml-auto rounded-full p-2.5 transition-all duration-200",
+            disabled={
               isStreaming
-                ? "bg-[#FEE2E2] text-[#EF4444] hover:bg-[#FECACA]"
-                : hasContent
-                  ? "bg-[#3B82F6] text-white hover:bg-[#2563EB]"
-                  : "cursor-not-allowed bg-[#F5F5F5] text-[#CCCCCC]"
-            )}
+                ? cancelRequested
+                : !hasContent || uploading || isLoading || hasBackgroundTask
+            }
+            aria-label={isStreaming ? "停止生成" : "发送消息"}
+            className="composer-send"
+            data-streaming={isStreaming}
           >
-            {isStreaming ? <Square className="h-4 w-4" /> : <Send className="h-4 w-4" />}
+            {isStreaming ? <Square className="h-4 w-4" /> : <ArrowUp className="h-5 w-5" />}
           </button>
         </div>
       </div>
-      {deepThinkingEnabled ? (
-        <p className="text-xs text-[#2563EB]">
-          <span className="inline-flex items-center gap-1.5">
-            <Lightbulb className="h-3.5 w-3.5" />
-            深度思考模式已开启，AI将进行更深入的分析推理
-          </span>
+      {!directChat && selectedKnowledgeBaseIds.length === 0 ? (
+        <p className="text-xs text-muted-foreground">
+          自动路由会按意图匹配知识库，也可在上方手动选库。
         </p>
       ) : null}
-      <p className="text-center text-xs text-[#999999]">
-        <kbd className="rounded bg-[#F5F5F5] px-1.5 py-0.5 text-[#666666]">Enter</kbd> 发送
+      <p className="text-center text-[11px] text-muted-foreground">
+        <kbd className="rounded bg-secondary px-1.5 py-0.5 text-muted-foreground">Enter</kbd> 发送
         <span className="px-1.5">·</span>
-        <kbd className="rounded bg-[#F5F5F5] px-1.5 py-0.5 text-[#666666]">
+        <kbd className="rounded bg-secondary px-1.5 py-0.5 text-muted-foreground">
           Shift + Enter
         </kbd>{" "}
         换行
