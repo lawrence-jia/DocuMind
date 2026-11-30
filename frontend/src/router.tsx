@@ -18,7 +18,6 @@ import { IntentTreePage } from "@/pages/admin/intent-tree/IntentTreePage";
 import { IntentListPage } from "@/pages/admin/intent-tree/IntentListPage";
 import { IntentEditPage } from "@/pages/admin/intent-tree/IntentEditPage";
 import { SystemSettingsPage } from "@/pages/admin/settings/SystemSettingsPage";
-import { SampleQuestionPage } from "@/pages/admin/sample-questions/SampleQuestionPage";
 import { QueryTermMappingPage } from "@/pages/admin/query-term-mapping/QueryTermMappingPage";
 import { UserListPage } from "@/pages/admin/users/UserListPage";
 import { useAuthStore } from "@/stores/authStore";
@@ -172,10 +171,6 @@ export const router = createBrowserRouter([
       {
         path: "settings",
         element: <SystemSettingsPage />
-      },
-      {
-        path: "sample-questions",
-        element: <SampleQuestionPage />
       },
       {
         path: "mappings",

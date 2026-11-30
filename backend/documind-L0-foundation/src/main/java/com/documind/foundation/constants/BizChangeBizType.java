@@ -45,11 +45,6 @@ public final class BizChangeBizType {
     public static final String QUERY_TERM_MAPPING = "QUERY_TERM_MAPPING";
 
     /**
-     * 示例问题（引导用户提问的推荐问题）
-     */
-    public static final String SAMPLE_QUESTION = "SAMPLE_QUESTION";
-
-    /**
      * 系统用户
      */
     public static final String USER = "USER";

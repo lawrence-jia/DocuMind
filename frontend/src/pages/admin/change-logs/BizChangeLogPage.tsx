@@ -13,7 +13,6 @@ import {
   Eye,
   FileText,
   ListChecks,
-  MessagesSquare,
   Network,
   ScrollText,
   Search,
@@ -99,7 +98,6 @@ const BIZ_TYPE_OPTIONS = [
   { value: "INGESTION_TASK", label: "采集任务" },
   { value: "INTENT_TREE", label: "意图树" },
   { value: "QUERY_TERM_MAPPING", label: "关键词映射" },
-  { value: "SAMPLE_QUESTION", label: "示例问题" },
   { value: "USER", label: "用户" }
 ];
 
@@ -135,7 +133,6 @@ const BIZ_TYPE_META: Record<string, { icon: LucideIcon; className: string }> = {
   INGESTION_TASK: { icon: ListChecks, className: "bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300" },
   INTENT_TREE: { icon: Network, className: "bg-purple-50 dark:bg-purple-950/40 text-purple-700 dark:text-purple-300" },
   QUERY_TERM_MAPPING: { icon: Tags, className: "bg-pink-50 dark:bg-pink-950/40 text-pink-700 dark:text-pink-300" },
-  SAMPLE_QUESTION: { icon: MessagesSquare, className: "bg-[var(--success-bg)] text-[var(--success)]" },
   USER: { icon: User, className: "bg-orange-50 dark:bg-orange-950/40 text-orange-700 dark:text-orange-300" }
 };
 
