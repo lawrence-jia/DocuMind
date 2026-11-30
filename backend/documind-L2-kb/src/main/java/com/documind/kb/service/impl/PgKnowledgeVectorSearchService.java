@@ -12,8 +12,12 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.StringJoiner;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * pgvector 检索的业务过滤：向量保留不等于允许返回，业务表是启停状态的唯一来源。
@@ -30,11 +34,90 @@ public class PgKnowledgeVectorSearchService implements KnowledgeVectorSearchServ
     private static final int ANN_MIN_CANDIDATES = 80;
     private static final int ANN_CANDIDATE_MULTIPLIER = 4;
     private static final int ANN_MAX_CANDIDATES = 1000;
+    private static final int MAX_SQL_KEYWORD_TERMS = 6;
+    private static final long LARGE_CORPUS_PRUNE_THRESHOLD = 1000L;
+    private static final double MAX_SQL_TERM_DF_RATIO = 0.10;
+    private static final long LEXICAL_STATS_TTL_MS = 5 * 60 * 1000L;
+    private static final int MAX_CACHED_TERMS_PER_COLLECTION = 8192;
 
     private final KnowledgeChunkMapper chunks;
     private final RagVectorProperties vectorProperties;
     private final TransactionTemplate readTransaction;
     private volatile Boolean iterativeScanSupported;
+    private final ConcurrentHashMap<String, LexicalStatsCache> lexicalStatsCaches =
+            new ConcurrentHashMap<>();
+
+    private static final class LexicalStatsCache {
+        final long createdAtMs = System.currentTimeMillis();
+        volatile Long totalDocs;
+        final ConcurrentHashMap<String, Long> termDocCounts = new ConcurrentHashMap<>();
+
+        boolean isExpired(long nowMs) {
+            return nowMs - createdAtMs >= LEXICAL_STATS_TTL_MS;
+        }
+    }
+
+    private LexicalStatsCache lexicalStatsCache(String collectionName) {
+        long now = System.currentTimeMillis();
+        return lexicalStatsCaches.compute(
+                collectionName,
+                (key, existing) ->
+                        existing == null || existing.isExpired(now)
+                                ? new LexicalStatsCache()
+                                : existing);
+    }
+
+    private long getCachedTotalDocs(String collectionName) {
+        LexicalStatsCache cache = lexicalStatsCache(collectionName);
+        Long cached = cache.totalDocs;
+        if (cached != null) {
+            return cached;
+        }
+        long total = chunks.countEligibleKeywordChunks(collectionName);
+        cache.totalDocs = total;
+        return total;
+    }
+
+    private Map<String, Long> getCachedTermDocFrequencies(
+            String collectionName, List<String> terms) {
+        if (terms == null || terms.isEmpty()) {
+            return Map.of();
+        }
+        LexicalStatsCache cache = lexicalStatsCache(collectionName);
+        var result = new HashMap<String, Long>(terms.size());
+        var missing = new ArrayList<String>();
+        for (String term : terms) {
+            if (term == null || term.isBlank()) {
+                continue;
+            }
+            Long cached = cache.termDocCounts.get(term);
+            if (cached != null) {
+                result.put(term, cached);
+            } else {
+                missing.add(term);
+            }
+        }
+        if (!missing.isEmpty()) {
+            var dfRows = chunks.countKeywordTermDocs(collectionName, missing);
+            var fetched = new HashMap<String, Long>(missing.size());
+            if (dfRows != null) {
+                for (var df : dfRows) {
+                    if (df != null && df.term() != null) {
+                        fetched.put(df.term(), df.docCount());
+                    }
+                }
+            }
+            boolean allowStore = cache.termDocCounts.size() < MAX_CACHED_TERMS_PER_COLLECTION;
+            for (String term : missing) {
+                long count = fetched.getOrDefault(term, 0L);
+                result.put(term, count);
+                if (allowStore) {
+                    cache.termDocCounts.putIfAbsent(term, count);
+                }
+            }
+        }
+        return result;
+    }
 
     @Autowired
     public PgKnowledgeVectorSearchService(
@@ -89,12 +172,114 @@ public class PgKnowledgeVectorSearchService implements KnowledgeVectorSearchServ
                 || question.isBlank()
                 || topK < 1
                 || topK > 200) throw new ClientException("全文检索参数不合法");
-        return chunks.searchKeywords(collectionName, question, topK).stream()
-                .map(row -> lexicalHit(row, "keyword"))
+        int candidateLimit = Math.min(200, Math.max(topK * 5, 50));
+        List<String> queryTerms = Sag2LexicalTokenizer.tokenizeQuery(question);
+        long totalDocs = 0L;
+        Map<String, Long> docFrequencies = Map.of();
+        String sqlQuestion = question;
+        if (queryTerms.size() > MAX_SQL_KEYWORD_TERMS) {
+            totalDocs = getCachedTotalDocs(collectionName);
+            if (totalDocs >= LARGE_CORPUS_PRUNE_THRESHOLD) {
+                docFrequencies = getCachedTermDocFrequencies(collectionName, queryTerms);
+                sqlQuestion = selectHighIdfSqlQuery(question, queryTerms, totalDocs, docFrequencies);
+            }
+        }
+        var rows = chunks.searchKeywords(collectionName, sqlQuestion, candidateLimit);
+        if ((rows == null || rows.isEmpty()) && !sqlQuestion.equals(question)) {
+            rows = chunks.searchKeywords(collectionName, question, candidateLimit);
+        }
+        if (rows == null || rows.isEmpty()) {
+            return List.of();
+        }
+        if (rows.size() == 1) {
+            return List.of(lexicalHit(rows.get(0), "keyword"));
+        }
+        if (!queryTerms.isEmpty() && docFrequencies.isEmpty()) {
+            if (totalDocs <= 0L) {
+                totalDocs = getCachedTotalDocs(collectionName);
+            }
+            docFrequencies = getCachedTermDocFrequencies(collectionName, queryTerms);
+        }
+        var candidates =
+                rows.stream()
+                        .map(
+                                row -> {
+                                    String[] split = splitHeadingAndBody(row.content());
+                                    return new Sag2Bm25Scorer.Candidate<>(
+                                            row,
+                                            row.docName(),
+                                            split[0],
+                                            split[1],
+                                            row.distance());
+                                })
+                        .toList();
+        return Sag2Bm25Scorer.rank(question, candidates, totalDocs, docFrequencies).stream()
+                .limit(topK)
+                .map(scored -> lexicalHit(scored.payload(), "keyword", scored.score()))
                 .toList();
     }
 
+    private static String selectHighIdfSqlQuery(
+            String originalQuestion,
+            List<String> queryTerms,
+            long totalDocs,
+            Map<String, Long> docFrequencies) {
+        if (queryTerms == null || queryTerms.size() <= MAX_SQL_KEYWORD_TERMS || docFrequencies.isEmpty()) {
+            return originalQuestion;
+        }
+        long maxDf = Math.max(100L, (long) (totalDocs * MAX_SQL_TERM_DF_RATIO));
+        var existing = new ArrayList<Map.Entry<String, Long>>();
+        for (String term : queryTerms) {
+            long df = docFrequencies.getOrDefault(term, 0L);
+            if (df > 0L) {
+                existing.add(Map.entry(term, df));
+            }
+        }
+        if (existing.isEmpty()) {
+            return originalQuestion;
+        }
+        existing.sort(Map.Entry.comparingByValue());
+        var selected = new ArrayList<String>(MAX_SQL_KEYWORD_TERMS);
+        for (var entry : existing) {
+            if (entry.getValue() <= maxDf) {
+                selected.add(entry.getKey());
+                if (selected.size() >= MAX_SQL_KEYWORD_TERMS) {
+                    break;
+                }
+            }
+        }
+        if (selected.size() < 4) {
+            for (var entry : existing) {
+                if (!selected.contains(entry.getKey())) {
+                    selected.add(entry.getKey());
+                    if (selected.size() >= Math.min(MAX_SQL_KEYWORD_TERMS, existing.size())) {
+                        break;
+                    }
+                }
+            }
+        }
+        return selected.isEmpty() ? originalQuestion : String.join(" ", selected);
+    }
+
+    private static String[] splitHeadingAndBody(String displayContent) {
+        if (displayContent == null || displayContent.isEmpty()) {
+            return new String[] {"", ""};
+        }
+        int sep = displayContent.indexOf("\n\n");
+        if (sep > 0) {
+            String first = displayContent.substring(0, sep);
+            if (first.startsWith("#") || first.contains("\n#")) {
+                return new String[] {first, displayContent.substring(sep + 2)};
+            }
+        }
+        return new String[] {"", displayContent};
+    }
+
     private Hit lexicalHit(KnowledgeChunkMapper.VectorHit row, String type) {
+        return lexicalHit(row, type, row.distance());
+    }
+
+    private Hit lexicalHit(KnowledgeChunkMapper.VectorHit row, String type, double score) {
         return new Hit(
                 row.id(),
                 row.docId(),
@@ -105,7 +290,7 @@ public class PgKnowledgeVectorSearchService implements KnowledgeVectorSearchServ
                 row.fileType(),
                 locators(row.sourceLocators()),
                 type,
-                row.distance(),
+                score,
                 List.of(row.id()),
                 List.of(row.id()));
     }
