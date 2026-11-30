@@ -283,6 +283,7 @@ function NodeDetailCard({
                 variant="ghost"
                 size="sm"
                 onClick={onClose}
+                aria-label="关闭节点详情"
                 className="h-7 px-2 text-slate-500 hover:text-slate-800"
             >
               <X className="h-4 w-4" />
@@ -319,6 +320,56 @@ function NodeDetailCard({
           )}
         </CardContent>
       </Card>
+  );
+}
+
+function StageList({
+  title, nodes, emptyText, activeNodeId, onSelect
+}: {
+  title: string;
+  nodes: RagTraceDetail["nodes"];
+  emptyText: string;
+  activeNodeId: string | null;
+  onSelect: (nodeId: string) => void;
+}) {
+  return (
+    <Card>
+      <CardHeader className="px-4 py-3">
+        <CardTitle>{title}</CardTitle>
+      </CardHeader>
+      <CardContent className="p-0">
+        {nodes.length ? (
+          <ul className="divide-y divide-border/60">
+            {nodes.map((node) => (
+              <li key={node.nodeId}>
+                <button
+                  type="button"
+                  aria-pressed={node.nodeId === activeNodeId}
+                  onClick={() => onSelect(node.nodeId)}
+                  className="flex w-full items-start justify-between gap-3 px-4 py-2.5 text-left hover:bg-muted/60 aria-pressed:bg-brand-50"
+                >
+                  <span className="min-w-0">
+                    <span className="block break-words font-medium">
+                      {prettifyNodeName(node.nodeName || node.methodName || node.nodeId)}
+                    </span>
+                    {node.errorMessage && (
+                      <span className="line-clamp-2 break-words text-xs text-red-700">
+                        {node.errorMessage}
+                      </span>
+                    )}
+                  </span>
+                  <span className="shrink-0 text-xs tabular-nums text-muted-foreground">
+                    {node.durationMs != null || node.endTime ? formatDuration(resolveNodeDuration(node)) : "—"}
+                  </span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <p className="px-4 py-3 text-sm text-muted-foreground">{emptyText}</p>
+        )}
+      </CardContent>
+    </Card>
   );
 }
 
@@ -379,6 +430,8 @@ export function RagTraceDetailPage() {
   const [detail, setDetail] = useState<RagTraceDetail | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
   const [activeNodeId, setActiveNodeId] = useState<string | null>(null);
+  const pageRef = useRef<HTMLDivElement>(null);
+  const nodeDetailRef = useRef<HTMLDivElement>(null);
 
   const loadDetail = async (nextTraceId: string) => {
     if (!nextTraceId) return;
@@ -410,6 +463,10 @@ export function RagTraceDetailPage() {
   }, [traceId]);
 
   const selectedRun = detail?.run || null;
+
+  useEffect(() => {
+    if (selectedRun?.traceId === traceId) pageRef.current?.scrollIntoView({ block: "start" });
+  }, [selectedRun?.traceId, traceId]);
 
   const timeline = useMemo(() => {
     const nodes = detail?.nodes || [];
@@ -529,29 +586,39 @@ export function RagTraceDetailPage() {
   const stats = useMemo(() => {
     const nodes = detail?.nodes || [];
     const stages = nodes.filter(isTraceStage);
-    const failed = stages.filter((n) => normalizeStatus(n.status) === "failed").length;
+    const failedStages = stages.filter((n) => {
+      const status = normalizeStatus(n.status);
+      return status === "failed" || status === "timeout";
+    });
     const success = stages.filter((n) => normalizeStatus(n.status) === "success").length;
     const running = stages.filter((n) => normalizeStatus(n.status) === "running").length;
     const measured = stages.filter((n) => n.durationMs != null || n.endTime != null)
-        .map((n) => ({ id: n.nodeId, duration: resolveNodeDuration(n) }))
-        .sort((a, b) => b.duration - a.duration);
+        .sort((a, b) => resolveNodeDuration(b) - resolveNodeDuration(a));
     const avgDuration = measured.length
-        ? Math.round(measured.reduce((sum, stage) => sum + stage.duration, 0) / measured.length)
+        ? Math.round(measured.reduce((sum, stage) => sum + resolveNodeDuration(stage), 0) / measured.length)
         : null;
 
     const userTtftNode = nodes.find(n => (n.nodeType || "").toUpperCase() === "USER_TTFT");
     const llmTtftNode = nodes.find(n => (n.nodeType || "").toUpperCase() === "LLM_TTFT");
     const userTtft = detail?.run.ttftMs ?? (userTtftNode ? resolveNodeDuration(userTtftNode) : null);
     const ttftMs = userTtft ?? (llmTtftNode ? resolveNodeDuration(llmTtftNode) : null);
-    const topSlowestId = measured[0]?.id;
+    const slowStages = measured.slice(0, 3);
 
-    return { total: stages.length, failed, success, running, avgDuration, topSlowestId, ttftMs, hasUserTtft: userTtft != null };
+    return { total: stages.length, failedStages, success, running, avgDuration, slowStages, ttftMs, hasUserTtft: userTtft != null };
   }, [detail]);
 
   const activeNode = useMemo(() => {
     if (!activeNodeId) return null;
     return detail?.nodes?.find(n => n.nodeId === activeNodeId) || null;
   }, [detail?.nodes, activeNodeId]);
+
+  useEffect(() => {
+    if (activeNode) nodeDetailRef.current?.scrollIntoView({ block: "nearest" });
+  }, [activeNode]);
+
+  const selectNode = (nodeId: string) => {
+    setActiveNodeId((selected) => selected === nodeId ? null : nodeId);
+  };
 
   if (detailLoading) {
     return (
@@ -598,7 +665,7 @@ export function RagTraceDetailPage() {
   }
 
   return (
-      <div className="trace-detail-page min-w-0 space-y-6 pb-8">
+      <div ref={pageRef} className="trace-detail-page min-w-0 scroll-mt-20 space-y-6 pb-8">
         {/* 标题栏 */}
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-3">
@@ -669,6 +736,10 @@ export function RagTraceDetailPage() {
           )}
         </div>
 
+        {selectedRun.question && (
+          <p className="break-words text-sm text-foreground">{selectedRun.question}</p>
+        )}
+
         {/* 错误提示 */}
         {selectedRun.errorMessage && (
             <div className="flex items-start gap-3 p-3 bg-red-50 border border-red-200 rounded-lg">
@@ -710,8 +781,8 @@ export function RagTraceDetailPage() {
           <MetricItem
               icon={XCircle}
               label="失败"
-              value={stats.failed}
-              variant={stats.failed > 0 ? "error" : "default"}
+              value={stats.failedStages.length}
+              variant={stats.failedStages.length ? "error" : "default"}
           />
           {stats.running > 0 && (
               <MetricItem
@@ -727,6 +798,32 @@ export function RagTraceDetailPage() {
               value={formatDuration(stats.avgDuration)}
           />
         </div>
+
+        <div className="grid gap-4 md:grid-cols-2">
+          <StageList
+            title="失败节点"
+            nodes={stats.failedStages}
+            emptyText="暂无失败节点"
+            activeNodeId={activeNodeId}
+            onSelect={selectNode}
+          />
+          <StageList
+            title="耗时最长的节点"
+            nodes={stats.slowStages}
+            emptyText="暂无节点耗时"
+            activeNodeId={activeNodeId}
+            onSelect={selectNode}
+          />
+        </div>
+
+        {activeNode && (
+          <div ref={nodeDetailRef} className="scroll-mt-20">
+            <NodeDetailCard
+              node={activeNode}
+              onClose={() => setActiveNodeId(null)}
+            />
+          </div>
+        )}
 
         {/* 瀑布图 */}
         <Card>
@@ -766,7 +863,7 @@ export function RagTraceDetailPage() {
                     {timeline.nodes.map((node) => {
                       const nodeDisplayName = prettifyNodeName(node.nodeName || node.methodName || node.nodeId);
                       const nodeStatus = normalizeStatus(node.status);
-                      const isTopSlowest = node.nodeId === stats.topSlowestId;
+                      const isTopSlowest = node.nodeId === stats.slowStages[0]?.nodeId;
                       const isSelected = node.nodeId === activeNodeId;
                       const isRoot = isTraceRoot(node);
 
@@ -779,7 +876,7 @@ export function RagTraceDetailPage() {
                               isTopSlowest={isTopSlowest && !isRoot}
                               isSelected={isSelected}
                               isRoot={isRoot}
-                              onSelect={isRoot ? undefined : () => setActiveNodeId(isSelected ? null : node.nodeId)}
+                              onSelect={isRoot ? undefined : () => selectNode(node.nodeId)}
                           />
                       );
                     })}
@@ -789,12 +886,6 @@ export function RagTraceDetailPage() {
           </CardContent>
         </Card>
 
-        {activeNode && (
-            <NodeDetailCard
-                node={activeNode}
-                onClose={() => setActiveNodeId(null)}
-            />
-        )}
       </div>
   );
 }
