@@ -5,6 +5,8 @@ import com.documind.kb.service.KnowledgeBaseCatalog;
 import com.documind.rag.controller.RagChatController;
 import com.documind.rag.service.*;
 import com.documind.rag.stream.RagEvents;
+import com.documind.rag.trace.RagTraceMapper;
+import com.documind.rag.trace.RagTraceRecorder;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.*;
 import org.springframework.http.MediaType;
@@ -88,6 +90,7 @@ class RagFrameworkWebTest {
         var rewrite = mock(QueryRewriteService.class);
         var attachments = mock(com.documind.rag.attachment.ChatAttachmentService.class);
         var client = mock(com.documind.repository.chat.ChatClient.class);
+        var traceMapper = mock(RagTraceMapper.class);
         var models = new com.documind.repository.embedding.config.AiModelProperties();
         var properties = new com.documind.rag.config.RagChatProperties();
         var prompts = new com.documind.rag.prompt.RagPromptBuilder(properties, json);
@@ -111,11 +114,15 @@ class RagFrameworkWebTest {
         var scheduler = java.util.concurrent.Executors.newSingleThreadScheduledExecutor();
         try {
             var service = new RagChatService(routing, tasks, retrieval, prompts, history, terms, rewrite,
-                    json, client, models, properties, Runnable::run, scheduler, attachments);
+                    json, client, models, properties, Runnable::run, scheduler, attachments,
+                    new RagTraceRecorder(traceMapper, json));
             service.start("user1", request);
             verify(client).newCall(argThat(call -> call.modelId().equals("test-model")
                     && call.messages().stream().anyMatch(message -> message.content().contains("Explain this"))));
             verify(tasks).complete("user1", "task", "Direct answer", List.of());
+            verify(traceMapper).insertNode(argThat(node -> "LLM_PROVIDER".equals(node.nodeType())
+                    && node.extraData().contains("test-model")));
+            verify(traceMapper).insertNode(argThat(node -> "USER_TTFT".equals(node.nodeType())));
             verifyNoInteractions(routing, retrieval, terms, rewrite);
         } finally {
             scheduler.shutdownNow();

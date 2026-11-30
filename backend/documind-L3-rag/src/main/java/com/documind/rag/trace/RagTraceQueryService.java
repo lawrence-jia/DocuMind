@@ -32,8 +32,8 @@ public class RagTraceQueryService {
         String safeStatus = trimToNull(status);
 
         long total = mapper.countRuns(safeTraceId, safeConversationId, safeTaskId, safeStatus);
-        int offset = (safeCurrent - 1) * safeSize;
-        List<RagTraceRunVO> records = mapper
+        long offset = (safeCurrent - 1L) * safeSize;
+        List<RagTraceRunVO> records = offset >= total ? List.of() : mapper
                 .selectRunPage(safeTraceId, safeConversationId, safeTaskId, safeStatus, safeSize, offset)
                 .stream().map(this::toRunVO).toList();
         int pages = (int) ((total + safeSize - 1) / safeSize);

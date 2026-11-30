@@ -28,6 +28,8 @@ import {
   clamp,
   formatDateTime,
   formatDuration,
+  isTraceRoot,
+  isTraceStage,
   nodeTypeChipClass,
   normalizeStatus,
   prettifyNodeName,
@@ -411,13 +413,14 @@ export function RagTraceDetailPage() {
 
   const timeline = useMemo(() => {
     const nodes = detail?.nodes || [];
-    if (!nodes.length && !selectedRun) return { totalWindowMs: 0, nodes: [] as any[] };
+    if (!nodes.length && !selectedRun) return { totalWindowMs: 0, nodes: [] as TimelineNode[] };
+    const hasRoot = nodes.some(isTraceRoot);
 
     const normalized = nodes.map((node) => {
       const startTs = toTimestamp(node.startTime);
       const endTs = toTimestamp(node.endTime);
       const resolvedDurationMs = resolveNodeDuration(node);
-      const depthValue = Math.max(0, Number(node.depth ?? 0)) + 1;
+      const depthValue = isTraceRoot(node) ? 0 : Math.max(1, node.depth ?? 1);
       const resolvedStartTs = startTs ?? 0;
       const resolvedEndTs = endTs ?? (resolvedStartTs > 0 ? resolvedStartTs + resolvedDurationMs : 0);
       return { ...node, depthValue, resolvedDurationMs, startTs: resolvedStartTs, endTs: resolvedEndTs };
@@ -437,12 +440,12 @@ export function RagTraceDetailPage() {
     const resolvedRunEnd = runEndTs ?? (runDuration > 0 ? baseStart + runDuration : maxEnd);
     const windowDuration = Math.max(resolvedRunEnd - baseStart, runDuration, maxEnd - baseStart, 1);
 
-    const rootRow = selectedRun
+    const rootRow = selectedRun && !hasRoot
         ? {
           traceId: selectedRun.traceId,
           nodeId: "__root__",
           parentNodeId: null,
-          depth: -1,
+          depth: 0,
           nodeType: "ROOT",
           nodeName: selectedRun.traceName || "rag-stream-chat",
           className: null,
@@ -454,7 +457,7 @@ export function RagTraceDetailPage() {
           endTime: selectedRun.endTime ?? null,
           extraData: null,
           depthValue: 0,
-          resolvedDurationMs: Math.max(resolvedRunEnd - baseStart, 1),
+          resolvedDurationMs: selectedRun.durationMs ?? Math.max(0, resolvedRunEnd - baseStart),
           startTs: baseStart,
           endTs: resolvedRunEnd
         }
@@ -525,26 +528,25 @@ export function RagTraceDetailPage() {
 
   const stats = useMemo(() => {
     const nodes = detail?.nodes || [];
-    const total = nodes.length;
-    const failed = nodes.filter((n) => normalizeStatus(n.status) === "failed").length;
-    const success = nodes.filter((n) => normalizeStatus(n.status) === "success").length;
-    const running = nodes.filter((n) => normalizeStatus(n.status) === "running").length;
-
-    const durations = nodes.map(n => resolveNodeDuration(n));
-    const avgDuration = total > 0 ? Math.round(durations.reduce((a, b) => a + b, 0) / total) : 0;
-
-    const sortedByDuration = [...nodes].sort((a, b) => resolveNodeDuration(b) - resolveNodeDuration(a));
-    const topSlowestId = sortedByDuration[0]?.nodeId;
+    const stages = nodes.filter(isTraceStage);
+    const failed = stages.filter((n) => normalizeStatus(n.status) === "failed").length;
+    const success = stages.filter((n) => normalizeStatus(n.status) === "success").length;
+    const running = stages.filter((n) => normalizeStatus(n.status) === "running").length;
+    const measured = stages.filter((n) => n.durationMs != null || n.endTime != null)
+        .map((n) => ({ id: n.nodeId, duration: resolveNodeDuration(n) }))
+        .sort((a, b) => b.duration - a.duration);
+    const avgDuration = measured.length
+        ? Math.round(measured.reduce((sum, stage) => sum + stage.duration, 0) / measured.length)
+        : null;
 
     const userTtftNode = nodes.find(n => (n.nodeType || "").toUpperCase() === "USER_TTFT");
     const llmTtftNode = nodes.find(n => (n.nodeType || "").toUpperCase() === "LLM_TTFT");
-    const ttftMs = userTtftNode
-        ? resolveNodeDuration(userTtftNode)
-        : (llmTtftNode ? resolveNodeDuration(llmTtftNode) : null);
-    const ttftKind: "user" | "llm" | null = userTtftNode ? "user" : (llmTtftNode ? "llm" : null);
+    const userTtft = detail?.run.ttftMs ?? (userTtftNode ? resolveNodeDuration(userTtftNode) : null);
+    const ttftMs = userTtft ?? (llmTtftNode ? resolveNodeDuration(llmTtftNode) : null);
+    const topSlowestId = measured[0]?.id;
 
-    return { total, failed, success, running, avgDuration, topSlowestId, ttftMs, ttftKind };
-  }, [detail?.nodes]);
+    return { total: stages.length, failed, success, running, avgDuration, topSlowestId, ttftMs, hasUserTtft: userTtft != null };
+  }, [detail]);
 
   const activeNode = useMemo(() => {
     if (!activeNodeId) return null;
@@ -689,14 +691,14 @@ export function RagTraceDetailPage() {
           {stats.ttftMs !== null && (
               <MetricItem
                   icon={Zap}
-                  label={stats.ttftKind === "user" ? "首包" : "LLM 首包"}
+                  label={stats.hasUserTtft ? "首字延迟" : "LLM 首包"}
                   value={formatDuration(stats.ttftMs)}
-                  variant={stats.ttftKind === "user" ? "primary" : "success"}
+                  variant={stats.hasUserTtft ? "primary" : "success"}
               />
           )}
           <MetricItem
               icon={Activity}
-              label="节点"
+              label="执行阶段"
               value={stats.total}
           />
           <MetricItem
@@ -721,7 +723,7 @@ export function RagTraceDetailPage() {
           )}
           <MetricItem
               icon={Zap}
-              label="平均耗时"
+              label="阶段平均耗时"
               value={formatDuration(stats.avgDuration)}
           />
         </div>
@@ -766,7 +768,7 @@ export function RagTraceDetailPage() {
                       const nodeStatus = normalizeStatus(node.status);
                       const isTopSlowest = node.nodeId === stats.topSlowestId;
                       const isSelected = node.nodeId === activeNodeId;
-                      const isRoot = node.nodeId === "__root__";
+                      const isRoot = isTraceRoot(node);
 
                       return (
                           <WaterfallRow
