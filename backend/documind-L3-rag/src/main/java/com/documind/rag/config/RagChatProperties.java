@@ -12,8 +12,10 @@ import org.springframework.validation.annotation.Validated;
 @ConfigurationProperties(prefix = "rag.chat")
 public class RagChatProperties {
     @Min(1) @Max(200) private int topK = 5;
-    /** 余弦距离越小越相似；这是筛选阈值，不是相似度分数。 */
-    @DecimalMin("0.0") @DecimalMax("2.0") private double maxDistance = 0.75;
+    /** WeKnora 宽进严出粗召回池深度（默认每路召回 30 条送入 RRF 与 Rerank）。 */
+    @Min(1) @Max(200) private int embeddingTopK = 30;
+    /** 余弦距离越小越相似；对齐 WeKnora vector_threshold=0.20（即 maxDistance=0.80）。 */
+    @DecimalMin("0.0") @DecimalMax("2.0") private double maxDistance = 0.80;
     /** 证据正文按 Unicode 码点计预算，不能当成精确 Token 数。 */
     @Min(1) @Max(100_000) private int maxContextChars = 6000;
     @Min(1) @Max(32_768) private int maxOutputTokens = 1024;
@@ -31,6 +33,12 @@ public class RagChatProperties {
     @DecimalMin("0.0") @DecimalMax("10.0") private double rrfKeywordWeight = 0.3;
     /** WeKnora 低召回本地关键词查询扩展开关。 */
     private boolean queryExpansionEnabled = true;
+    /** WeKnora Rerank 阈值与兜底分数（低于阈值触发降级，仍全军覆没且低于兜底分则拒答）。 */
+    @DecimalMin("-10.0") @DecimalMax("10.0") private double rerankThreshold = 0.20;
+    @DecimalMin("-10.0") @DecimalMax("10.0") private double rerankFallbackMinScore = 0.15;
+    /** WeKnora Rerank 后 MMR 多样性重排（默认 lambda=0.7）。 */
+    private boolean mmrEnabled = true;
+    @DecimalMin("0.0") @DecimalMax("1.0") private double mmrLambda = 0.70;
     @Min(1) @Max(3600) private int taskTimeoutSeconds = 300;
     @Min(1000) @Max(3_600_000) private long recoveryIntervalMs = 60_000;
     @Min(1) @Max(32) private int maxConcurrentTasks = 4;
