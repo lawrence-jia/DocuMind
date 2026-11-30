@@ -28,6 +28,23 @@
     </sql>
     <sql id="displayContent">CASE WHEN c.context_header &lt;&gt; '' THEN c.context_header || E'\n\n' || COALESCE(NULLIF(c.context_body,''),c.content) ELSE COALESCE(NULLIF(c.context_body,''),c.content) END</sql>
     <select id="searchVectors" resultMap="vectorHit">
+        WITH ann AS (
+            SELECT v.id,v.collection_name,v.content,v.metadata,
+                   v.embedding &lt;=> CAST(#{vector} AS vector) AS distance
+            FROM t_knowledge_vector v
+            WHERE v.collection_name=#{collectionName} AND v.embedding IS NOT NULL
+            ORDER BY v.embedding &lt;=> CAST(#{vector} AS vector)
+            LIMIT LEAST(1000, GREATEST(#{limit} * 4, 80))
+        )
+        SELECT a.id,c.doc_id,c.kb_id,<include refid="displayContent"/> AS content,
+               d.doc_name,d.file_type,a.distance,c.source_locators::text AS source_locators
+        <include refid="scope"/>
+        JOIN ann a ON a.id=c.id AND a.collection_name=kb.collection_name
+        WHERE <include refid="eligible"/> AND kb.vector_enabled=TRUE AND c.chunk_type&lt;&gt;'parent_text'
+          AND a.metadata->>'doc_id'=d.id AND a.content=c.content
+        ORDER BY a.distance,a.id LIMIT #{limit}
+    </select>
+    <select id="searchVectorsExact" resultMap="vectorHit">
         WITH eligible AS MATERIALIZED (
             SELECT v.id,c.doc_id,c.kb_id,<include refid="displayContent"/> AS content,
                    c.source_locators::text AS source_locators,v.embedding,d.doc_name,d.file_type
@@ -38,6 +55,20 @@
         )
         SELECT id,doc_id,kb_id,content,doc_name,file_type,source_locators,embedding &lt;=> CAST(#{vector} AS vector) AS distance
         FROM eligible ORDER BY distance,id LIMIT #{limit}
+    </select>
+    <select id="hasAtLeastCollectionVectors" resultType="boolean">
+        SELECT count(*) >= #{threshold} FROM (
+            SELECT 1 FROM t_knowledge_vector
+            WHERE collection_name=#{collectionName} AND embedding IS NOT NULL
+            LIMIT #{threshold}
+        ) sampled
+    </select>
+    <select id="supportsHnswIterativeScan" resultType="boolean">
+        SELECT CAST('[0]' AS vector) IS NOT NULL
+           AND EXISTS (SELECT 1 FROM pg_settings WHERE name='hnsw.iterative_scan')
+    </select>
+    <select id="enableHnswIterativeScan" resultType="string">
+        SELECT set_config('hnsw.iterative_scan','relaxed_order',true)
     </select>
     <resultMap id="termDocFreq" type="com.documind.kb.dao.mapper.KnowledgeChunkMapper$TermDocFreq">
         <constructor>

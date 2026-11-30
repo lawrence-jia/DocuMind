@@ -5,10 +5,12 @@ import com.documind.kb.dao.mapper.KnowledgeChunkMapper;
 import com.documind.kb.service.KnowledgeVectorSearchService;
 import com.documind.repository.vector.config.RagVectorProperties;
 
-import lombok.RequiredArgsConstructor;
-
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.util.List;
 import java.util.StringJoiner;
@@ -16,16 +18,68 @@ import java.util.StringJoiner;
 /**
  * pgvector 检索的业务过滤：向量保留不等于允许返回，业务表是启停状态的唯一来源。
  *
- * <p>当前使用 MATERIALIZED CTE 先筛出有效集合，再精确计算余弦距离并取 TopK， 避免 HNSW 先取有限候选、过滤后不足 TopK 的问题。代价是此基线不走 HNSW
- * 近似排序， 大规模数据后续需要测量并引入带充分候选/回退机制的 ANN 路径，不能为了性能省略过滤。 查询遵循 PostgreSQL
- * 语句快照；禁用提交后的新查询会过滤，已开始的查询不被追溯取消。
+ * <p>检索采用两阶段路径以兼顾 HNSW 索引性能与业务过滤正确性：先在内层单表 {@code ann} CTE 按 {@code collection_name}
+ * 获取有序 ANN 候选（在 pgvector 0.8+ 只读事务中开启 {@code hnsw.iterative_scan=relaxed_order} 避免 {@code ef_search}
+ * 提前截断），再在外层关联文档/分块/知识库业务表完成启停与祖先约束过滤及展示正文拼接；当集合向量达到候选上限且后过滤导致不足
+ * {@code topK} 时，自动回退至 {@code MATERIALIZED} 精确路径兜底，避免召回坍塌。
+ * 查询遵循 PostgreSQL 语句快照；禁用提交后的新查询会过滤，已开始的查询不被追溯取消。
  */
 @Service
-@RequiredArgsConstructor
 @ConditionalOnProperty(name = "rag.vector.type", havingValue = "pg", matchIfMissing = true)
 public class PgKnowledgeVectorSearchService implements KnowledgeVectorSearchService {
+    private static final int ANN_MIN_CANDIDATES = 80;
+    private static final int ANN_CANDIDATE_MULTIPLIER = 4;
+    private static final int ANN_MAX_CANDIDATES = 1000;
+
     private final KnowledgeChunkMapper chunks;
     private final RagVectorProperties vectorProperties;
+    private final TransactionTemplate readTransaction;
+    private volatile Boolean iterativeScanSupported;
+
+    @Autowired
+    public PgKnowledgeVectorSearchService(
+            KnowledgeChunkMapper chunks,
+            RagVectorProperties vectorProperties,
+            ObjectProvider<PlatformTransactionManager> transactionManagerProvider) {
+        this(
+                chunks,
+                vectorProperties,
+                readOnlyTemplate(
+                        transactionManagerProvider == null
+                                ? null
+                                : transactionManagerProvider.getIfAvailable()));
+    }
+
+    public PgKnowledgeVectorSearchService(
+            KnowledgeChunkMapper chunks, RagVectorProperties vectorProperties) {
+        this(chunks, vectorProperties, (TransactionTemplate) null);
+    }
+
+    public PgKnowledgeVectorSearchService(
+            KnowledgeChunkMapper chunks,
+            RagVectorProperties vectorProperties,
+            PlatformTransactionManager transactionManager) {
+        this(chunks, vectorProperties, readOnlyTemplate(transactionManager));
+    }
+
+    private PgKnowledgeVectorSearchService(
+            KnowledgeChunkMapper chunks,
+            RagVectorProperties vectorProperties,
+            TransactionTemplate readTransaction) {
+        this.chunks = chunks;
+        this.vectorProperties = vectorProperties;
+        this.readTransaction = readTransaction;
+    }
+
+    private static TransactionTemplate readOnlyTemplate(
+            PlatformTransactionManager transactionManager) {
+        if (transactionManager == null) {
+            return null;
+        }
+        TransactionTemplate template = new TransactionTemplate(transactionManager);
+        template.setReadOnly(true);
+        return template;
+    }
 
     @Override
     public List<Hit> searchKeywords(String collectionName, String question, int topK) {
@@ -333,20 +387,65 @@ public class PgKnowledgeVectorSearchService implements KnowledgeVectorSearchServ
         }
         if (!nonzero) throw new ClientException("余弦检索不接受零向量");
 
-        // 节点 3: 数据库内联执行 MATERIALIZED CTE 联合业务表过滤与向量距离排序
-        // 先在 CTE 内部筛除已删除/已禁用的知识库、文档与切片，再计算余弦距离 (<=>) 取 TopK，杜绝召回坍塌
-        return chunks.searchVectors(collectionName, literal.toString(), topK).stream()
-                .map(
-                        row ->
-                                new Hit(
-                                        row.id(),
-                                        row.docId(),
-                                        row.kbId(),
-                                        row.content(),
-                                        row.distance(),
-                                        row.docName(),
-                                        row.fileType(),
-                                        locators(row.sourceLocators())))
-                .toList();
+        // 节点 3: 先经单表 ann CTE 走 HNSW / collection 索引取有序候选，再关联业务表过滤并拼接展示正文；
+        // 若集合向量达到候选上限且后过滤导致不足 topK，则自动回退 MATERIALIZED 精确路径兜底，避免召回坍塌
+        String vectorLiteral = literal.toString();
+        List<KnowledgeChunkMapper.VectorHit> rows =
+                readTransaction != null
+                        ? readTransaction.execute(
+                                status -> executeVectorSearch(collectionName, vectorLiteral, topK))
+                        : executeVectorSearch(collectionName, vectorLiteral, topK);
+        if (rows == null || rows.isEmpty()) {
+            return List.of();
+        }
+        return rows.stream().map(this::toVectorHit).toList();
+    }
+
+    private List<KnowledgeChunkMapper.VectorHit> executeVectorSearch(
+            String collectionName, String vectorLiteral, int topK) {
+        if (readTransaction != null && supportsHnswIterativeScan()) {
+            chunks.enableHnswIterativeScan();
+        }
+        List<KnowledgeChunkMapper.VectorHit> rows =
+                chunks.searchVectors(collectionName, vectorLiteral, topK);
+        int candidateLimit = annCandidateLimit(topK);
+        if ((rows == null ? 0 : rows.size()) < topK
+                && chunks.hasAtLeastCollectionVectors(collectionName, candidateLimit)) {
+            return chunks.searchVectorsExact(collectionName, vectorLiteral, topK);
+        }
+        return rows;
+    }
+
+    private boolean supportsHnswIterativeScan() {
+        Boolean cached = iterativeScanSupported;
+        if (cached != null) {
+            return cached;
+        }
+        boolean supported;
+        try {
+            supported = chunks.supportsHnswIterativeScan();
+        } catch (RuntimeException ignored) {
+            supported = false;
+        }
+        iterativeScanSupported = supported;
+        return supported;
+    }
+
+    private static int annCandidateLimit(int topK) {
+        return Math.min(
+                ANN_MAX_CANDIDATES,
+                Math.max(topK * ANN_CANDIDATE_MULTIPLIER, ANN_MIN_CANDIDATES));
+    }
+
+    private Hit toVectorHit(KnowledgeChunkMapper.VectorHit row) {
+        return new Hit(
+                row.id(),
+                row.docId(),
+                row.kbId(),
+                row.content(),
+                row.distance(),
+                row.docName(),
+                row.fileType(),
+                locators(row.sourceLocators()));
     }
 }

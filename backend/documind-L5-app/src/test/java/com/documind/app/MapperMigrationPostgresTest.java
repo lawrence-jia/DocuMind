@@ -1300,4 +1300,61 @@ VALUES ('doc','kb','doc','current','txt','u')
         assertTrue(search.searchWikiSources("adaptive", "atlas", 10).isEmpty());
     }
 
+    @Test
+    void vectorSearchRecoversViaExactFallbackWhenTopAnnCandidatesAreFilteredOut() {
+        adaptiveFixture();
+        String queryVec = "[1" + ",0".repeat(767) + "]";
+        // Fill the entire 80-candidate ANN window with closer vectors belonging to disabled chunks.
+        String closerVec = "[" + String.format("%.4f", 0.99f) + ",0".repeat(767) + "]";
+        for (int i = 0; i < 85; i++) {
+            String id = "disabled-" + i;
+            var row =
+                    com.documind.kb.dao.entity.KnowledgeChunkDO.builder()
+                            .id(id)
+                            .kbId("adaptive-kb")
+                            .docId("adaptive-doc")
+                            .content("disabled candidate " + i)
+                            .contextHeader("")
+                            .contentHash(cn.hutool.crypto.SecureUtil.sha256("disabled-" + i))
+                            .chunkType("text")
+                            .chunkIndex(i)
+                            .enabled(0)
+                            .parseVersion(1L)
+                            .createdBy("u")
+                            .build();
+            mappers.getMapper(KnowledgeChunkMapper.class).insert(row);
+            jdbc.update(
+                    "INSERT INTO t_knowledge_vector(id,collection_name,content,metadata,embedding)"
+                        + " VALUES (?,?,?,'{\"doc_id\":\"adaptive-doc\"}',?::vector)",
+                    id,
+                    "adaptive",
+                    "disabled candidate " + i,
+                    closerVec);
+        }
+        // Further enabled chunks sit outside the top-80 disabled cluster.
+        adaptiveChunk("enabled-target-1", "text", "surviving knowledge evidence one", null, 200);
+        adaptiveChunk("enabled-target-2", "text", "surviving knowledge evidence two", null, 201);
+        String fartherVec = "[0.5,0.5" + ",0".repeat(766) + "]";
+        jdbc.update(
+                "INSERT INTO t_knowledge_vector(id,collection_name,content,metadata,embedding)"
+                    + " SELECT id,'adaptive',content,'{\"doc_id\":\"adaptive-doc\"}',?::vector FROM t_knowledge_chunk"
+                    + " WHERE id IN ('enabled-target-1','enabled-target-2')",
+                fartherVec);
+
+        var search =
+                new com.documind.kb.service.impl.PgKnowledgeVectorSearchService(
+                        mappers.getMapper(KnowledgeChunkMapper.class),
+                        new com.documind.repository.vector.config.RagVectorProperties(),
+                        transactions);
+        float[] query = new float[768];
+        query[0] = 1.0f;
+        var hits = search.search("adaptive", query, 2);
+        assertEquals(2, hits.size());
+        assertEquals(
+                java.util.Set.of("enabled-target-1", "enabled-target-2"),
+                hits.stream()
+                        .map(com.documind.kb.service.KnowledgeVectorSearchService.Hit::chunkId)
+                        .collect(java.util.stream.Collectors.toSet()));
+    }
+
 }

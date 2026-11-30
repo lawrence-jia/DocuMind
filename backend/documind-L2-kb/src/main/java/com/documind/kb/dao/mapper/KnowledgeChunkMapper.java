@@ -15,6 +15,16 @@ public interface KnowledgeChunkMapper extends BaseMapper<KnowledgeChunkDO> {
     List<VectorHit> searchVectors(@Param("collectionName") String collectionName,
                                   @Param("vector") String vector, @Param("limit") int limit);
 
+    List<VectorHit> searchVectorsExact(@Param("collectionName") String collectionName,
+                                       @Param("vector") String vector, @Param("limit") int limit);
+
+    boolean hasAtLeastCollectionVectors(@Param("collectionName") String collectionName,
+                                        @Param("threshold") int threshold);
+
+    boolean supportsHnswIterativeScan();
+
+    String enableHnswIterativeScan();
+
     List<VectorHit> searchKeywords(@Param("collectionName") String collectionName,@Param("question") String question,@Param("limit") int limit);
     List<VectorHit> searchKeywordByTerm(
             @Param("collectionName") String collectionName,
