@@ -1,5 +1,4 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { useNavigate } from "react-router-dom";
 import { Activity, Clock3, RefreshCw, Search, TrendingUp } from "lucide-react";
 import { toast } from "sonner";
 
@@ -31,7 +30,6 @@ const formatDurationMetric = (duration: number | null): DurationMetric => {
 };
 
 export function RagTracePage() {
-  const navigate = useNavigate();
   const runsRequestRef = useRef(0);
   const [traceIdFilter, setTraceIdFilter] = useState("");
   const [queryTraceId, setQueryTraceId] = useState("");
@@ -93,7 +91,6 @@ export function RagTracePage() {
       : null;
     const successRate = runs.length ? Math.round((successCount / runs.length) * 1000) / 10 : 0;
     return {
-      totalRuns: pageData?.total ?? runs.length,
       successCount,
       failedCount,
       runningCount,
@@ -101,7 +98,7 @@ export function RagTracePage() {
       avgTtft,
       successRate
     };
-  }, [runs, pageData?.total]);
+  }, [runs]);
 
   const current = pageData?.current || pageNo;
   const pages = pageData?.pages || 1;
@@ -155,7 +152,7 @@ export function RagTracePage() {
           <div>
             <h1 className="admin-page-title">链路追踪</h1>
             <p className="admin-page-subtitle">
-              独立列表页聚焦运行检索，点击任意运行记录进入详情页分析慢节点与失败节点
+              点击问题或记录行，查看耗时最长的节点和失败原因。
             </p>
           </div>
           <div className="admin-page-actions">
@@ -176,6 +173,16 @@ export function RagTracePage() {
           </div>
         </div>
 
+        <RunsTable
+          runs={runs}
+          loading={loading}
+          current={current}
+          pages={pages}
+          total={total}
+          onPrevPage={() => setPageNo((prev) => Math.max(1, prev - 1))}
+          onNextPage={() => setPageNo((prev) => prev + 1)}
+        />
+
         <section className="trace-list-stat-section">
           <div className="trace-list-stat-caption">
             <span className="trace-list-stat-caption-label">当前页统计</span>
@@ -195,16 +202,6 @@ export function RagTracePage() {
           </div>
         </section>
 
-        <RunsTable
-          runs={runs}
-          loading={loading}
-          current={current}
-          pages={pages}
-          total={total}
-          onOpenRun={(traceId) => navigate(`/admin/traces/${encodeURIComponent(traceId)}`)}
-          onPrevPage={() => setPageNo((prev) => Math.max(1, prev - 1))}
-          onNextPage={() => setPageNo((prev) => prev + 1)}
-        />
       </div>
     </div>
   );
