@@ -41,7 +41,7 @@ public interface RagTraceMapper {
                                @Param("taskId") String taskId,
                                @Param("status") String status,
                                @Param("limit") int limit,
-                               @Param("offset") int offset);
+                               @Param("offset") long offset);
 
     RunRow selectRunByTraceId(@Param("traceId") String traceId);
 

@@ -16,10 +16,14 @@ import com.documind.kb.dao.mapper.KnowledgeFileCleanupMapper;
 import com.documind.kb.schedule.KnowledgeFileCleanupService;
 import com.documind.rag.dao.mapper.RagHistoryMapper;
 import com.documind.rag.history.RagHistoryStore;
+import com.documind.rag.trace.RagTraceMapper;
+import com.documind.rag.trace.RagTraceQueryService;
+import com.documind.rag.trace.RagTraceRecorder;
 import com.documind.repository.audit.dao.mapper.BizChangeLogMapper;
 import com.documind.repository.storage.FileStorageService;
 import com.documind.repository.storage.config.RagStorageProperties;
 import com.documind.repository.storage.spi.ObjectStorageClient;
+import com.fasterxml.jackson.databind.ObjectMapper;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -35,6 +39,7 @@ import org.springframework.jdbc.datasource.init.ResourceDatabasePopulator;
 import java.time.Duration;
 import java.util.Date;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 @EnabledIfEnvironmentVariable(named = "DOCUMIND_TEST_JDBC_URL", matches = ".+")
@@ -93,6 +98,29 @@ class MapperMigrationPostgresTest {
     @AfterEach
     void cleanup() {
         if (admin != null) admin.execute("DROP SCHEMA IF EXISTS " + schema + " CASCADE");
+    }
+
+    @Test
+    void ragTraceCanBeReadWhileRunningAndAfterCancellation() {
+        var mapper = mappers.getMapper(RagTraceMapper.class);
+        var json = new ObjectMapper();
+        var trace = new RagTraceRecorder(mapper, json).session("conv", "task", "user", "问题");
+        var queries = new RagTraceQueryService(mapper, json);
+        trace.start();
+        trace.startStage("RETRIEVAL", "混合检索与重排", "RagRetrievalService", "retrieveRouted", Map.of());
+
+        var running = queries.pageRuns(1, 10, null, "conv", "task", "running").records().get(0);
+        var liveNodes = queries.detail(running.traceId()).nodes();
+        assertEquals(List.of("ROOT", "RETRIEVAL"), liveNodes.stream().map(node -> node.nodeType()).toList());
+        assertEquals("RUNNING", liveNodes.get(1).status());
+
+        trace.finish("CANCELLED", null, 0);
+        var finished = queries.detail(running.traceId());
+        assertEquals("问题", finished.run().question());
+        assertEquals("FAILED", finished.run().status());
+        assertEquals("任务已取消", finished.nodes().get(1).errorMessage());
+        assertEquals(1, queries.pageRuns(1, 10, running.traceId(), null, null, "failed").total());
+        assertTrue(queries.pageRuns(Integer.MAX_VALUE, 10, null, null, null, null).records().isEmpty());
     }
 
     private final java.util.Map<String, byte[]> resourceObjects =

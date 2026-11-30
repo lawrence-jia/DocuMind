@@ -21,6 +21,7 @@ import {
 import { getErrorMessage } from "@/utils/error";
 import {
   formatDuration,
+  isTraceStage,
   normalizeStatus,
   prettifyNodeName,
   resolveNodeDuration,
@@ -201,7 +202,7 @@ function BriefDialog({ run, onClose, onOpenDetail }: BriefDialogProps) {
     }
   };
 
-  const stats = nodes ? computeBriefStats(nodes) : null;
+  const stats = nodes ? computeBriefStats(nodes.filter(isTraceStage)) : null;
 
   return (
     <Dialog open onOpenChange={(open) => !open && onClose()}>

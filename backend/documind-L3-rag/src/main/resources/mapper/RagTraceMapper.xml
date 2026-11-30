@@ -42,13 +42,13 @@
     <sql id="runFilters">
         r.deleted = 0
         <if test="traceId != null and traceId != ''">
-            AND TRIM(r.trace_id) = #{traceId}
+            AND r.trace_id = #{traceId}
         </if>
         <if test="conversationId != null and conversationId != ''">
-            AND TRIM(r.conversation_id) = #{conversationId}
+            AND r.conversation_id = #{conversationId}
         </if>
         <if test="taskId != null and taskId != ''">
-            AND TRIM(r.task_id) = #{taskId}
+            AND r.task_id = #{taskId}
         </if>
         <if test="status != null and status != ''">
             AND UPPER(r.status) = UPPER(#{status})
@@ -123,8 +123,7 @@
         SELECT <include refid="runColumns"/>
         FROM t_rag_trace_run r
         LEFT JOIN t_user u ON u.id = r.user_id
-        WHERE r.deleted = 0 AND TRIM(r.trace_id) = #{traceId}
-        LIMIT 1
+        WHERE r.deleted = 0 AND r.trace_id = #{traceId}
     </select>
 
     <select id="selectNodesByTraceId" resultMap="nodeRow">

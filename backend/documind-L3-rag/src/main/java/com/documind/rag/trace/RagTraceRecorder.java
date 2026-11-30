@@ -1,221 +1,174 @@
 package com.documind.rag.trace;
 
 import cn.hutool.core.util.IdUtil;
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 
 import java.time.LocalDateTime;
 import java.util.LinkedHashMap;
 import java.util.Map;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.TimeUnit;
 
-/**
- * RAG 链路追踪记录器。
- *
- * <p>设计原则：追踪是「尽力而为」的旁路能力，任何持久化异常都只记录日志，
- * 绝不向问答主流程抛出，避免影响用户实际使用。
- */
-@Service
 @Slf4j
+@Service
+@RequiredArgsConstructor
 public class RagTraceRecorder {
 
-    private static final int MAX_ERROR_CHARS = 1000;
-    private static final int MAX_NODE_TYPE_CHARS = 16;
     private static final int MAX_QUESTION_CHARS = 500;
+    private static final int MAX_ERROR_CHARS = 1000;
 
     private final RagTraceMapper mapper;
     private final ObjectMapper json;
 
-    public RagTraceRecorder(RagTraceMapper mapper, ObjectMapper json) {
-        this.mapper = mapper;
-        this.json = json;
+    public TraceSession session(String conversationId, String taskId, String userId, String question) {
+        return new TraceSession(conversationId, taskId, userId, question);
     }
 
-    /**
-     * 开启一次链路运行，并立即写入 ROOT 节点。
-     *
-     * @return 永不返回 null；即使持久化失败也返回可用会话，便于上层无感调用
-     */
-    public TraceSession startRun(String traceName, String entryMethod, String conversationId,
-                                 String taskId, String userId, String question,
-                                 Map<String, Object> extra) {
-        String traceId = IdUtil.getSnowflakeNextIdStr();
-        String runId = IdUtil.getSnowflakeNextIdStr();
-        String rootNodeId = IdUtil.getSnowflakeNextIdStr();
-        long startMillis = System.currentTimeMillis();
-        LocalDateTime startTime = LocalDateTime.now();
-
-        Map<String, Object> runExtra = new LinkedHashMap<>();
-        if (question != null) runExtra.put("question", truncate(question, MAX_QUESTION_CHARS));
-        if (extra != null) runExtra.putAll(extra);
-
-        TraceSession session = new TraceSession(traceId, runId, rootNodeId, startMillis, startTime, runExtra);
-
-        try {
-            mapper.insertRun(new RagTraceMapper.RunInsert(runId, traceId,
-                    truncate(traceName, 128), truncate(entryMethod, 256),
-                    conversationId, taskId, userId, "RUNNING", startTime, writeJson(runExtra)));
-        } catch (RuntimeException failure) {
-            log.warn("RAG trace {} run could not be persisted ({})", traceId, failure.getClass().getSimpleName());
-        }
-
-        try {
-            mapper.insertNode(new RagTraceMapper.NodeInsert(rootNodeId, traceId,
-                    rootNodeId, null, 0, "ROOT", "RAG Chat Pipeline", "RagChatService", "run",
-                    "RUNNING", startTime, null, null, writeJson(Map.of())));
-        } catch (RuntimeException failure) {
-            log.warn("RAG trace {} root node could not be persisted ({})", traceId, failure.getClass().getSimpleName());
-        }
-
-        return session;
-    }
-
+    /** 阶段由问答线程顺序记录，取消和超时也可以结束链路。 */
     public final class TraceSession {
-        private final String traceId;
-        private final String runId;
-        private final String rootNodeId;
-        private final long startMillis;
-        private final LocalDateTime startTime;
+        private final String conversationId;
+        private final String taskId;
+        private final String userId;
         private final Map<String, Object> runExtra;
-        private final Map<String, Long> nodeStarts = new ConcurrentHashMap<>();
-        private final Map<String, Map<String, Object>> nodeExtras = new ConcurrentHashMap<>();
-        private final AtomicBoolean finished = new AtomicBoolean();
+        private String traceId;
+        private String rootNodeId;
+        private Timing runStart;
+        private Stage activeStage;
         private volatile Long ttftMs;
+        private boolean recording;
+        private boolean finished;
 
-        private TraceSession(String traceId, String runId, String rootNodeId, long startMillis,
-                             LocalDateTime startTime, Map<String, Object> runExtra) {
-            this.traceId = traceId;
-            this.runId = runId;
-            this.rootNodeId = rootNodeId;
-            this.startMillis = startMillis;
-            this.startTime = startTime;
-            this.runExtra = runExtra;
-            nodeStarts.put(rootNodeId, startMillis);
-            nodeExtras.put(rootNodeId, new LinkedHashMap<>());
+        private TraceSession(String conversationId, String taskId, String userId, String question) {
+            this.conversationId = conversationId;
+            this.taskId = taskId;
+            this.userId = userId;
+            this.runExtra = new LinkedHashMap<>();
+            if (question != null) runExtra.put("question", truncate(question, MAX_QUESTION_CHARS));
         }
 
-        public String traceId() {
-            return traceId;
+        public synchronized void start() {
+            if (finished) return;
+            runStart = Timing.now();
+            traceId = IdUtil.getSnowflakeNextIdStr();
+            recording = persist("insert run", () -> mapper.insertRun(new RagTraceMapper.RunInsert(
+                    traceId, traceId, "rag_chat", "RagChatService.run",
+                    conversationId, taskId, userId, "RUNNING", runStart.time(), writeJson(runExtra))));
+            if (!recording) return;
+
+            String rootId = IdUtil.getSnowflakeNextIdStr();
+            if (persist("insert root", () -> mapper.insertNode(new RagTraceMapper.NodeInsert(
+                    rootId, traceId, rootId, null, 0, "ROOT", "RAG Chat Pipeline", "RagChatService", "run",
+                    "RUNNING", runStart.time(), null, null, "{}")))) {
+                rootNodeId = rootId;
+            }
         }
 
-        public String rootNodeId() {
-            return rootNodeId;
-        }
-
-        public boolean isFinished() {
-            return finished.get();
-        }
-
-        /**
-         * 记录一个阶段节点开始。
-         *
-         * @return 节点 ID；追踪不可用时也返回 ID，便于后续 finishNode 调用
-         */
-        public String startNode(String parentNodeId, int depth, String nodeType, String nodeName,
-                                String className, String methodName, Map<String, Object> extra) {
+        public synchronized void startStage(String type, String name, String className, String methodName,
+                                            Map<String, Object> extra) {
+            if (!recording || finished) return;
             String nodeId = IdUtil.getSnowflakeNextIdStr();
-            long now = System.currentTimeMillis();
-            Map<String, Object> nodeExtra = new LinkedHashMap<>();
-            if (extra != null) nodeExtra.putAll(extra);
-            nodeStarts.put(nodeId, now);
-            nodeExtras.put(nodeId, nodeExtra);
-            try {
-                // 主键与 node_id 保持一致，finishNode 才能按同一标识回写。
-                mapper.insertNode(new RagTraceMapper.NodeInsert(nodeId, traceId,
-                        nodeId, parentNodeId == null ? rootNodeId : parentNodeId, depth,
-                        truncate(nodeType, MAX_NODE_TYPE_CHARS), truncate(nodeName, 128),
-                        truncate(className, 256), truncate(methodName, 128), "RUNNING",
-                        LocalDateTime.now(), null, null, writeJson(nodeExtra)));
-            } catch (RuntimeException failure) {
-                log.debug("RAG trace {} node {} could not be persisted ({})", traceId, nodeType,
-                        failure.getClass().getSimpleName());
-            }
-            return nodeId;
-        }
-
-        public void finishNode(String nodeId, String status, String errorMessage, Map<String, Object> extra) {
-            if (nodeId == null) return;
-            Long started = nodeStarts.remove(nodeId);
-            Map<String, Object> merged = new LinkedHashMap<>();
-            Map<String, Object> startExtra = nodeExtras.remove(nodeId);
-            if (startExtra != null) merged.putAll(startExtra);
-            if (extra != null) merged.putAll(extra);
-            long endMillis = System.currentTimeMillis();
-            Long duration = started == null ? null : Math.max(0L, endMillis - started);
-            try {
-                mapper.finishNode(nodeId, normalizeStatus(status), truncate(errorMessage, MAX_ERROR_CHARS),
-                        LocalDateTime.now(), duration, writeJson(merged));
-            } catch (RuntimeException failure) {
-                log.debug("RAG trace {} node {} could not be finished ({})", traceId, nodeId,
-                        failure.getClass().getSimpleName());
+            Timing start = Timing.now();
+            if (persist("insert " + type, () -> mapper.insertNode(new RagTraceMapper.NodeInsert(
+                    nodeId, traceId, nodeId, rootNodeId, 1, type, name, className, methodName,
+                    "RUNNING", start.time(), null, null, writeJson(extra))))) {
+                activeStage = new Stage(nodeId, start, extra);
             }
         }
 
-        /** 记录首个正文 Token 的到达时间（相对链路开始），仅首次生效。 */
+        public synchronized void completeStage(Map<String, Object> extra) {
+            finishStage("SUCCESS", null, extra, Timing.now());
+        }
+
+        public synchronized void failStage(String error) {
+            finishStage("FAILED", error, Map.of(), Timing.now());
+        }
+
+        private void finishStage(String status, String error, Map<String, Object> extra, Timing end) {
+            Stage stage = activeStage;
+            if (stage == null) return;
+            activeStage = null;
+            var merged = new LinkedHashMap<>(stage.extra());
+            merged.putAll(extra);
+            persist("finish stage", () -> mapper.finishNode(stage.id(), status, error, end.time(),
+                    stage.start().elapsedMs(end.nanos()), writeJson(merged)));
+        }
+
+        /** 由持有 SSE 输出锁的线程调用。 */
         public void markFirstToken() {
-            if (ttftMs != null) return;
-            synchronized (this) {
-                if (ttftMs == null) ttftMs = Math.max(0L, System.currentTimeMillis() - startMillis);
+            if (recording && ttftMs == null) {
+                ttftMs = runStart.elapsedMs(System.nanoTime());
             }
         }
 
-        /** 结束链路；重复调用幂等。 */
-        public void finish(String status, String errorMessage, Map<String, Object> extra) {
-            if (!finished.compareAndSet(false, true)) return;
-            String finalStatus = normalizeStatus(status);
-            String finalError = truncate(errorMessage, MAX_ERROR_CHARS);
+        public synchronized void finish(String taskStatus, String error, int answerChars) {
+            if (finished) return;
+            finished = true;
+            if (!recording) return;
 
-            // ROOT 节点与本次运行同生命周期。
-            finishNode(rootNodeId, finalStatus, finalError, null);
+            Long firstTokenMs = ttftMs;
+            Timing end = Timing.now();
+            String status = "SUCCESS".equals(taskStatus) ? "SUCCESS" : "FAILED";
+            String message = "SUCCESS".equals(status) ? null : truncate(error, MAX_ERROR_CHARS);
+            if ("CANCELLED".equals(taskStatus) && message == null) message = "任务已取消";
+            finishStage("FAILED", message, Map.of(), end);
 
-            Long ttft = ttftMs;
-            if (ttft != null) {
-                // 首字延迟作为独立里程碑节点，写入失败不影响主流程。
-                try {
-                    LocalDateTime reached = startTime.plusNanos(ttft * 1_000_000L);
-                    String ttftNodeId = IdUtil.getSnowflakeNextIdStr();
-                    mapper.insertNode(new RagTraceMapper.NodeInsert(ttftNodeId, traceId,
-                            ttftNodeId, rootNodeId, 1, "USER_TTFT", "首字延迟",
-                            "RagChatService", "delta", "SUCCESS", startTime, reached, ttft,
-                            writeJson(Map.of("ttftMs", ttft))));
-                } catch (RuntimeException failure) {
-                    log.debug("RAG trace {} ttft milestone could not be persisted ({})", traceId,
-                            failure.getClass().getSimpleName());
-                }
+            long duration = runStart.elapsedMs(end.nanos());
+            String finalMessage = message;
+            if (rootNodeId != null) {
+                persist("finish root", () -> mapper.finishNode(rootNodeId, status, finalMessage,
+                        end.time(), duration, "{}"));
             }
 
-            Map<String, Object> merged = new LinkedHashMap<>(runExtra);
-            if (ttft != null) merged.put("ttftMs", ttft);
-            if (extra != null) merged.putAll(extra);
+            if (firstTokenMs != null) {
+                runExtra.put("ttftMs", firstTokenMs);
+                String id = IdUtil.getSnowflakeNextIdStr();
+                LocalDateTime reached = runStart.time().plusNanos(TimeUnit.MILLISECONDS.toNanos(firstTokenMs));
+                persist("insert first token", () -> mapper.insertNode(new RagTraceMapper.NodeInsert(
+                        id, traceId, id, rootNodeId, 1, "USER_TTFT", "首字延迟", "RagChatService", "delta",
+                        "SUCCESS", runStart.time(), reached, firstTokenMs, writeJson(Map.of("ttftMs", firstTokenMs)))));
+            }
 
-            long duration = Math.max(0L, System.currentTimeMillis() - startMillis);
+            runExtra.put("answerChars", answerChars);
+            persist("finish run", () -> mapper.finishRun(traceId, status, finalMessage,
+                    end.time(), duration, writeJson(runExtra)));
+        }
+
+        private boolean persist(String action, Runnable write) {
             try {
-                mapper.finishRun(runId, finalStatus, finalError, LocalDateTime.now(), duration, writeJson(merged));
+                write.run();
+                return true;
             } catch (RuntimeException failure) {
-                log.debug("RAG trace {} run could not be finished ({})", traceId,
-                        failure.getClass().getSimpleName());
+                log.warn("RAG trace {} {} failed ({})", traceId, action, failure.getClass().getSimpleName());
+                return false;
             }
         }
     }
 
-    private static String normalizeStatus(String status) {
-        return "SUCCESS".equalsIgnoreCase(status) ? "SUCCESS" : "FAILED";
+    private record Stage(String id, Timing start, Map<String, Object> extra) { }
+
+    private record Timing(LocalDateTime time, long nanos) {
+        static Timing now() {
+            return new Timing(LocalDateTime.now(), System.nanoTime());
+        }
+
+        long elapsedMs(long endNanos) {
+            return TimeUnit.NANOSECONDS.toMillis(endNanos - nanos);
+        }
     }
 
     private String writeJson(Map<String, Object> value) {
         try {
-            return json.writeValueAsString(value == null ? Map.of() : value);
-        } catch (Exception failure) {
+            return json.writeValueAsString(value);
+        } catch (JsonProcessingException failure) {
             return "{}";
         }
     }
 
     private static String truncate(String value, int max) {
-        if (value == null) return null;
-        int points = value.codePointCount(0, value.length());
-        if (points <= max) return value;
+        if (value == null || value.length() <= max || value.codePointCount(0, value.length()) <= max) return value;
         return value.substring(0, value.offsetByCodePoints(0, max));
     }
 }

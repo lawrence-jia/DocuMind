@@ -19,8 +19,8 @@ type DurationMetric = {
   unit: string;
 };
 
-const formatDurationMetric = (durationMs: number): DurationMetric => {
-  const duration = Number.isFinite(durationMs) && durationMs > 0 ? durationMs : 0;
+const formatDurationMetric = (duration: number | null): DurationMetric => {
+  if (duration == null) return { value: "—", unit: "" };
   if (duration < 1000) {
     return { value: `${Math.round(duration)}`, unit: "ms" };
   }
@@ -77,20 +77,20 @@ export function RagTracePage() {
 
   const traceStats = useMemo(() => {
     const durations = runs
-      .map((item) => Number(item.durationMs ?? 0))
-      .filter((value) => Number.isFinite(value) && value > 0);
+      .map((item) => item.durationMs)
+      .filter((value): value is number => value != null);
     const ttftValues = runs
-      .map((item) => Number(item.ttftMs ?? 0))
-      .filter((value) => Number.isFinite(value) && value > 0);
+      .map((item) => item.ttftMs)
+      .filter((value): value is number => value != null);
     const successCount = runs.filter((item) => normalizeStatus(item.status) === "success").length;
     const failedCount = runs.filter((item) => normalizeStatus(item.status) === "failed").length;
     const runningCount = runs.filter((item) => normalizeStatus(item.status) === "running").length;
     const avgDuration = durations.length
       ? Math.round(durations.reduce((sum, value) => sum + value, 0) / durations.length)
-      : 0;
+      : null;
     const avgTtft = ttftValues.length
       ? Math.round(ttftValues.reduce((sum, value) => sum + value, 0) / ttftValues.length)
-      : 0;
+      : null;
     const successRate = runs.length ? Math.round((successCount / runs.length) * 1000) / 10 : 0;
     return {
       totalRuns: pageData?.total ?? runs.length,
