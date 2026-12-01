@@ -318,7 +318,9 @@ public class RagRetrievalService {
             if (!seenIdx.add(row.index())) continue;
             var base = pool.get(row.index());
             double finalScore =
-                    crossHop ? row.score() : compositeScore(row.score(), base.score());
+                    crossHop
+                            ? 0.90 * row.score() + 0.10 * base.score()
+                            : compositeScore(row.score(), base.score());
             blended.add(new ScoredEvidence(base.evidence(), finalScore, row.score()));
         }
         // JEV 只返回部分候选时，补齐剩余候选（模型分记 0.0）确保 Top-K 预算不被截断
@@ -326,7 +328,8 @@ public class RagRetrievalService {
             for (int i = 0; i < pool.size(); i++) {
                 if (seenIdx.add(i)) {
                     var base = pool.get(i);
-                    double finalScore = crossHop ? 0.0 : compositeScore(0.0, base.score());
+                    double finalScore =
+                            crossHop ? 0.10 * base.score() : compositeScore(0.0, base.score());
                     blended.add(new ScoredEvidence(base.evidence(), finalScore, 0.0));
                 }
             }
@@ -475,7 +478,8 @@ public class RagRetrievalService {
 
     private record FallbackOutcome(List<ScoredEvidence> fused, Ranking ranking) {}
 
-    private boolean needsTable1Fallback(List<ScoredEvidence> fused, Ranking initialRanking) {
+    private boolean needsTable1Fallback(
+            List<String> questions, List<ScoredEvidence> fused, Ranking initialRanking) {
         double threshold = properties.getTermVectorFallbackThreshold();
         if (!properties.isTermVectorExpansionEnabled()
                 || termExpansion.isEmpty()
@@ -487,7 +491,18 @@ public class RagRetrievalService {
         }
         if (initialRanking.modelScored()) {
             double topModelScore = initialRanking.items().get(0).modelScore();
-            return !Double.isFinite(topModelScore) || topModelScore < threshold;
+            if (!Double.isFinite(topModelScore) || topModelScore < threshold) {
+                return true;
+            }
+            if (questions != null
+                    && questions.size() > 1
+                    && topModelScore < properties.getMultihopSkipThreshold()) {
+                double secondModelScore =
+                        initialRanking.items().size() < 2
+                                ? 0.0
+                                : initialRanking.items().get(1).modelScore();
+                return !Double.isFinite(secondModelScore) || secondModelScore < 0.30;
+            }
         }
         return false;
     }
@@ -501,7 +516,7 @@ public class RagRetrievalService {
             Ranking initialRanking,
             int resultLimit,
             BooleanSupplier cancelled) {
-        if (!needsTable1Fallback(fused, initialRanking)) {
+        if (!needsTable1Fallback(questionList, fused, initialRanking)) {
             return new FallbackOutcome(fused, initialRanking);
         }
         var existingChunkIds = new HashSet<String>(fused.size());

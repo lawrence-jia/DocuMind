@@ -163,6 +163,15 @@ public final class AutoTermAliasExtractor {
         }
     }
 
+    private static final java.util.Set<String> SHORT_ACRONYM_BLOCKLIST =
+            java.util.Set.of(
+                    "us", "uk", "eu", "in", "on", "to", "as", "is", "at", "or", "an", "by", "of",
+                    "it", "no", "so", "up", "do", "go", "we", "he", "me", "my", "be", "if", "am",
+                    "re");
+    private static final java.util.Set<String> LEAD_STOPWORDS =
+            java.util.Set.of(
+                    "please", "see", "use", "for", "the", "and", "with", "from", "that", "this");
+
     /**
      * Verifies whether {@code abbr} is a genuine acronym or numeronym (e.g. {@code K8s} ->
      * {@code Kubernetes}, {@code RAG} -> {@code Retrieval-Augmented Generation}) of {@code full}.
@@ -176,6 +185,9 @@ public final class AutoTermAliasExtractor {
         if (a.equals(f) || a.length() >= f.length()) {
             return false;
         }
+        if (SHORT_ACRONYM_BLOCKLIST.contains(a)) {
+            return false;
+        }
         // Check numeronym like k8s -> kubernetes, i18n -> internationalization
         Matcher num = NUMERONYM.matcher(a);
         if (num.matches() && !f.contains(" ")) {
@@ -187,15 +199,24 @@ public final class AutoTermAliasExtractor {
                     && f.length() == middleCount + 2;
         }
         // Check multi-word initials subsequence (e.g., RAG -> Retrieval-Augmented Generation)
-        String[] words = f.split("[\\s\\-]+");
-        if (words.length < 2) {
+        String[] rawWords = f.split("[\\s\\-]+");
+        var words = new ArrayList<String>(rawWords.length);
+        for (String w : rawWords) {
+            if (!w.isEmpty()) {
+                words.add(w);
+            }
+        }
+        if (words.size() < 2 || words.size() > a.length() + 2) {
+            return false;
+        }
+        if (LEAD_STOPWORDS.contains(words.get(0))) {
+            return false;
+        }
+        if (words.get(0).charAt(0) != a.charAt(0)) {
             return false;
         }
         int ai = 0;
         for (String w : words) {
-            if (w.isEmpty()) {
-                continue;
-            }
             if (ai < a.length() && w.charAt(0) == a.charAt(ai)) {
                 ai++;
             }

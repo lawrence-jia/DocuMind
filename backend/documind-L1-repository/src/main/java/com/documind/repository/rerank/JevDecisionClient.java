@@ -142,10 +142,15 @@ public class JevDecisionClient {
         return List.copyOf(ranked);
     }
 
+    private static final int MAX_OPENAI_CHAT_CANDIDATES = 90;
+
     private List<ConfiguredReranker.Rank> scoreWithOpenAiChat(
             String originalQuestion, List<Candidate> candidates, List<Evidence> previousEvidence) {
-        int batchSize = Math.max(1, Math.min(properties.getBatchSize(), 60));
-        var ranked = new ArrayList<ConfiguredReranker.Rank>(candidates.size());
+        int limit = Math.min(candidates.size(), MAX_OPENAI_CHAT_CANDIDATES);
+        int batchSize = Math.max(1, Math.min(properties.getBatchSize(), 30));
+        var ranked = new ArrayList<ConfiguredReranker.Rank>(limit);
+        int parsedCount = 0;
+        double maxScore = 0.0;
 
         String systemPrompt =
                 "You are a strict contextual evidence judge (JEV).\n"
@@ -158,8 +163,8 @@ public class JevDecisionClient {
                         + "Differentiate scores clearly so stronger evidence ranks higher.\n"
                         + "Return ONLY a valid JSON object: {\"scores\": {\"<index>\": <int 0-100>, ...}}.";
 
-        for (int offset = 0; offset < candidates.size(); offset += batchSize) {
-            int end = Math.min(candidates.size(), offset + batchSize);
+        for (int offset = 0; offset < limit; offset += batchSize) {
+            int end = Math.min(limit, offset + batchSize);
             StringBuilder userPrompt = new StringBuilder(4096);
             userPrompt.append("Original Question: ")
                     .append(originalQuestion == null ? "" : originalQuestion)
@@ -196,7 +201,7 @@ public class JevDecisionClient {
             var payload = new LinkedHashMap<String, Object>();
             payload.put("model", properties.getModel());
             payload.put("temperature", 0);
-            payload.put("max_tokens", Math.max(256, (end - offset) * 16));
+            payload.put("max_tokens", Math.max(512, (end - offset) * 24));
             payload.put("response_format", Map.of("type", "json_object"));
             if (properties.getReasoningEffort() != null && !properties.getReasoningEffort().isBlank()) {
                 payload.put("reasoning_effort", properties.getReasoningEffort().trim());
@@ -220,12 +225,19 @@ public class JevDecisionClient {
                     double raw = val.asDouble();
                     if (Double.isFinite(raw) && raw >= 0.0) {
                         score = raw > 1.0 ? Math.min(100.0, raw) / 100.0 : raw;
+                        parsedCount++;
+                        if (score > maxScore) {
+                            maxScore = score;
+                        }
                     }
                 }
                 ranked.add(new ConfiguredReranker.Rank(i, score));
             }
         }
 
+        if (parsedCount == 0 || maxScore <= 0.0) {
+            return List.of();
+        }
         ranked.sort(
                 Comparator.comparingDouble(ConfiguredReranker.Rank::score)
                         .reversed()

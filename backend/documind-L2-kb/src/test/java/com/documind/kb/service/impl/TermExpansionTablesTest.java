@@ -132,8 +132,14 @@ class TermExpansionTablesTest {
                                                 && m.targetTerm()
                                                         .equalsIgnoreCase("Large Language Model")));
 
-        // Verify false acronym check rejects unrelated sibling terms
+        // Verify false acronym check rejects unrelated sibling terms and dirty sentence fragments
         assertFalse(AutoTermAliasExtractor.isVerifiedAcronym("k3s", "Kubernetes"));
+        assertFalse(AutoTermAliasExtractor.isVerifiedAcronym("US", "please upload a signed W-9"));
+        assertTrue(
+                AutoTermAliasExtractor.extract(
+                                "Tax Form", List.of("Before payout, please upload a signed W-9 (US)."))
+                        .stream()
+                        .noneMatch(m -> "US".equalsIgnoreCase(m.sourceTerm())));
         assertTrue(AutoTermAliasExtractor.isVerifiedAcronym("k8s", "Kubernetes"));
         assertTrue(AutoTermAliasExtractor.isVerifiedAcronym("RAG", "Retrieval-Augmented Generation"));
     }
