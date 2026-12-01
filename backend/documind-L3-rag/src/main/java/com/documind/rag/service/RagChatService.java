@@ -10,6 +10,7 @@ import com.documind.rag.prompt.*;
 import com.documind.rag.retrieval.RagRetrievalService;
 import com.documind.rag.stream.RagEvents;
 import com.documind.rag.trace.RagTraceRecorder;
+import com.documind.rag.retrieval.RetrievalDiagnostics;
 import com.documind.repository.chat.*;
 import com.documind.repository.embedding.config.AiModelProperties;
 import jakarta.annotation.PreDestroy;
@@ -294,9 +295,32 @@ public class RagChatService {
                 trace.startStage("RETRIEVAL", "混合检索与重排", "RagRetrievalService",
                         "retrieveRouted", Map.of("kbIds", targets.stream()
                                 .map(RagRetrievalService.Target::kbId).toList()));
-                var result = retrieval.retrieveRouted(targets, () -> ended.get() || requested.get() != null);
+                var diagnostic =
+                        properties.isRetrievalDiagnosticsEnabled() && trace != null
+                                ? new RetrievalDiagnostics()
+                                : null;
+                java.util.function.BooleanSupplier cancelled =
+                        () -> ended.get() || requested.get() != null;
+                var result =
+                        diagnostic == null
+                                ? retrieval.retrieveRouted(targets, cancelled)
+                                : retrieval.retrieveRouted(
+                                        targets,
+                                        cancelled,
+                                        properties.getFeedbackKinds(),
+                                        null,
+                                        diagnostic);
                 if (ended.get() || requested.get() != null) return;
-                trace.completeStage(Map.of("evidenceCount", result.size()));
+                trace.completeStage(
+                        diagnostic == null
+                                ? Map.<String, Object>of("evidenceCount", result.size())
+                                : Map.<String, Object>of(
+                                        "evidenceCount",
+                                        result.size(),
+                                        "stages",
+                                        diagnostic.stages(),
+                                        "positions",
+                                        diagnostic.positions()));
                 if (result.isEmpty()) {
                     if(attachmentContext.present()){answerAttachments(attachmentContext,summary,historyMessages);return;}
                     delta("知识库暂无足够依据回答这个问题，请尝试补充资料或调整问题。");
@@ -311,8 +335,11 @@ public class RagChatService {
                         "build", Map.of("evidenceCount", result.size()));
                 var prepared = prompts.build(request.question(), result, summary, historyMessages, attachmentContext.text());
                 sources = prepared.citations();
-                trace.completeStage(Map.of("citationCount", prepared.citations().size(),
-                        "messageCount", prepared.messages().size()));
+                Map<String, Object> promptExtra = new LinkedHashMap<>();
+                promptExtra.put("citationCount", prepared.citations().size());
+                if (diagnostic != null) promptExtra.put("sent", prepared.citations());
+                promptExtra.put("messageCount", prepared.messages().size());
+                trace.completeStage(promptExtra);
 
                 // 【业务节点 6: 大模型流式推断与 SSE 实时输出】
                 // 调用 ChatClient 流式获取模型 Token 并通过 SseEmitter 实时推送前端打字机效果

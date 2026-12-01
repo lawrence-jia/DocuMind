@@ -110,6 +110,8 @@ ai:
         api-key: ${RERANK_API_KEY:}
         enabled: ${RERANK_ENABLED:false}
   chat:
+    feedback-kinds: ${DOCUMIND_FEEDBACK_KINDS:}
+    retrieval-diagnostics-enabled: ${DOCUMIND_RETRIEVAL_DIAGNOSTICS:false}
     default-model: ${CHAT_MODEL_ID:custom-chat}
     vision-model: ${CHAT_VISION_MODEL_ID:}
     candidates:

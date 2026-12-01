@@ -26,6 +26,7 @@ class RagFrameworkWiringTest {
         @Bean EmbeddingService embeddings() { return mock(EmbeddingService.class); }
         @Bean KnowledgeVectorSearchService search() { return mock(KnowledgeVectorSearchService.class); }
         @Bean ConfiguredReranker reranker() { return mock(ConfiguredReranker.class); }
+        @Bean RetrievalPatchService feedback() { return mock(RetrievalPatchService.class); }
         @Bean ObjectMapper json() { return new ObjectMapper(); }
     }
     @Test void skeletonWiresWithoutDatabaseBrokerOrFakeChatClient() {
