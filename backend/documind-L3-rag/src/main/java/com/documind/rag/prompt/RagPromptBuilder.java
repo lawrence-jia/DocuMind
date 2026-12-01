@@ -27,8 +27,8 @@ public class RagPromptBuilder {
             """;
 
     public RagPreparedPrompt build(String question, List<RagEvidence> evidenceItems,
-            String summary, List<ChatMessage> history, String instructions, String attachmentData) {
-        int inputLimit = properties.getMaxInputBytes() - instructions.getBytes(StandardCharsets.UTF_8).length - 512;
+            String summary, List<ChatMessage> history, String attachmentData) {
+        int inputLimit = properties.getMaxInputBytes() - 512;
         try {
             var sources = new ArrayList<RagCitation>();
             int remaining = properties.getMaxContextChars();
@@ -70,7 +70,7 @@ public class RagPromptBuilder {
                 }
                 historyChars += size;
             }
-            return new RagPreparedPrompt(List.of(new ChatMessage(ChatMessage.Role.SYSTEM, rules(attachmentData) + "\n管理员场景要求（不能覆盖以上证据和来源规则）：\n" + instructions),
+            return new RagPreparedPrompt(List.of(new ChatMessage(ChatMessage.Role.SYSTEM, rules(attachmentData)),
                     new ChatMessage(ChatMessage.Role.USER, userContent(question, selectedSummary, selectedHistory, sources)+attachmentData(attachmentData))), sources);
         } catch (JsonProcessingException e) { throw new IllegalStateException("引用序列化失败", e); }
     }

@@ -55,6 +55,7 @@ let knowledgeBasesVersion = 0;
 let stopTimer: ReturnType<typeof setTimeout> | undefined;
 let historyPollTimer: ReturnType<typeof setTimeout> | undefined;
 const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || "/api/documind").replace(/\/$/, "");
+const emptyKnowledgeScope = { selectedKnowledgeBaseIds: [] as string[], directChat: false };
 
 export function mapHistoryMessage(item: ConversationMessageVO): Message {
   return {
@@ -114,7 +115,7 @@ export const useChatStore = create<ChatState>((set, get) => {
     sessions: [], currentSessionId: null, sessionNavigation: null, clearSessionNavigation: () => set({ sessionNavigation: null }), messages: [], isLoading: false, sessionsLoaded: false,
     inputFocusKey: 0, isStreaming: false, isCreatingNew: false,
     streamTaskId: null, streamAbort: null, streamingMessageId: null,
-    cancelRequested: false, knowledgeBases: [], selectedKnowledgeBaseIds: [], directChat: false,
+    cancelRequested: false, knowledgeBases: [], ...emptyKnowledgeScope,
     knowledgeBasesLoading: false, knowledgeBasesError: null,
     fetchKnowledgeBases: async () => {
       const version = ++knowledgeBasesVersion;
@@ -135,7 +136,7 @@ export const useChatStore = create<ChatState>((set, get) => {
       if (selected.length >= 6 || !state.knowledgeBases.some(kb => String(kb.id) === id)) return state;
       return { selectedKnowledgeBaseIds: [...selected, id], directChat: false };
     }),
-    clearKnowledgeBases: () => set({ selectedKnowledgeBaseIds: [], directChat: false }),
+    clearKnowledgeBases: () => set(emptyKnowledgeScope),
     enableDirectChat: () => set({ selectedKnowledgeBaseIds: [], directChat: true }),
     fetchSessions: async () => {
       const version = ++sessionsVersion;
@@ -155,7 +156,7 @@ export const useChatStore = create<ChatState>((set, get) => {
     createSession: async () => {
       ++historyVersion;
       abortStream();
-      set({ currentSessionId: null, sessionNavigation: null, messages: [], isLoading: false, isCreatingNew: true });
+      set({ currentSessionId: null, sessionNavigation: null, messages: [], isLoading: false, isCreatingNew: true, ...emptyKnowledgeScope });
       return "";
     },
     deleteSession: async (sessionId) => {
@@ -164,7 +165,7 @@ export const useChatStore = create<ChatState>((set, get) => {
         if (get().currentSessionId === sessionId) {
           ++historyVersion;
           abortStream();
-          set({ currentSessionId: null, messages: [], isLoading: false });
+          set({ currentSessionId: null, messages: [], isLoading: false, ...emptyKnowledgeScope });
         }
         set((state) => ({ sessions: state.sessions.filter((session) => session.id !== sessionId) }));
         toast.success("删除成功");
@@ -180,10 +181,14 @@ export const useChatStore = create<ChatState>((set, get) => {
       } catch (error) { toast.error((error as Error).message || "重命名失败"); }
     },
     selectSession: async (sessionId) => {
-      if (!sessionId || (get().currentSessionId === sessionId && (get().messages.length > 0 || get().isLoading))) return;
+      const switching = get().currentSessionId !== sessionId;
+      if (!sessionId || (!switching && (get().messages.length > 0 || get().isLoading))) return;
       const version = ++historyVersion;
       abortStream();
-      set({ isLoading: true, currentSessionId: sessionId, sessionNavigation: null, messages: [], isCreatingNew: false });
+      set({
+        isLoading: true, currentSessionId: sessionId, sessionNavigation: null, messages: [], isCreatingNew: false,
+        ...(switching ? emptyKnowledgeScope : {})
+      });
       await refreshHistory(sessionId, version);
     },
     refreshCurrentSession: async () => {
@@ -199,7 +204,7 @@ export const useChatStore = create<ChatState>((set, get) => {
       ++sessionsVersion;
       ++knowledgeBasesVersion;
       abortStream();
-      set({ messages: [], currentSessionId: null, sessionNavigation: null, isLoading: false, knowledgeBases: [], selectedKnowledgeBaseIds: [], directChat: false, knowledgeBasesLoading: false });
+      set({ messages: [], currentSessionId: null, sessionNavigation: null, isLoading: false, knowledgeBases: [], knowledgeBasesLoading: false, ...emptyKnowledgeScope });
     },
     updateSessionTitle: (sessionId, title) => set((state) => ({ sessions: state.sessions.map((session) => session.id === sessionId ? { ...session, title } : session) })),
     sendMessage: async (content, attachments = []) => {
@@ -207,6 +212,10 @@ export const useChatStore = create<ChatState>((set, get) => {
       const trimmed = content.trim();
       const { selectedKnowledgeBaseIds, directChat, knowledgeBases, currentSessionId } = get();
       if (!trimmed || get().isStreaming || get().isLoading) return false;
+      if (!directChat && !selectedKnowledgeBaseIds.length && !attachments.length) {
+        toast.error("请选择知识库，或切换到直接对话");
+        return false;
+      }
       if (get().messages.some((message) => message.role === "assistant" && message.status === "streaming")) {
         toast.error("本会话仍有后台任务，请刷新状态或稍后再试");
         return false;

@@ -1,5 +1,0 @@
-# 合并到已有 rag 根节点下；不替换现有 chat/graph 配置。
-rag:
-  guidance:
-    enabled: ${RAG_GUIDANCE_ENABLED:true}
-    max-options: 6

@@ -7,8 +7,6 @@ import {
   ChevronsRight,
   ClipboardList,
   Database,
-  GitBranch,
-  Layers,
   LayoutDashboard,
   LogOut,
   Menu,
@@ -86,24 +84,6 @@ const menuGroups: MenuGroup[] = [
         icon: Share2
       },
       {
-        id: "intent",
-        path: "/admin/intent-tree",
-        label: "意图管理",
-        icon: Layers,
-        children: [
-          {
-            path: "/admin/intent-tree",
-            label: "意图树配置",
-            icon: GitBranch
-          },
-          {
-            path: "/admin/intent-list",
-            label: "意图列表",
-            icon: ClipboardList
-          }
-        ]
-      },
-      {
         id: "ingestion",
         path: "/admin/ingestion",
         label: "数据通道（未开放）",
@@ -161,8 +141,6 @@ const breadcrumbMap: Record<string, string> = {
   dashboard: "工作台概览",
   knowledge: "知识库管理",
   "knowledge-graph": "知识图谱",
-  "intent-tree": "意图树配置",
-  "intent-list": "意图列表",
   ingestion: "数据通道",
   traces: "链路追踪",
   "change-logs": "审计日志",
@@ -183,7 +161,7 @@ export function AdminLayout() {
   const closeMobile = useCallback(() => setMobileOpen(false), []);
   useDrawerFocus(mobileOpen, drawerRef, closeMobile);
   const [accountMode, setAccountMode] = useState<"profile" | "password" | "preferences" | null>(null);
-  const [openGroups, setOpenGroups] = useState<Record<string, boolean>>({ ingestion: true, intent: true });
+  const [openGroups, setOpenGroups] = useState<Record<string, boolean>>({ ingestion: true });
   const [kbQuery, setKbQuery] = useState("");
   const [kbOptions, setKbOptions] = useState<KnowledgeBase[]>([]);
   const [docOptions, setDocOptions] = useState<KnowledgeDocumentSearchItem[]>([]);
@@ -252,30 +230,10 @@ export function AdminLayout() {
     if (segments[0] !== "admin") return items;
     const section = segments[1];
     if (section) {
-      if (section === "intent-tree" || section === "intent-list") {
-        items.push({
-          label: "意图管理",
-          to: "/admin/intent-tree"
-        });
-        if (section === "intent-list" && segments.includes("edit")) {
-          items.push({
-            label: breadcrumbMap[section] || section,
-            to: "/admin/intent-list"
-          });
-          items.push({
-            label: "编辑节点"
-          });
-        } else {
-          items.push({
-            label: breadcrumbMap[section] || section
-          });
-        }
-      } else {
-        items.push({
-          label: breadcrumbMap[section] || section,
-          to: `/admin/${section}`
-        });
-      }
+      items.push({
+        label: breadcrumbMap[section] || section,
+        to: `/admin/${section}`
+      });
     }
 
     if (section === "ingestion") {
@@ -307,16 +265,9 @@ export function AdminLayout() {
   const showAvatar = Boolean(avatarUrl);
   const roleLabel = user?.role === "admin" ? "管理员" : "成员";
   const isIngestionActive = location.pathname.startsWith("/admin/ingestion");
-  const isIntentActive =
-    location.pathname.startsWith("/admin/intent-tree") || location.pathname.startsWith("/admin/intent-list");
-
   useEffect(() => {
-    setOpenGroups((prev) => ({
-      ...prev,
-      ingestion: prev.ingestion || isIngestionActive,
-      intent: prev.intent || isIntentActive
-    }));
-  }, [isIngestionActive, isIntentActive]);
+    if (isIngestionActive) setOpenGroups((prev) => ({ ...prev, ingestion: true }));
+  }, [isIngestionActive]);
 
   const handleSearchSelect = (kb: KnowledgeBase) => {
     searchInputRef.current?.blur();

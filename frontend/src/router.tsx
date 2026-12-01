@@ -16,9 +16,6 @@ import { KnowledgeGraphPage } from "@/pages/admin/knowledge-graph/KnowledgeGraph
 import { BizChangeLogPage } from "@/pages/admin/change-logs/BizChangeLogPage";
 import { RagTracePage } from "@/pages/admin/traces/RagTracePage";
 import { RagTraceDetailPage } from "@/pages/admin/traces/RagTraceDetailPage";
-import { IntentTreePage } from "@/pages/admin/intent-tree/IntentTreePage";
-import { IntentListPage } from "@/pages/admin/intent-tree/IntentListPage";
-import { IntentEditPage } from "@/pages/admin/intent-tree/IntentEditPage";
 import { SystemSettingsPage } from "@/pages/admin/settings/SystemSettingsPage";
 import { QueryTermMappingPage } from "@/pages/admin/query-term-mapping/QueryTermMappingPage";
 import { UserListPage } from "@/pages/admin/users/UserListPage";
@@ -141,18 +138,6 @@ export const router = createBrowserRouter([
       {
         path: "knowledge-graph",
         element: <KnowledgeGraphPage />
-      },
-      {
-        path: "intent-tree",
-        element: <IntentTreePage />
-      },
-      {
-        path: "intent-list",
-        element: <IntentListPage />
-      },
-      {
-        path: "intent-list/:id/edit",
-        element: <IntentEditPage />
       },
       {
         path: "ingestion",

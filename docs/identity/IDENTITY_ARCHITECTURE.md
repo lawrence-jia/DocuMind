@@ -175,7 +175,7 @@ public List<String> getRoleList(Object loginId, String loginType) {
 该实现不使用内存缓存，每一次权限断言都直接比对数据库最新状态。若用户被禁用或角色变更，下一次接口调用将立即受阻。
 
 ### 3. 多层授权防护
-1. **控制器层**：敏感管理接口显式执行 `StpUtil.checkRole("admin")` 实施防护（例如用户创建、意图树修改、图谱配置等）。
+1. **控制器层**：敏感管理接口显式执行 `StpUtil.checkRole("admin")` 实施防护（例如用户创建、图谱配置等）。
 2. **前端路由守卫**：客户端通过 `RequireAdmin`（[router.tsx](../../frontend/src/router.tsx)）拦截非管理员界面的访问，提升用户体验。
 
 ---
