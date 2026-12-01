@@ -30,6 +30,7 @@ export interface KnowledgeDocument {
   parserConfig?: string;
   sourceType?: string | null;
   sourceLocation?: string | null;
+  dataSourceId?: string | null;
   scheduleEnabled?: number | null;
   scheduleCron?: string | null;
   enabled?: boolean | null;
@@ -37,10 +38,8 @@ export interface KnowledgeDocument {
   fileUrl?: string | null;
   fileType?: string | null;
   fileSize?: number | null;
-  processMode?: string | null;
   chunkStrategy?: string | null;
   chunkConfig?: string | null;
-  pipelineId?: string | number | null;
   status?: string | null;
   createdBy?: string | null;
   updatedBy?: string | null;
@@ -89,10 +88,7 @@ export interface KnowledgeDocumentChunkLog {
   deadline?: string | null;
   docId: string;
   status: string;
-  processMode?: string | null;
   chunkStrategy?: string | null;
-  pipelineId?: string | null;
-  pipelineName?: string | null;
   extractDuration?: number | null;
   chunkDuration?: number | null;
   embedDuration?: number | null;
@@ -112,6 +108,22 @@ export interface PageResult<T> {
   size: number;
   current: number;
   pages: number;
+}
+
+export interface DocumentScheduleExecution {
+  id: string;
+  status: string;
+  message?: string | null;
+  startTime?: string | null;
+  endTime?: string | null;
+}
+
+export interface DocumentProcessingTask {
+  id: string;
+  kind: string;
+  status: string;
+  attempts: number;
+  errorMessage?: string | null;
 }
 
 export interface KnowledgeBaseUpdatePayload {
@@ -137,10 +149,8 @@ export interface KnowledgeDocumentUploadPayload {
   sourceLocation?: string | null;
   scheduleEnabled?: boolean;
   scheduleCron?: string | null;
-  processMode?: "chunk" | "pipeline";
   chunkStrategy?: string;
   chunkConfig?: string | null;
-  pipelineId?: string | null;
 }
 
 export interface KnowledgeChunkPageParams {
@@ -268,17 +278,11 @@ export const uploadDocument = async (
   if (payload.scheduleCron) {
     formData.append("scheduleCron", payload.scheduleCron);
   }
-  if (payload.processMode) {
-    formData.append("processMode", payload.processMode);
-  }
   if (payload.chunkStrategy) {
     formData.append("chunkStrategy", payload.chunkStrategy);
   }
   if (payload.chunkConfig) {
     formData.append("chunkConfig", payload.chunkConfig);
-  }
-  if (payload.pipelineId) {
-    formData.append("pipelineId", payload.pipelineId);
   }
   return api.post<KnowledgeDocument, KnowledgeDocument>(
     `/knowledge-base/${kbId}/docs/upload`,
@@ -301,10 +305,8 @@ export const updateDocument = async (
     docName?: string;
     parserEngine?: string;
     parserConfig?: string;
-    processMode?: string;
     chunkStrategy?: string;
     chunkConfig?: string;
-    pipelineId?: string;
     sourceLocation?: string;
     scheduleEnabled?: number;
     scheduleCron?: string;
@@ -410,6 +412,18 @@ export const fetchDocumentFile = async (
     responseType: "arraybuffer"
   });
 };
+
+export const getDocumentScheduleExecutions = (docId: string, current: number) =>
+  api.get<unknown, PageResult<DocumentScheduleExecution>>(
+    `/knowledge-base/docs/${encodeURIComponent(docId)}/schedule-executions`,
+    { params: { current } }
+  );
+
+export const getDocumentProcessingTasks = (docId: string, version: number, current: number) =>
+  api.get<unknown, PageResult<DocumentProcessingTask>>(
+    `/knowledge-base/docs/${encodeURIComponent(docId)}/processing/tasks`,
+    { params: { version, current } }
+  );
 
 // 文档分块日志管理
 export const getChunkLogsPage = async (

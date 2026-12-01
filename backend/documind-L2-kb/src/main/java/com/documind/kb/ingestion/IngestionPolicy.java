@@ -45,15 +45,12 @@ public class IngestionPolicy {
                     java.util.Set.of(
                             "summary",
                             "questions",
-                            "graph",
                             "autoTag",
-                            "wiki",
                             "modelId",
                             "questionsPerChunk",
                             "maxInputChars",
                             "leaseSeconds",
                             "maxAttempts",
-                            "wikiDebounceSeconds",
                             "finalizationTimeoutSeconds",
                             "allowNewTags",
                             "maxTags");
@@ -79,8 +76,6 @@ public class IngestionPolicy {
                 || p.getLeaseSeconds() < 60
                 || p.getMaxAttempts() < 1
                 || p.getMaxAttempts() > 10
-                || p.getWikiDebounceSeconds() < 0
-                || p.getWikiDebounceSeconds() > 3600
                 || p.getFinalizationTimeoutSeconds() < 60
                 || p.getMaxTags() < 1
                 || p.getMaxTags() > 20) throw new IllegalArgumentException("知识增强配置超出允许范围");

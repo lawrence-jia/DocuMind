@@ -55,11 +55,6 @@ public class KnowledgeDocumentChunkLogDO {
     private String chunkStrategy;
 
     /**
-     * Pipeline ID（仅 pipeline 模式）
-     */
-    private String pipelineId;
-
-    /**
      * 文本提取耗时（毫秒）
      */
     private Long extractDuration;

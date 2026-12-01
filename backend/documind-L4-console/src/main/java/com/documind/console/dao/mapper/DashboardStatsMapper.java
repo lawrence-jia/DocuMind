@@ -30,6 +30,14 @@ public interface DashboardStatsMapper {
 
     List<TaskBucket> selectTaskBuckets(@Param("window") Window window, @Param("bucketSeconds") long bucketSeconds);
 
+    FeedbackCounts countFeedback();
+
+    List<FeedbackRow> selectFeedback(@Param("offset") long offset, @Param("size") long size);
+
+    record FeedbackCounts(long likes, long dislikes) { }
+
+    record FeedbackRow(String id, String messageId, int vote, Timestamp votedAt) { }
+
     record Window(Timestamp previous, Timestamp start, Timestamp end) { }
 
     record CountPair(long currentCount, long previousCount) { }

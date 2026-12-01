@@ -30,13 +30,4 @@ public class MessageFeedbackRequest {
      */
     private Integer vote;
 
-    /**
-     * 反馈原因（可选）
-     */
-    private String reason;
-
-    /**
-     * 补充说明（可选）
-     */
-    private String comment;
 }

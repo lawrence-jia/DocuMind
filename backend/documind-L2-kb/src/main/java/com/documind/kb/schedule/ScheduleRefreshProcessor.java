@@ -32,24 +32,29 @@ public class ScheduleRefreshProcessor {
     private final com.documind.doc.parser.DocumentExtractor documentParser;
     private final ConcurrentHashMap<String, Running> running = new ConcurrentHashMap<>();
 
-    public void process(ScheduleLockLease lease) {
+    public Result process(ScheduleLockLease lease) {
         ScheduleStateManager.Started started = null;
         ScheduleLockManager.ScheduleLockHeartbeat heartbeat = null;
         KnowledgeDocumentChunkEvent task = null;
         Running execution = null;
         try {
             started = stateManager.begin(lease);
-            if (started == null) return;
+            if (started == null) return new Result(false, null);
             var document = started.document();
             execution = new Running(Thread.currentThread(), started.execution().getDeadline());
             running.put(started.execution().getId(), execution);
             heartbeat = lockManager.startHeartbeat(lease, started.execution().getDeadline());
+            String baselineHash = started.schedule().getLastContentHash();
+            if (baselineHash == null && document.getDataSourceId() != null
+                    && ("completed".equals(document.getStatus()) || "success".equals(document.getStatus()))) {
+                baselineHash = document.getFileHash();
+            }
             try (var fetched = remoteFileFetcher.fetchIfChanged(document.getSourceLocation(), started.schedule().getLastEtag(),
-                    started.schedule().getLastModified(), started.schedule().getLastContentHash(), document.getDocName())) {
+                    started.schedule().getLastModified(), baselineHash, document.getDocName())) {
                 if (!fetched.changed()) {
                     boolean saved = stateManager.markSkippedIfOwned(lease, started.context(), fetched);
                     log.info("刷新未变更, docId={}, 状态已确认={}", document.getId(), saved);
-                    return;
+                    return new Result(false, saved ? null : "文档刷新已失效");
                 }
                 var kb = kbMapper.selectById(document.getKbId());
                 if (kb == null) throw new ClientException("知识库不存在");
@@ -67,14 +72,17 @@ public class ScheduleRefreshProcessor {
                 boolean published;
                 try { published = documentService.executeRefresh(task, stored); }
                 finally { UserContext.clear(); }
-                if (!published) stateManager.markFailedIfOwned(lease, started.context(), "分块失败或任务已失效，未重新执行");
+                String error = published ? null : "分块失败或任务已失效，未重新执行";
+                if (error != null) stateManager.markFailedIfOwned(lease, started.context(), error);
                 // 成功摘要已在发布事务内提交，这里不再另写一次“成功”。
                 log.info("刷新结束, docId={}, execId={}, 已发布={}", document.getId(), started.execution().getId(), published);
+                return new Result(published, error);
             }
         } catch (Exception e) {
             log.error("刷新失败，不重新执行: scheduleId={}, reason={}", lease.scheduleId(), KnowledgeLogSanitizer.sanitize(e.getMessage()));
             boolean committed = task != null && taskService.fail(task, e.getMessage());
             if (!committed && started != null) stateManager.markFailedIfOwned(lease, started.context(), e.getMessage());
+            return new Result(false, e.getMessage() == null ? "文档刷新失败" : e.getMessage());
         } finally {
             if (execution != null) execution.close();
             if (started != null) running.remove(started.execution().getId());
@@ -88,6 +96,8 @@ public class ScheduleRefreshProcessor {
             }
         }
     }
+
+    public record Result(boolean updated, String error) { }
 
     /** 超时恢复同时打断本进程中的下载/模型 I/O；未响应中断的线程仍被发布版本与截止时间拦截。 */
     public void interruptExpired() { running.values().forEach(Running::interruptIfExpired); }

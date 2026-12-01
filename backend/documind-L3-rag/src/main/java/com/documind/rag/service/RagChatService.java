@@ -314,6 +314,8 @@ public class RagChatService {
                 trace.completeStage(Map.of("citationCount", prepared.citations().size(),
                         "messageCount", prepared.messages().size()));
 
+                // 【业务节点 6: 大模型流式推断与 SSE 实时输出】
+                // 调用 ChatClient 流式获取模型 Token 并通过 SseEmitter 实时推送前端打字机效果
                 phase = "model";
                 progress("answer");
                 String modelId = attachmentContext.imageRefs().isEmpty()

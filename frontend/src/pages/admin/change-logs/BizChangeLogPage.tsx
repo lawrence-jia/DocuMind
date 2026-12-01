@@ -94,9 +94,9 @@ const BIZ_TYPE_OPTIONS = [
   { value: "KNOWLEDGE_BASE", label: "知识库" },
   { value: "KNOWLEDGE_DOCUMENT", label: "文档" },
   { value: "KNOWLEDGE_CHUNK", label: "Chunk" },
-  { value: "INGESTION_PIPELINE", label: "数据通道" },
-  { value: "INGESTION_TASK", label: "采集任务" },
-  { value: "INTENT_TREE", label: "意图树" },
+  { value: "INGESTION_PIPELINE", label: "历史入库流水线" },
+  { value: "INGESTION_TASK", label: "历史采集任务" },
+  { value: "INTENT_TREE", label: "历史意图树" },
   { value: "QUERY_TERM_MAPPING", label: "关键词映射" },
   { value: "USER", label: "用户" }
 ];

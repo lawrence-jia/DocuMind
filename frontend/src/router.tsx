@@ -1,4 +1,3 @@
-import { UnavailablePage } from "@/pages/admin/UnavailablePage";
 import { Link, Navigate, createBrowserRouter, useLocation } from "react-router-dom";
 import { safeLoginDestination } from "@/utils/authRedirect";
 import { Loading } from "@/components/common/Loading";
@@ -10,6 +9,7 @@ import { NotFoundPage } from "@/pages/NotFoundPage";
 import { AdminLayout } from "@/pages/admin/AdminLayout";
 import { DashboardPage } from "@/pages/admin/dashboard/DashboardPage";
 import { KnowledgeListPage } from "@/pages/admin/knowledge/KnowledgeListPage";
+import { KnowledgeDataSourcesPage } from "@/pages/admin/knowledge/KnowledgeDataSourcesPage";
 import { KnowledgeDocumentsPage } from "@/pages/admin/knowledge/KnowledgeDocumentsPage";
 import { KnowledgeChunksPage } from "@/pages/admin/knowledge/KnowledgeChunksPage";
 import { BizChangeLogPage } from "@/pages/admin/change-logs/BizChangeLogPage";
@@ -135,8 +135,12 @@ export const router = createBrowserRouter([
         element: <KnowledgeChunksPage />
       },
       {
+        path: "knowledge/:kbId/data-sources",
+        element: <KnowledgeDataSourcesPage />
+      },
+      {
         path: "ingestion",
-        element: <UnavailablePage name="数据通道" />
+        element: <Navigate to="/admin/knowledge" replace />
       },
       {
         path: "traces",

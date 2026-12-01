@@ -17,6 +17,7 @@
 
 package com.documind.rag.mq.event;
 
+import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
 import lombok.Data;
@@ -29,6 +30,7 @@ import java.io.Serializable;
  * 消息点赞/点踩反馈事件
  */
 @Data
+@JsonIgnoreProperties({"reason", "comment"})
 @Builder
 @NoArgsConstructor
 @AllArgsConstructor
@@ -53,16 +55,6 @@ public class MessageFeedbackEvent implements Serializable {
      * 反馈值：1=点赞，-1=点踩
      */
     private Integer vote;
-
-    /**
-     * 反馈原因（可选）
-     */
-    private String reason;
-
-    /**
-     * 补充说明（可选）
-     */
-    private String comment;
 
     /**
      * 是否为取消反馈事件；旧消息缺少该字段时默认为 false

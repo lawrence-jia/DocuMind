@@ -30,25 +30,18 @@ public class KnowledgeDocumentUpdateRequest {
     private String parserEngine;
     private String parserConfig;
 
-    /**
-     * 处理模式：chunk / pipeline
-     */
+    /** 旧客户端可省略此字段或传入 chunk。 */
     private String processMode;
 
     /**
-     * 分块策略（CHUNK 模式），如 fixed_size、structure_aware
+     * 分块策略，如 fixed_size、structure_aware
      */
     private String chunkStrategy;
 
     /**
-     * 分块参数 JSON（CHUNK 模式），如 {"chunkSize":512,"overlapSize":128}
+     * 分块参数 JSON，如 {"chunkSize":512,"overlapSize":128}
      */
     private String chunkConfig;
-
-    /**
-     * Pipeline ID（PIPELINE 模式）
-     */
-    private String pipelineId;
 
     /**
      * 来源位置（URL 必填；省略/null 保留，空字符串会被拒绝）

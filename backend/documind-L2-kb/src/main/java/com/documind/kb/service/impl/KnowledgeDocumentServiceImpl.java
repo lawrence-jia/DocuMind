@@ -26,7 +26,6 @@ import com.documind.kb.controller.vo.KnowledgeDocumentVO;
 import com.documind.kb.dao.entity.*;
 import com.documind.kb.dao.mapper.*;
 import com.documind.kb.enums.DocumentStatus;
-import com.documind.kb.enums.ProcessMode;
 import com.documind.kb.enums.SourceType;
 import com.documind.kb.mq.event.KnowledgeDocumentChunkEvent;
 import com.documind.kb.service.KnowledgeChunkService;
@@ -63,6 +62,8 @@ import java.util.*;
 @Service
 @RequiredArgsConstructor
 public class KnowledgeDocumentServiceImpl implements KnowledgeDocumentService {
+    private static final String CHUNK_MODE = "chunk";
+
     private final BizChangeLogContext audit;
 
     private final KnowledgeBaseMapper knowledgeBaseMapper;
@@ -97,6 +98,21 @@ public class KnowledgeDocumentServiceImpl implements KnowledgeDocumentService {
     @Transactional(propagation = Propagation.NOT_SUPPORTED)
     @LogRecord(type="KNOWLEDGE_DOCUMENT", subType="CREATE", bizNo="{{#_ret.id}}", success="创建文档", fail="业务操作失败", extra=BizChangeLogContext.SNAPSHOT_EXPRESSION)
     public KnowledgeDocumentVO upload(String kbId, KnowledgeDocumentUploadDTO requestParam, MultipartFile file) {
+        return upload(kbId, requestParam, file, null);
+    }
+
+    @Override
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
+    public KnowledgeDocumentVO importFromDataSource(String kbId, String dataSourceId, String url) {
+        var request = new KnowledgeDocumentUploadDTO();
+        request.setSourceType("url");
+        request.setSourceLocation(url);
+        return upload(kbId, request, null, dataSourceId);
+    }
+
+    private KnowledgeDocumentVO upload(String kbId, KnowledgeDocumentUploadDTO requestParam,
+                                       MultipartFile file, String dataSourceId) {
+        String operator = dataSourceId == null ? UserContext.getUsername() : "system";
         // 1. 知识库前置校验：确认知识库存在且处于就绪状态
         KnowledgeBaseDO kbDO = knowledgeBaseMapper.selectById(kbId);
         Assert.notNull(kbDO, () -> new ClientException("知识库不存在"));
@@ -120,8 +136,6 @@ public class KnowledgeDocumentServiceImpl implements KnowledgeDocumentService {
             // 3. 文件转存：流式写入 S3 / MinIO 对象存储，并探测文件真实类型
             StoredFileDTO stored = resolveStoredFile(key, sourceType, source.location(), file, parserEngine);
 
-            String processMode = ProcessMode.CHUNK.getValue();
-
             String rawType = stored.getDetectedType();
             String normalizedFileType = normalizeFileType(stored.getOriginalFilename(), rawType);
 
@@ -134,18 +148,17 @@ public class KnowledgeDocumentServiceImpl implements KnowledgeDocumentService {
                     .fileType(normalizedFileType)
                     .fileSize(stored.getSize()).fileHash(stored.getContentHash())
                     .status(DocumentStatus.PENDING.getCode())
-                    .sourceType(source.type()).sourceLocation(source.location())
+                    .sourceType(source.type()).sourceLocation(source.location()).dataSourceId(dataSourceId)
                     .scheduleEnabled(source.enabled()).scheduleCron(source.cron())
-                    .processMode(processMode)
+                    .processMode(CHUNK_MODE)
                     .chunkStrategy(chunkConfiguration.mode().getValue())
                     .chunkConfig(chunkConfiguration.json())
-                    .pipelineId(requestParam.getPipelineId())
-                    .createdBy(UserContext.getUsername())
-                    .updatedBy(UserContext.getUsername())
+                    .createdBy(operator)
+                    .updatedBy(operator)
                     .build();
 
             // 4. 元数据落库与发布：与知识库删除操作互斥（FOR UPDATE），成功后确认文件正式生效
-            var event=taskService.prepare(documentDO,UserContext.getUsername());
+            var event=taskService.prepare(documentDO,operator);
             messageQueueProducer.sendInTransaction(chunkTopic,event.getTaskId(),"上传并处理文档",event,arg ->
             new TransactionTemplate(transactions).executeWithoutResult(status -> {
                 var current = knowledgeBaseMapper.selectOne(new LambdaQueryWrapper<KnowledgeBaseDO>()
@@ -167,7 +180,7 @@ public class KnowledgeDocumentServiceImpl implements KnowledgeDocumentService {
             documentDO.setStatus(DocumentStatus.RUNNING.getCode());
             documentDO.setChunkTaskId(event.getTaskId());documentDO.setChunkVersion(event.getTaskVersion());
 
-            audit.put(docId, null, documentDO);
+            if (dataSourceId == null) audit.put(docId, null, documentDO);
             log.info("文档上传成功，docId={}, docName={}, kbId={}", documentDO.getId(), documentDO.getDocName(), kbId);
             return toVO(documentDO);
         } catch (Exception e) {
@@ -237,7 +250,7 @@ public class KnowledgeDocumentServiceImpl implements KnowledgeDocumentService {
             // 定时任务也会直接进入 executeChunk，因此这里必须再次校验历史/执行时配置。
             var configuration = resolveChunkConfiguration(documentDO.getProcessMode(),
                     documentDO.getChunkStrategy(), documentDO.getChunkConfig());
-            chunkLog.setProcessMode(ProcessMode.CHUNK.getValue());
+            chunkLog.setProcessMode(CHUNK_MODE);
             chunkLog.setChunkStrategy(configuration.mode().getValue());
             log.info("执行文档分块, docId={}, strategy={}, config={}", docId,
                     configuration.mode().getValue(), configuration.json());
@@ -381,7 +394,10 @@ public class KnowledgeDocumentServiceImpl implements KnowledgeDocumentService {
         if (("running".equals(documentDO.getStatus())||"finalizing".equals(documentDO.getStatus()))) {
             throw new ClientException("文档正在分块处理中，暂不支持修改配置");
         }
-        String nextMode = requestParam.getProcessMode() != null ? requestParam.getProcessMode() : documentDO.getProcessMode();
+        String nextMode = requestParam.getProcessMode();
+        if (nextMode == null && requestParam.getChunkStrategy() == null && requestParam.getChunkConfig() == null) {
+            nextMode = documentDO.getProcessMode();
+        }
         String nextStrategy = requestParam.getChunkStrategy() != null ? requestParam.getChunkStrategy() : documentDO.getChunkStrategy();
         // 只改名称时沿用旧配置；切换策略且未提供配置时使用新策略默认值。
         String nextConfig = requestParam.getChunkConfig() != null ? requestParam.getChunkConfig()
@@ -397,6 +413,10 @@ public class KnowledgeDocumentServiceImpl implements KnowledgeDocumentService {
                 requestParam.getSourceLocation() == null ? documentDO.getSourceLocation() : requestParam.getSourceLocation(),
                 requestParam.getScheduleEnabled() == null ? documentDO.getScheduleEnabled() : requestParam.getScheduleEnabled(),
                 requestParam.getScheduleCron() == null ? documentDO.getScheduleCron() : requestParam.getScheduleCron());
+        if (documentDO.getDataSourceId() != null && (!Objects.equals(source.location(), documentDO.getSourceLocation())
+                || source.enabled() != 0 || source.cron() != null)) {
+            throw new ClientException("请在知识库的数据源设置中管理同步地址和频率");
+        }
         KnowledgeDocumentDO after = BeanUtil.copyProperties(documentDO, KnowledgeDocumentDO.class);
         after.setDocName(name);
         after.setParserEngine(documentExtractor.normalizeEngine(requestParam.getParserEngine() == null ? documentDO.getParserEngine() : requestParam.getParserEngine()));
@@ -404,7 +424,7 @@ public class KnowledgeDocumentServiceImpl implements KnowledgeDocumentService {
         after.setSourceType(source.type()); after.setSourceLocation(source.location());
         after.setScheduleEnabled(source.enabled()); after.setScheduleCron(source.cron());
         after.setChunkStrategy(chunkConfiguration.mode().getValue()); after.setChunkConfig(chunkConfiguration.json());
-        after.setProcessMode(ProcessMode.CHUNK.getValue());
+        after.setProcessMode(CHUNK_MODE);
         // Wrapper 显式写入 null，避免 MyBatis 默认忽略 null 而无法清空 Cron。
         documentMapper.update(new LambdaUpdateWrapper<KnowledgeDocumentDO>()
                 .eq(KnowledgeDocumentDO::getId, docId)
@@ -514,9 +534,8 @@ public class KnowledgeDocumentServiceImpl implements KnowledgeDocumentService {
     }
 
     private DocumentChunkingService.Configuration resolveChunkConfiguration(String mode, String strategy, String config) {
-        if (StringUtils.hasText(mode) && !ProcessMode.CHUNK.getValue().equalsIgnoreCase(mode.trim())) {
-            // Pipeline 尚未接入知识库执行器，必须明确拒绝，不能保存后静默走直切。
-            throw new ClientException("当前知识库仅支持直接分块，暂不支持处理模式: " + mode);
+        if (StringUtils.hasText(mode) && !CHUNK_MODE.equalsIgnoreCase(mode.trim())) {
+            throw new ClientException("此文档处理模式已停用，请保存分块配置后重新入库");
         }
         return documentChunkingService.resolve(strategy, config);
     }

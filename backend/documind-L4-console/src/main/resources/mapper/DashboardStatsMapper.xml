@@ -164,4 +164,41 @@
         AND t.finished_at >= #{window.start} AND t.finished_at &lt; #{window.end}
         GROUP BY 1
     </select>
+    <resultMap id="feedbackCounts" type="com.documind.console.dao.mapper.DashboardStatsMapper$FeedbackCounts">
+        <constructor>
+            <arg column="likes" javaType="_long"/>
+            <arg column="dislikes" javaType="_long"/>
+        </constructor>
+    </resultMap>
+
+    <resultMap id="feedbackRow" type="com.documind.console.dao.mapper.DashboardStatsMapper$FeedbackRow">
+        <constructor>
+            <arg column="id" javaType="string"/>
+            <arg column="message_id" javaType="string"/>
+            <arg column="vote" javaType="_int"/>
+            <arg column="update_time" javaType="java.sql.Timestamp"/>
+        </constructor>
+    </resultMap>
+
+    <sql id="activeFeedback">
+        FROM t_message_feedback f
+        JOIN t_message m ON m.id = f.message_id AND m.user_id = f.user_id
+            AND m.conversation_id = f.conversation_id AND m.deleted = 0
+        JOIN t_conversation c ON c.conversation_id = m.conversation_id AND c.user_id = m.user_id AND c.deleted = 0
+        JOIN t_user u ON u.id = f.user_id AND u.deleted = 0
+        WHERE f.deleted = 0 AND f.vote IN (1, -1)
+    </sql>
+
+    <select id="countFeedback" resultMap="feedbackCounts">
+        SELECT count(*) FILTER (WHERE f.vote = 1) AS likes,
+               count(*) FILTER (WHERE f.vote = -1) AS dislikes
+        <include refid="activeFeedback"/>
+    </select>
+
+    <select id="selectFeedback" resultMap="feedbackRow">
+        SELECT f.id, f.message_id, f.vote, f.update_time
+        <include refid="activeFeedback"/>
+        ORDER BY f.update_time DESC, f.id DESC
+        LIMIT #{size} OFFSET #{offset}
+    </select>
 </mapper>
