@@ -15,6 +15,11 @@ public class KnowledgeScheduleExecutorConfiguration {
                 properties);
     }
 
+    @Bean("kbDataSourceExecutor")
+    public ThreadPoolTaskExecutor dataSourceExecutor(KnowledgeScheduleProperties properties) {
+        return executor("kb-data-source-", 1, 0, properties);
+    }
+
     @Bean("kbCleanupExecutor")
     public ThreadPoolTaskExecutor cleanupExecutor(KnowledgeScheduleProperties properties) {
         return executor("kb-cleanup-", 1, 1, properties);

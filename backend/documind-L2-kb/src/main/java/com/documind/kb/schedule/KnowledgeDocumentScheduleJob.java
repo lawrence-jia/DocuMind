@@ -62,6 +62,7 @@ public class KnowledgeDocumentScheduleJob {
                 new Page<>(1, Math.max(scheduleProperties.getBatchSize(), 1), false),
                 new LambdaQueryWrapper<KnowledgeDocumentScheduleDO>()
                         .eq(KnowledgeDocumentScheduleDO::getEnabled, 1)
+                        .isNotNull(KnowledgeDocumentScheduleDO::getCronExpr)
                         .and(wrapper -> wrapper.isNull(KnowledgeDocumentScheduleDO::getNextRunTime)
                                 .or()
                                 .le(KnowledgeDocumentScheduleDO::getNextRunTime, now))

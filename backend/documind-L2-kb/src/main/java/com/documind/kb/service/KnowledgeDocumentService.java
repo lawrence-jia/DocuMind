@@ -24,6 +24,8 @@ public interface KnowledgeDocumentService {
      */
     KnowledgeDocumentVO upload(String kbId, KnowledgeDocumentUploadDTO requestParam, MultipartFile file);
 
+    KnowledgeDocumentVO importFromDataSource(String kbId, String dataSourceId, String url);
+
     /**
      * 发送 MQ 异步分块任务
      */
