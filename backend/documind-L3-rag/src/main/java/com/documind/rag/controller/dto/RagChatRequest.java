@@ -6,11 +6,12 @@ import org.hibernate.validator.constraints.CodePointLength;
 
 /**
  * 前端提交的 RAG 问答请求。
- * 支持手动选择多个知识库，或通过空选择启用自动意图路由。
+ * 知识库检索范围由用户指定。未选库时须上传附件或开启直接对话。
  *
  * @param question 用户提出的问题，必填，最多 2000 个 Unicode 字符。
- * @param kbIds 本次检索使用的知识库 ID；空列表表示自动路由；最多选择六个知识库。
+ * @param kbIds 用户选择的知识库 ID，最多六个。
  * @param conversationId 要继续的会话 ID；新建会话时可不传，由会话任务服务校验归属。
+ * @param attachmentIds 本轮使用的聊天附件 ID。
  * @param directChat 是否跳过知识库检索。直接对话时 kbIds 必须为空。
  * @param requestId 客户端为本次请求生成的标识；会话任务服务以用户和此 ID 去重，重试须保留原始请求内容。
  */

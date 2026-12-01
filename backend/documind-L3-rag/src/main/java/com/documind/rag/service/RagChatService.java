@@ -27,7 +27,6 @@ import java.util.concurrent.locks.ReentrantLock;
 @Service
 @Slf4j
 public class RagChatService {
-    private final IntentRoutingService routing;
     private final ChatTaskService tasks;
     private final RagRetrievalService retrieval;
     private final RagPromptBuilder prompts;
@@ -48,13 +47,12 @@ public class RagChatService {
 
     private final RagTraceRecorder traceRecorder;
 
-    public RagChatService(IntentRoutingService routing, ChatTaskService tasks, RagRetrievalService retrieval, RagPromptBuilder prompts,
+    public RagChatService(ChatTaskService tasks, RagRetrievalService retrieval, RagPromptBuilder prompts,
                           RagHistoryStore history, QueryTermNormalizer terms, QueryRewriteService rewrite, ObjectMapper json,
                           ChatClient client, AiModelProperties models, RagChatProperties properties,
                           @Qualifier("ragChatExecutor") Executor executor,
                           @Qualifier("ragChatDeadlines") ScheduledExecutorService deadlines, ChatAttachmentService attachments,
                           RagTraceRecorder traceRecorder) {
-        this.routing = routing;
         this.tasks = tasks;
         this.retrieval = retrieval;
         this.prompts = prompts;
@@ -246,13 +244,16 @@ public class RagChatService {
                 trace.completeStage(Map.of("turns", context.turns().size(), "summarized", summary != null));
                 String question = request.question();
                 var attachmentContext=attachments.context(userId,registration.conversationId(),registration.userMessageId());
-                if (attachmentContext.present() && request.kbIds().isEmpty()) {
-                    answerAttachments(attachmentContext, summary, historyMessages);
-                    return;
-                }
-                if (Boolean.TRUE.equals(request.directChat())) {
-                    answerDirect("你是 DocuMind 助手。根据对话回答用户，明确表达不确定性。不要声称检索过知识库，也不要生成来源编号。",
-                            summary, historyMessages);
+                if (request.kbIds().isEmpty()) {
+                    if (attachmentContext.present()) {
+                        answerAttachments(attachmentContext, summary, historyMessages);
+                    } else if (Boolean.TRUE.equals(request.directChat())) {
+                        answerDirect("你是 DocuMind 助手。根据对话回答用户，明确表达不确定性。不要声称检索过知识库，也不要生成来源编号。",
+                                summary, historyMessages);
+                    } else {
+                        requestEnd(new Ending("FAILED", ChatTaskService.Failure.GENERATION_FAILED,
+                                "本轮附件没有可分析的内容，请重新上传"));
+                    }
                     return;
                 }
 
@@ -284,27 +285,11 @@ public class RagChatService {
                 if (ended.get() || requested.get() != null) return;
                 trace.completeStage(Map.of("queries", queries));
 
-                // 【业务节点 4: 意图树路由决策】
-                // 根据意图分类判断：直答(reply)、专用Prompt分流(systemPrompt)或知识库检索
-                phase = "intent";
-                trace.startStage("LLM_ROUTING", "意图路由", "IntentRoutingService",
-                        "route", Map.of("queries", queries));
-                var decision = attachmentContext.present() ? null : routing.route(request.kbIds(), queries, question, this::intermediate, models.getChat().getDefaultModel());
-                if (ended.get() || requested.get() != null) return;
-                trace.completeStage(decision == null ? Map.of("type", "SKIPPED") : Map.of(
-                        "type", decision.reply() != null ? "REPLY" : decision.systemPrompt() != null ? "SYSTEM_PROMPT" : "RETRIEVAL",
-                        "targetKbIds", decision.targets().stream().map(RagRetrievalService.Target::kbId).toList()));
-                if (decision != null && decision.reply() != null) { delta(decision.reply()); succeed(); return; }
-                if (decision != null && decision.systemPrompt() != null) {
-                    answerDirect(decision.systemPrompt(), summary, historyMessages);
-                    return;
-                }
-
-                // 【业务节点 5: 混合检索与证据召回】
+                // 【业务节点 4: 在用户指定的知识库中检索】
                 // 向量相似度检索 (pgvector) + 知识图谱召回 (LightRAG) + 倒数排名融合 (RRF)
                 phase = "retrieval";
                 progress("retrieve");
-                var targets = decision != null ? decision.targets() : request.kbIds().stream()
+                var targets = request.kbIds().stream()
                         .distinct().map(id -> new RagRetrievalService.Target(id, queries, 0)).toList();
                 trace.startStage("RETRIEVAL", "混合检索与重排", "RagRetrievalService",
                         "retrieveRouted", Map.of("kbIds", targets.stream()
@@ -319,12 +304,12 @@ public class RagChatService {
                     return;
                 }
 
-                // 【业务节点 6: 上下文组装与溯源引用构建】
+                // 【业务节点 5: 上下文组装与溯源引用构建】
                 // 拼接证据片段、历史摘要并计算 Token 预算，生成结构化引用源 (Citations)
                 phase = "prompt";
                 trace.startStage("PROMPT", "上下文构建", "RagPromptBuilder",
                         "build", Map.of("evidenceCount", result.size()));
-                var prepared = prompts.build(request.question(), result, summary, historyMessages, decision == null ? "" : decision.instructions(),attachmentContext.text());
+                var prepared = prompts.build(request.question(), result, summary, historyMessages, attachmentContext.text());
                 sources = prepared.citations();
                 trace.completeStage(Map.of("citationCount", prepared.citations().size(),
                         "messageCount", prepared.messages().size()));
