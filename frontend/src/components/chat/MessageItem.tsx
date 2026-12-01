@@ -1,5 +1,5 @@
 import * as React from "react";
-import { BookOpenText, Brain, ChevronDown } from "lucide-react";
+import { BookOpenText } from "lucide-react";
 
 import { BrandMark } from "@/components/common/BrandMark";
 import { DocumentImage } from "@/components/chat/DocumentImage";
@@ -7,7 +7,6 @@ import { AttachmentPreview } from "@/components/chat/AttachmentPreview";
 import { ResourceLink } from "@/components/chat/ResourceLink";
 import { MarkdownRenderer } from "@/components/chat/MarkdownRenderer";
 import { groupSources } from "@/components/chat/sourceUtils";
-import { cn } from "@/lib/utils";
 import type { Message } from "@/types";
 
 interface MessageItemProps {
@@ -18,8 +17,6 @@ interface MessageItemProps {
 
 export const MessageItem = React.memo(function MessageItem({ message, onOpenSources }: MessageItemProps) {
   const isUser = message.role === "user";
-  const [thinkingExpanded, setThinkingExpanded] = React.useState(false);
-  const hasThinking = Boolean(message.thinking && message.thinking.trim().length > 0);
   const hasContent = message.content.trim().length > 0;
   const ragStageLabel = message.ragStage && {
     understand: "正在理解问题",
@@ -42,45 +39,10 @@ export const MessageItem = React.memo(function MessageItem({ message, onOpenSour
     );
   }
 
-  const thinkingDuration = message.thinkingDuration ? `${message.thinkingDuration}秒` : "";
   return (
     <div className="group flex">
       <div className="min-w-0 flex-1 space-y-4">
         <div className="assistant-mark"><BrandMark className="h-6 w-6" /><span>DocuMind</span></div>
-        {hasThinking ? (
-          <div className="thinking-panel overflow-hidden">
-            <button
-              type="button"
-              onClick={() => setThinkingExpanded((prev) => !prev)}
-              className="flex w-full items-center gap-2 px-4 py-3 text-left transition-colors hover:bg-[#C4D5C6]/30"
-            >
-              <div className="flex flex-1 items-center gap-2">
-                <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-[#C4D5C6]">
-                  <Brain className="h-4 w-4 text-[var(--accent-secondary)]" />
-                </div>
-                <span className="text-sm font-medium text-[var(--accent-secondary)]">深度思考</span>
-                {thinkingDuration ? (
-                  <span className="rounded-full bg-[#C4D5C6] px-2 py-0.5 text-xs text-[var(--accent-secondary)]">
-                    {thinkingDuration}
-                  </span>
-                ) : null}
-              </div>
-              <ChevronDown
-                className={cn(
-                  "h-4 w-4 text-[var(--accent-primary)] transition-transform",
-                  thinkingExpanded && "rotate-180"
-                )}
-              />
-            </button>
-            {thinkingExpanded ? (
-              <div className="border-t border-border px-4 pb-4">
-                <div className="mt-3 whitespace-pre-wrap text-sm leading-relaxed text-[#244236]">
-                  {message.thinking}
-                </div>
-              </div>
-            ) : null}
-          </div>
-        ) : null}
         <div className="space-y-2">
           {isWaiting ? (
             <div className="ai-wait" role="status" aria-label={ragStageLabel ?? "等待处理"}>

@@ -166,12 +166,6 @@
   border-radius: 18px 18px 5px 18px;
   line-height: 1.7;
 }
-.thinking-panel {
-  border: 1px solid #d6e3d6;
-  border-radius: 12px;
-  background: #f1f5ef;
-}
-
 @media (max-width: 639px) {
   .message-composer {
     padding: 12px;

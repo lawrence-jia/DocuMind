@@ -148,10 +148,20 @@ class KnowledgeDocumentChunkingTest {
         assertThrows(ClientException.class, () -> documents.update("doc", request));
         verify(documentMapper, never()).update(any(com.baomidou.mybatisplus.core.conditions.Wrapper.class));
     }
-    @Test void unsupportedPipelineCannotSilentlyRunAsDirectChunking() {
+    @Test void legacyPipelineCanBeReplacedBySavingChunkConfiguration() {
         var doc = document("{}"); doc.setProcessMode("pipeline");
         when(documentMapper.selectById("doc")).thenReturn(doc);
         assertThrows(ClientException.class, () -> documents.startChunk("doc"));
+
+        when(documentMapper.selectOne(any())).thenReturn(doc);
+        assertThrows(ClientException.class, () -> documents.update("doc", new KnowledgeDocumentUpdateRequest()));
+        var request = new KnowledgeDocumentUpdateRequest();
+        request.setChunkConfig("{\"chunkSize\":512,\"overlapSize\":128}");
+        documents.update("doc", request);
+
+        var saved = ArgumentCaptor.forClass(KnowledgeDocumentDO.class);
+        verify(documentScheduleService).sync(any(), saved.capture());
+        assertEquals("chunk", saved.getValue().getProcessMode());
     }
     @Test void uploadRejectsBadConfigurationBeforeUploadingFile() {
         when(knowledgeBaseMapper.selectById("kb")).thenReturn(KnowledgeBaseDO.builder().id("kb").build());

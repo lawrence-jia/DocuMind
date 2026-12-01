@@ -1,7 +1,9 @@
 package com.documind.console.service;
 
+import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.documind.console.dao.mapper.DashboardStatsMapper;
 import com.documind.console.dao.mapper.DashboardStatsMapper.CountPair;
+import com.documind.console.dao.mapper.DashboardStatsMapper.FeedbackRow;
 import com.documind.console.dao.mapper.DashboardStatsMapper.TaskBucket;
 import com.documind.console.dao.mapper.DashboardStatsMapper.Window;
 import com.documind.foundation.exceptions.ClientException;
@@ -11,6 +13,8 @@ import org.redisson.api.RBucket;
 import org.redisson.api.RedissonClient;
 import org.redisson.client.codec.StringCodec;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.sql.Timestamp;
 import java.time.Duration;
@@ -43,6 +47,18 @@ public class DashboardService {
 
     public Overview overview(String window) { return snapshot(window).overview(); }
     public Performance performance(String window) { return snapshot(window).performance(); }
+
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public Feedback feedback(int current, int size) {
+        var counts = statsMapper.countFeedback();
+        long total = counts.likes() + counts.dislikes();
+        var page = new Page<FeedbackRow>(Math.max(1, current), Math.max(1, Math.min(size, 100)), total);
+        page.setCurrent(Math.min(page.getCurrent(), Math.max(1, page.getPages())));
+        if (total > 0) {
+            page.setRecords(statsMapper.selectFeedback(page.offset(), page.getSize()));
+        }
+        return new Feedback(counts.likes(), counts.dislikes(), percent(counts.likes(), total), page);
+    }
 
     public Trends trends(String metric, String window, String granularity) {
         if (!METRICS.contains(metric) || !GRANULARITIES.contains(granularity)) throw new ClientException("趋势参数无效");
@@ -151,6 +167,7 @@ public class DashboardService {
     private static class Bucket { long sessions; long messages; long active; TaskBucket tasks; }
     public record Kpi(long value, long delta, Double deltaPct) { }
     public record Overview(String window, String compareWindow, long updatedAt, Map<String, Kpi> kpis) { }
+    public record Feedback(long likes, long dislikes, Double approvalRate, Page<FeedbackRow> page) { }
     public record Performance(String window, Double avgLatencyMs, Double p95LatencyMs, Double successRate,
                               Double errorRate, Double noDocRate, Double slowRate, long updatedAt) { }
     public record Point(long ts, Double value) { }

@@ -14,8 +14,6 @@ public class ChatMessageDO {
     private String userId;
     private String role;
     private String content;
-    private String thinkingContent;
-    private Integer thinkingDuration;
     @TableField(typeHandler = JsonbTypeHandler.class)
     private String sources;
     @TableField(typeHandler = JsonbTypeHandler.class)

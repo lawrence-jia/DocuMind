@@ -14,8 +14,6 @@ export interface ConversationMessageVO {
   content: string;
   images?: ChatAttachment[];
   attachments?: ChatAttachment[];
-  thinkingContent?: string | null;
-  thinkingDuration?: number | null;
   vote: number | null;
   createTime?: string;
   sources?: Source[] | null;

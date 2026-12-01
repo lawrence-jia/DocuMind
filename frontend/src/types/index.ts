@@ -78,9 +78,6 @@ export interface Message {
   content: string;
   images?: ChatAttachment[];
   attachments?: ChatAttachment[];
-  thinking?: string;
-  thinkingDuration?: number;
-  isDeepThinking?: boolean;
   createdAt?: string;
   feedback?: FeedbackValue;
   status?: MessageStatus;

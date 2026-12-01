@@ -55,10 +55,7 @@ rag:
       # Optional model work runs after chunk/image publication; all disabled by default.
       summary: ${DOCUMENT_SUMMARY_ENABLED:false}
       questions: ${DOCUMENT_QUESTIONS_ENABLED:false}
-      graph: ${DOCUMENT_CHUNK_GRAPH_ENABLED:false}
       auto-tag: ${DOCUMENT_AUTO_TAG_ENABLED:false}
-      wiki: ${DOCUMENT_WIKI_ENABLED:false}
-      wiki-debounce-seconds: 15
       finalization-timeout-seconds: 21600
       model-id: ${DOCUMENT_ENRICHMENT_MODEL_ID:}
       questions-per-chunk: 3
@@ -86,13 +83,6 @@ rag:
       secret-key: ${STORAGE_SECRET_KEY:}
       region: ${STORAGE_REGION:us-east-1}
       path-style: true
-  graph:
-    type: ${GRAPH_TYPE:none}
-    lightrag:
-      base-url: ${GRAPH_BASE_URL:http://host.docker.internal:9621}
-      api-key: ${GRAPH_API_KEY:}
-      query-mode: ${GRAPH_QUERY_MODE:hybrid}
-    retrieval-enabled: ${GRAPH_RETRIEVAL_ENABLED:false}
   resources:
     proxy-enabled: ${RESOURCE_PROXY_ENABLED:true}
     external-base-url: ${RESOURCE_EXTERNAL_BASE_URL:}

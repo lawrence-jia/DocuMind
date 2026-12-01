@@ -70,3 +70,15 @@ export async function getRuntimeHealth() {return api.get<RuntimeHealth,RuntimeHe
 export async function getSystemSettings(): Promise<SystemSettings> {
   return api.get<SystemSettings, SystemSettings>("/rag/settings");
 }
+
+export interface IndexStorageQuota {
+  quotaBytes: number;
+  usedBytes: number;
+  reservedBytes: number;
+}
+
+export const getIndexStorageQuota = () =>
+  api.get<unknown, IndexStorageQuota>("/knowledge-base/storage-quota");
+
+export const updateIndexStorageQuota = (quotaBytes: number) =>
+  api.put<unknown, IndexStorageQuota>("/knowledge-base/storage-quota", { quotaBytes });

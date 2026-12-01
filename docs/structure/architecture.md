@@ -1,6 +1,6 @@
 # DocuMind 系统架构
 
-DocuMind 是一款基于 **RAG（检索增强生成）** 与 **知识图谱** 的专业知识库问答系统，采用前后端分离架构、DDD 领域分层思想与基于事件的异步处理体系。
+DocuMind 是一款基于 **RAG（检索增强生成）** 的知识库问答系统，采用前后端分离架构、DDD 领域分层思想与基于事件的异步处理体系。
 
 ---
 
@@ -23,7 +23,7 @@ flowchart TB
         direction TB
         subgraph RAGCore["RAG 检索问答引擎 (L3)"]
             Router["用户指定知识库范围"]
-            Retrieval["多路召回 (向量 + 图谱)"]
+            Retrieval["多路召回 (向量、全文和历史实体)"]
             RRF["RRF 排名融合与上下文重排"]
             Prompt["结构化 Prompt 组装"]
             StreamEngine["SSE 流式编排与推送"]
@@ -47,7 +47,6 @@ flowchart TB
         Redis[("Redis<br/>分布式登录态与并发锁")]
         RustFS[("RustFS / S3<br/>对象存储 (文档/头像)")]
         RocketMQ[["RocketMQ<br/>异步解耦与任务消息中枢"]]
-        Neo4j[("Neo4j + LightRAG<br/>实体关系知识图谱 (可选)")]
     end
 
     subgraph LayerModel["⑤ AI 基础模型服务 (Model Services)"]
@@ -67,7 +66,7 @@ flowchart TB
 
     %% RAG 与存储/模型通信
     Retrieval --> VectorDB
-    Retrieval -.-> Neo4j
+    Retrieval --> PG
     Retrieval --> EmbedModel
     StreamEngine --> ChatModel
     AuthGuard --> Redis
@@ -161,14 +160,16 @@ flowchart LR
 
     subgraph MultiRecall["多路并行检索与融合"]
         Router --> VSearch["pgvector 向量检索<br/>(余弦相似度 Top-K)"]
-        Router -.-> GSearch["LightRAG 图谱检索<br/>(实体多跳关系拓扑)"]
+        Router --> KSearch["PostgreSQL 全文检索"]
+        Router -.-> ESearch["PostgreSQL 历史实体索引"]
         VSearch --> Fusion["RRF 排名融合算法<br/>(Reciprocal Rank Fusion)"]
-        GSearch -.-> Fusion
+        KSearch --> Fusion
+        ESearch -.-> Fusion
     end
 
     Fusion --> PromptBuild["上下文与证据拼接<br/>(历史摘要 + 证据溯源快照)"]
     PromptBuild --> LLMStream["调用外部 LLM<br/>(ChatClient 协议适配)"]
-    LLMStream --> SSEOutput["SSE 渐进式推流<br/>(正文 / 思维链 / 引用来源)"]
+    LLMStream --> SSEOutput["SSE 渐进式推流<br/>(进度 / 正文 / 引用来源)"]
     SSEOutput --> AsyncEvent["异步事件解耦<br/>(RocketMQ 审计与反馈处理)"]
 ```
 
@@ -190,7 +191,6 @@ flowchart LR
     end
 
     Vectorize --> BatchSave[("PostgreSQL 事务写入<br/>• 分块正文与元数据<br/>• pgvector 向量索引")]
-    BatchSave -.-> GraphSync["同步构建实体图谱<br/>(LightRAG 异步抽取)"]
     BatchSave --> Done["更新任务状态为 SUCCESS"]
 ```
 
@@ -202,6 +202,9 @@ flowchart LR
 一次同步只处理该数据源的文档。新增 URL 走文档上传与异步入库，已导入的 URL 复用变更检测和刷新流程。未变化的内容直接跳过。RSS / Atom 每次处理最多 50 个文章链接。移除数据源或订阅条目滚动过期时保留已导入文档。
 
 同步记录里的新增数表示已受理的入库任务。解析和索引结果在文档的「入库进度」中查看。
+
+单独上传的 URL 文档可以在该文档的「更多 → URL 刷新记录」查看每次刷新结果。
+管理员可在「系统配置 → 索引存储」查看索引占用、任务预留和调整配额。
 
 ### 3. 会话认证与访问控制流
 

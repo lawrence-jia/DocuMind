@@ -47,10 +47,4 @@ public interface DocumentPostprocessMapper {
                 + " '30 seconds',update_time=CURRENT_TIMESTAMP WHERE id=#{id} AND"
                 + " lease_token=#{token} AND status='running'")
     int finish(String id, String token, String status, String error);
-
-    @Select(
-            "SELECT id,status,attempts,error_message,parse_version,create_time,update_time FROM"
-                + " t_document_postprocess WHERE doc_id=#{docId} ORDER BY parse_version DESC LIMIT"
-                + " 10")
-    List<Map<String, Object>> status(String docId);
 }
