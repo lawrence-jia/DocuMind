@@ -37,6 +37,13 @@
                   WHERE p.id=#{id} AND (w.dirty OR w.revision IS DISTINCT FROM p.wiki_revision))
   </select>
   <select id="current" resultType="boolean">SELECT EXISTS(SELECT 1 FROM v_retrieval_current_patch WHERE id=#{id})</select>
+  <select id="countActiveMemoryForSource" resultType="int">
+    SELECT count(*) FROM t_retrieval_patch_source target
+    JOIN t_retrieval_patch_source source ON source.doc_id=target.doc_id AND source.chunk_id=target.chunk_id
+        AND source.parse_version=target.parse_version
+    JOIN v_retrieval_current_patch p ON p.id=source.patch_id
+    WHERE target.patch_id=#{id} AND p.kind='question' AND p.status='active' AND p.sample_ref LIKE 'erm/%'
+  </select>
   <update id="setStatus">UPDATE t_retrieval_patch SET status=#{status} WHERE id=#{id}</update>
   <select id="lockPage" resultType="string" affectData="true" flushCache="true">
     INSERT INTO t_wiki_page(id,kb_id,slug,title,content) VALUES(#{newId},#{kb},'feedback/' || #{topic},#{topic},'')

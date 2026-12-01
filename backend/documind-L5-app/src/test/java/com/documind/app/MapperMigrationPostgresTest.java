@@ -199,6 +199,15 @@ VALUES ('a','k','d',0,'📦cache','u',0,6,NULL,1), ('b','k','d',1,'che72','u',3,
         assertTrue(retrieval.retrieveRouted(targets, () -> false, List.of(Kind.question), null, diag).isEmpty());
         jdbc.update("UPDATE t_knowledge_document SET chunk_version=1 WHERE id='e'");
 
+        for (int index = 0; index < 4; index++) {
+            var memory = new Proposal(Kind.question, "erm/sample-" + index,
+                    "memory " + index, null, null, List.of(c));
+            String mid = tx.execute(s -> service.propose("k", memory));
+            assertEquals(index < 3, tx.execute(s -> service.publishMemory("k", mid)));
+        }
+        assertEquals(c, service.locateOriginal("k", List.of("a", "c"), "limit"));
+        assertTrue(service.locateOriginal("other", List.of("c"), "limit") == null);
+
         var wiki = new Proposal(Kind.wiki, "demo", "offline", "Guide", "Retention", List.of(b, c));
         String wid = tx.execute(s -> service.propose("k", wiki));
         tx.executeWithoutResult(s -> service.publish("k", wid, true));

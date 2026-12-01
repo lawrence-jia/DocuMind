@@ -188,6 +188,34 @@ public class RetrievalPatchService {
         mapper.saveRevision(page);
     }
 
+    /** Locate the model-selected quotation in a current physical text chunk. */
+    public Source locateOriginal(String kb, List<String> candidateIds, String quote) {
+        for (String chunkId : candidateIds) {
+            var original = mapper.original(kb, chunkId);
+            if (original == null) continue;
+            int at = original.content().indexOf(quote);
+            if (at >= 0) {
+                return new Source(chunkId, original.version(),
+                        original.content().codePointCount(0, at), quote);
+            }
+        }
+        return null;
+    }
+
+    @Transactional
+    public boolean publishMemory(String kb, String id) {
+        // Serialize the capacity check with publication and prevent reactivating withdrawn keys.
+        mapper.lockBase(kb);
+        var patch = mapper.lockPatch(kb, id);
+        if (patch == null || !patch.kind().equals("question") || !patch.status().equals("draft")
+                || !patch.sampleRef().startsWith("erm/") || !mapper.current(id)
+                || mapper.countActiveMemoryForSource(id) >= 3) {
+            return false;
+        }
+        mapper.setStatus(id, "active");
+        return true;
+    }
+
     public Set<String> validIds(String kb, Set<String> ids, String draft) {
         return Set.copyOf(mapper.validIds(kb, List.copyOf(ids), draft));
     }

@@ -68,6 +68,8 @@ public interface RetrievalPatchMapper {
 
     boolean current(String id);
 
+    int countActiveMemoryForSource(String id);
+
     void setStatus(@Param("id") String id, @Param("status") String status);
 
     String lockPage(

@@ -13,6 +13,7 @@ import com.documind.rag.prompt.RagPromptBuilder;
 import com.documind.rag.retrieval.RagRetrievalService;
 import com.documind.rag.retrieval.RetrievalDiagnostics;
 import com.documind.repository.embedding.EmbeddingService;
+import com.documind.rag.service.RetrievalMemoryService;
 
 import lombok.RequiredArgsConstructor;
 
@@ -29,6 +30,14 @@ public class RetrievalFeedbackController {
     private final RagRetrievalService retrieval;
     private final RagPromptBuilder prompts;
     private final EmbeddingService embeddings;
+    private final RetrievalMemoryService memory;
+
+    @PostMapping("/learn")
+    public Result<RetrievalMemoryService.Outcome> learn(
+            @PathVariable String kb, @RequestBody RetrievalMemoryService.Sample sample) {
+        StpUtil.checkRole("admin");
+        return Results.success(memory.learn(kb, sample));
+    }
 
     @PostMapping("/proposals/{id}/embedding")
     public Result<Void> embedInterval(@PathVariable String kb, @PathVariable String id) {

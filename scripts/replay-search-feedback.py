@@ -14,7 +14,7 @@ from urllib.request import Request, urlopen
 def request(root, path, body):
     headers = {"Authorization": os.environ["DOCUMIND_TOKEN"], "Content-Type": "application/json"}
     req = Request(root + path, json.dumps(body, ensure_ascii=False).encode(), headers)
-    with urlopen(req, timeout=120) as response:
+    with urlopen(req, timeout=300 if path == "/learn" else 120) as response:
         result = json.load(response)
     if result.get("code") != "0":
         raise RuntimeError(result.get("message", "request failed"))
@@ -86,6 +86,24 @@ def repair_from_sources(sample, group):
                 sources=[{k: r[k] for k in ("chunkId", "version", "fromCp", "quote")} for r in group])
 
 
+def learn(api, samples, regression_file):
+    with open(regression_file, encoding="utf-8") as stream:
+        regression_set = [json.loads(line) for line in stream if line.strip()]
+    if any(s.get("split") != "regression" for s in regression_set):
+        raise ValueError("regression input must contain only regression samples")
+    for sample in samples:
+        question = sample["question"]
+        questions = list(dict.fromkeys(r["question"] for r in regression_set
+                                       if r["kb"] == sample["kb"]
+                                       and r["question"].strip().casefold() != question.strip().casefold()))[:3]
+        if not questions:
+            raise ValueError(f"No regression questions for knowledge base {sample['kb']}")
+        root = api.rstrip("/") + "/rag/retrieval-feedback/" + quote(sample["kb"], safe="")
+        outcome = request(root, "/learn", {"sampleId": sample["id"], "question": question,
+                                           "regressionQueries": questions})
+        print(json.dumps(dict(outcome, id=sample["id"]), ensure_ascii=False), flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("dataset", help="labelled JSONL; source offsets are Unicode code points")
@@ -94,12 +112,19 @@ def main():
     parser.add_argument("--candidate-budget", type=int, help="same fused-candidate cap in both runs")
     parser.add_argument("--draft", help="evaluate one unpublished patch")
     parser.add_argument("--compare-rescue", action="store_true", help="also replay the baseline with the supplied rescue query")
+    parser.add_argument("--learn", action="store_true", help="learn and publish from unlabelled adaptation queries")
+    parser.add_argument("--regressions", help="separate JSONL of stable regression questions for --learn")
     parser.add_argument("--propose", action="store_true", help="create drafts from reviewed adaptation samples")
     args = parser.parse_args()
     with open(args.dataset, encoding="utf-8") as stream:
         samples = [json.loads(line) for line in stream if line.strip()]
-    if args.propose and any(s.get("split") != "adapt" for s in samples):
-        parser.error("proposal input must contain only adapt samples")
+    if (args.propose or args.learn) and any(s.get("split") != "adapt" for s in samples):
+        parser.error("adaptation input must contain only adapt samples")
+    if args.learn:
+        if args.propose or not args.regressions:
+            parser.error("--learn requires --regressions and runs separately from --propose")
+        learn(args.api, samples, args.regressions)
+        return
     counts = Counter()
     latency = {"baseline": [], "experiment": []}
     for s in samples:
