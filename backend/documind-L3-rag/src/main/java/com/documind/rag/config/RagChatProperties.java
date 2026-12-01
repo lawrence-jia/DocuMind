@@ -49,7 +49,7 @@ public class RagChatProperties {
     /** 首轮真实精排（JEV/Rerank）Top-1 分数不低于该阈值且无多子问题时跳过多跳扩展；0 表示关闭门控。 */
     @DecimalMin("0.0") @DecimalMax("1.0") private double multihopSkipThreshold = 0.85;
     @Min(1) @Max(20) private int multihopSeedCount = 5;
-    @Min(1) @Max(20) private int multihopTermLimit = 15;
+    @Min(1) @Max(20) private int multihopTermLimit = 8;
     @Min(1) @Max(200) private int multihopCandidateLimit = 30;
     @Min(1) @Max(3600) private int taskTimeoutSeconds = 300;
     @Min(1000) @Max(3_600_000) private long recoveryIntervalMs = 60_000;

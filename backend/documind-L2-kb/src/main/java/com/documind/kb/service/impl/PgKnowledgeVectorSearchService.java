@@ -40,6 +40,14 @@ public class PgKnowledgeVectorSearchService implements KnowledgeVectorSearchServ
     private static final double MAX_SQL_TERM_DF_RATIO = 0.10;
     private static final long LEXICAL_STATS_TTL_MS = 5 * 60 * 1000L;
     private static final int MAX_CACHED_TERMS_PER_COLLECTION = 8192;
+    private static final java.util.concurrent.ExecutorService EXPANSION_EXECUTOR =
+            java.util.concurrent.Executors.newFixedThreadPool(
+                    4,
+                    r -> {
+                        Thread t = new Thread(r, "sag2-term-expand");
+                        t.setDaemon(true);
+                        return t;
+                    });
 
     private final KnowledgeChunkMapper chunks;
     private final RagVectorProperties vectorProperties;
@@ -345,15 +353,36 @@ public class PgKnowledgeVectorSearchService implements KnowledgeVectorSearchServ
             return List.of();
         }
         int perTermLimit = Math.min(cappedCandidates, Math.max(5, (cappedCandidates / terms.size()) * 2 + 2));
+        final String resolvedKbId = kbId;
+        var futures =
+                terms.stream()
+                        .map(
+                                term ->
+                                        java.util.concurrent.CompletableFuture.supplyAsync(
+                                                () -> {
+                                                    var rows =
+                                                            useBm25
+                                                                    ? chunks.searchKeywordByTermBm25(
+                                                                            resolvedKbId,
+                                                                            collectionName,
+                                                                            term.term(),
+                                                                            excludedList,
+                                                                            perTermLimit)
+                                                                    : chunks.searchKeywordByTerm(
+                                                                            collectionName,
+                                                                            question,
+                                                                            term.term(),
+                                                                            excludedList,
+                                                                            perTermLimit);
+                                                    return rows == null
+                                                            ? List.<KnowledgeChunkMapper.VectorHit>of()
+                                                            : rows;
+                                                },
+                                                EXPANSION_EXECUTOR))
+                        .toList();
         var perTermLists = new java.util.ArrayList<List<KnowledgeChunkMapper.VectorHit>>(terms.size());
-        for (var term : terms) {
-            var rows =
-                    useBm25
-                            ? chunks.searchKeywordByTermBm25(
-                                    kbId, collectionName, term.term(), excludedList, perTermLimit)
-                            : chunks.searchKeywordByTerm(
-                                    collectionName, question, term.term(), excludedList, perTermLimit);
-            perTermLists.add(rows == null ? List.of() : rows);
+        for (var future : futures) {
+            perTermLists.add(future.join());
         }
 
         // SAG2 Rank Interleaving: round-robin across bridge-term result lists to prevent single-term domination.

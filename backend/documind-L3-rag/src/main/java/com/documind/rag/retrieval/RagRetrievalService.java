@@ -224,7 +224,8 @@ public class RagRetrievalService {
                 order.stream()
                         .filter(r -> r.index() >= 0 && r.index() < pool.size())
                         .toList();
-        var passing = applyWeKnoraThreshold(valid);
+        // JEV 判别式打分呈强两极分布，不能套用常规 Cross-Encoder 的 0.20 硬阈值过滤，否则会误杀二跳桥接句甚至导致 0 召回。
+        var passing = usedJev ? valid : applyWeKnoraThreshold(valid);
         if (passing.isEmpty()) {
             return new Ranking(List.of(), true);
         }
@@ -238,6 +239,16 @@ public class RagRetrievalService {
             double finalScore =
                     crossHop ? row.score() : compositeScore(row.score(), base.score());
             blended.add(new ScoredEvidence(base.evidence(), finalScore, row.score()));
+        }
+        // JEV 只返回部分候选时，补齐剩余候选（模型分记 0.0）确保 Top-K 预算不被截断
+        if (usedJev && blended.size() < resultLimit) {
+            for (int i = 0; i < pool.size(); i++) {
+                if (seenIdx.add(i)) {
+                    var base = pool.get(i);
+                    double finalScore = crossHop ? 0.0 : compositeScore(0.0, base.score());
+                    blended.add(new ScoredEvidence(base.evidence(), finalScore, 0.0));
+                }
+            }
         }
         blended.sort(
                 Comparator.comparingDouble(ScoredEvidence::score)
