@@ -53,4 +53,11 @@ python3 scripts/replay-search-feedback.py adapt.jsonl \
   --api http://localhost:8080/api/documind --learn --regressions regression.jsonl
 ```
 
-脚本逐条调用管理员接口 `POST /rag/retrieval-feedback/{kb}/learn`，输出发布结果及草稿 ID。线上问答通过 `rag.chat.feedback-kinds` 开启 `question` 使用已发布结果。效果对照可直接跑同一个留出评测文件，比较基线、临时补查以及已发布问法的首轮召回。
+脚本逐条调用管理员接口 `POST /rag/retrieval-feedback/{kb}/learn`，stdout 输出每条样本的发布结果、草稿 ID、`regressionQueries` 与 `latencyMs`，stderr 输出按五类 `status`（`published`、`no_expansion`、`no_verified_gain`、`replay_rejected`、`capacity_or_existing`）统计的漏斗汇总及 `learnP50Ms`/`learnP95Ms`。配合 `--eval-dataset heldout.jsonl --checkpoints 0 50 100 150` 可在串行适配过程中直接输出各检查点的留出集曲线，无需数据库快照回滚。
+
+回放评测还支持以下参数与诊断字段：
+- `--top-k` 覆盖单条样本的 `topK`（如计算 `nDCG@10` 时传 `10`），`--doc-map` 传入 `docId` 到外部语料 ID 的 JSON 映射。
+- 若样本包含 `qrels`（相关性标注字典），脚本自动按阶段计分（同文档按首次出现去重）：`Recall@30` 取自 `stages.fused`，`nDCG@10` 取自 `stages.collapsed`（为空时退回 `selected`），`Hit@5` 取自真实送模引句 `sent`。
+- 每次实验回放都会记录 `feedbackFired`（`{kb}/feedback` 通道是否有候选）与 `feedbackHit`（该通道是否命中证据），并按样本可选字段 `touched`（`byTouched`）与 `tag`（`byTag`）拆分统计；同时输出基线与实验组的 `P50`/`P95` 延迟。
+
+线上问答通过 `rag.chat.feedback-kinds` 开启 `question` 使用已发布结果。效果对照可直接跑同一个留出评测文件，比较基线、临时补查以及已发布问法的首轮召回。
