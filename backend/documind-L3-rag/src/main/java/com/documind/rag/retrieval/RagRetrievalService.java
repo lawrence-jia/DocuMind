@@ -116,7 +116,8 @@ public class RagRetrievalService {
         var bestVector = new HashMap<String, KnowledgeVectorSearchService.Hit>();
         var bestKeyword = new HashMap<String, KnowledgeVectorSearchService.Hit>();
         var bestEntity = new HashMap<String, KnowledgeVectorSearchService.Hit>();
-        for (String question : questions) {
+        for (int i = 0; i < questions.size(); i++) {
+            String question = questions.get(i);
             checkCancelled(cancelled);
             if (scope.vectorEnabled()) {
                 var key = new EmbeddingKey(scope.embeddingModel(), question);
@@ -126,8 +127,8 @@ public class RagRetrievalService {
                                 input -> {
                                     var values = embeddings.embed(input.question(), input.model());
                                     float[] result = new float[values.size()];
-                                    for (int i = 0; i < values.size(); i++)
-                                        result[i] = values.get(i);
+                                    for (int j = 0; j < values.size(); j++)
+                                        result[j] = values.get(j);
                                     return result;
                                 });
                 checkCancelled(cancelled);
@@ -140,7 +141,10 @@ public class RagRetrievalService {
                 }
             }
             if (scope.keywordEnabled()) {
-                Map<String, Double> extraTermWeights = collectLexicalExpansions(scope, question);
+                boolean allowTermVector =
+                        i == 0 && needsTable1TermVectorExpansion(scope, bestVector);
+                Map<String, Double> extraTermWeights =
+                        collectLexicalExpansions(scope, question, allowTermVector);
                 var keywordHits =
                         extraTermWeights.isEmpty()
                                 ? search.searchKeywords(scope.collectionName(), question, recallTopK)
@@ -192,21 +196,40 @@ public class RagRetrievalService {
                 600);
     }
 
+    private boolean needsTable1TermVectorExpansion(
+            KnowledgeBaseCatalog.Scope scope,
+            Map<String, KnowledgeVectorSearchService.Hit> bestVector) {
+        if (!properties.isTermVectorExpansionEnabled()
+                || !scope.vectorEnabled()
+                || termExpansion.isEmpty()) {
+            return false;
+        }
+        if (bestVector.isEmpty()) {
+            return true;
+        }
+        double minDistance =
+                bestVector.values().stream()
+                        .filter(h -> h.distance() != null && Double.isFinite(h.distance()))
+                        .mapToDouble(KnowledgeVectorSearchService.Hit::distance)
+                        .min()
+                        .orElse(1.0);
+        return minDistance > 0.45;
+    }
+
     private Map<String, Double> collectLexicalExpansions(
-            KnowledgeBaseCatalog.Scope scope, String question) {
+            KnowledgeBaseCatalog.Scope scope, String question, boolean allowTermVector) {
         var extra = new LinkedHashMap<String, Double>();
         if (properties.isSynonymExpansionEnabled() && termNormalizer.isPresent()) {
             try {
-                for (String term : termNormalizer.get().expandBidirectional(question)) {
+                for (String term :
+                        termNormalizer.get().expandBidirectional(scope.id(), question)) {
                     extra.merge(term, SYNONYM_EXPANSION_WEIGHT, Math::max);
                 }
             } catch (RuntimeException failure) {
                 log.debug("Bidirectional synonym expansion skipped: {}", failure.getMessage());
             }
         }
-        if (properties.isTermVectorExpansionEnabled()
-                && scope.vectorEnabled()
-                && termExpansion.isPresent()) {
+        if (allowTermVector) {
             try {
                 var vectorTerms =
                         termExpansion

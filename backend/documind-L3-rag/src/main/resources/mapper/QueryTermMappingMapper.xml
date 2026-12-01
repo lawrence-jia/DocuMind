@@ -92,4 +92,15 @@
         <include refid="ruleOrder"/>
         LIMIT 1000
     </select>
+
+    <select id="selectEnabledRulesForKb" resultMap="rule">
+        SELECT source_term, target_term
+        FROM t_query_term_mapping
+        WHERE <include refid="globalFilter"/>
+          AND enabled = 1
+          AND match_type = 1
+          AND (source = 'MANUAL' OR kb_id IS NULL OR kb_id = #{kbId})
+        <include refid="ruleOrder"/>
+        LIMIT 1000
+    </select>
 </mapper>

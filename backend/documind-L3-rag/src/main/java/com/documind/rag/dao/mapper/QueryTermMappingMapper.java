@@ -22,6 +22,8 @@ public interface QueryTermMappingMapper {
 
     List<Rule> selectEnabledGlobalRules();
 
+    List<Rule> selectEnabledRulesForKb(@Param("kbId") String kbId);
+
     record Rule(String source, String target) { }
 
     record RuleValues(String sourceTerm, String targetTerm, int matchType, int priority, int enabled, String remark) { }

@@ -31,6 +31,14 @@ public class KbTermEmbeddingService implements KbTermExpansionService {
     private static final int EMBED_BATCH_SIZE = 64;
     private static final int MAX_EXPANSIONS_PER_TERM = 2;
     private static final double WEIGHT_DISCOUNT = 0.45;
+    private static final java.util.concurrent.ExecutorService TERM_SEARCH_EXECUTOR =
+            java.util.concurrent.Executors.newFixedThreadPool(
+                    4,
+                    r -> {
+                        Thread t = new Thread(r, "sag2-term-vec-search");
+                        t.setDaemon(true);
+                        return t;
+                    });
 
     private final KbTermEmbeddingMapper termEmbeddings;
     private final EmbeddingService embeddingService;
@@ -139,23 +147,33 @@ public class KbTermEmbeddingService implements KbTermExpansionService {
         var originalTerms = new HashSet<>(eligible);
         var expanded = new LinkedHashMap<String, Double>();
 
-        for (int i = 0; i < eligible.size() && expanded.size() < maxExpansions; i++) {
+        var futures = new ArrayList<java.util.concurrent.CompletableFuture<List<KbTermEmbeddingMapper.SimilarTerm>>>(eligible.size());
+        for (int i = 0; i < eligible.size(); i++) {
             String queryTerm = eligible.get(i);
             String literal = formatVector(vectors.get(i), expectedDim);
             if (literal == null) {
                 continue;
             }
-            var neighbors =
-                    termEmbeddings.searchSimilarTerms(
-                            collectionName,
-                            literal,
-                            maxDistance,
-                            queryTerm,
-                            MAX_EXPANSIONS_PER_TERM);
-            if (neighbors == null || neighbors.isEmpty()) {
+            futures.add(
+                    java.util.concurrent.CompletableFuture.supplyAsync(
+                            () -> {
+                                var rows =
+                                        termEmbeddings.searchSimilarTerms(
+                                                collectionName,
+                                                literal,
+                                                maxDistance,
+                                                queryTerm,
+                                                MAX_EXPANSIONS_PER_TERM);
+                                return rows == null ? List.of() : rows;
+                            },
+                            TERM_SEARCH_EXECUTOR));
+        }
+
+        for (var future : futures) {
+            if (expanded.size() >= maxExpansions) {
                 continue;
             }
-            for (var neighbor : neighbors) {
+            for (var neighbor : future.join()) {
                 if (neighbor == null
                         || neighbor.term() == null
                         || neighbor.term().isBlank()

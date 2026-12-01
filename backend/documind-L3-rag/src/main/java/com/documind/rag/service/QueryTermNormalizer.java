@@ -51,10 +51,24 @@ public class QueryTermNormalizer {
      * the document.
      */
     public List<String> expandBidirectional(String question) {
+        return expandBidirectional(null, question);
+    }
+
+    /**
+     * Non-destructive bidirectional synonym expansion scoped to global manual rules plus automatic
+     * rules extracted for {@code kbId} (Table 2).
+     */
+    public List<String> expandBidirectional(String kbId, String question) {
         if (question == null || question.isBlank()) {
             return List.of();
         }
-        var rules = mappings.selectEnabledGlobalRules();
+        var rules =
+                (kbId == null || kbId.isBlank())
+                        ? mappings.selectEnabledGlobalRules()
+                        : mappings.selectEnabledRulesForKb(kbId);
+        if ((rules == null || rules.isEmpty()) && kbId != null && !kbId.isBlank()) {
+            rules = mappings.selectEnabledGlobalRules();
+        }
         if (rules == null || rules.isEmpty()) {
             return List.of();
         }

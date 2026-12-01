@@ -1,9 +1,12 @@
 package com.documind.kb.service.impl;
 
 import java.text.Normalizer;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.regex.Pattern;
 
@@ -18,6 +21,8 @@ import java.util.regex.Pattern;
  */
 public final class KbTermVocabularyExtractor {
     private static final int MAX_TERMS_PER_DOCUMENT = 500;
+    private static final int MAX_TERMS_LARGE_DOCUMENT = 4000;
+    private static final int MAX_QUERY_TERMS = 6;
     private static final int MAX_TERM_LENGTH = 64;
     private static final int MIN_ASCII_EXPANSION_LENGTH = 5;
 
@@ -30,19 +35,62 @@ public final class KbTermVocabularyExtractor {
 
     private KbTermVocabularyExtractor() {}
 
-    /** Extracts unique normalized vocabulary terms from a document's title and chunk contents. */
+    /**
+     * Extracts normalized vocabulary terms across the entire document without early-truncating
+     * trailing sections; for large multi-passage documents, scales capacity and prioritizes
+     * recurring non-boilerplate terms.
+     */
     public static List<String> extractDocumentTerms(String title, List<String> chunkTexts) {
-        var terms = new LinkedHashSet<String>();
-        collectFromText(title, terms);
+        int chunkCount = chunkTexts == null ? 0 : chunkTexts.size();
+        int maxTerms =
+                Math.min(
+                        MAX_TERMS_LARGE_DOCUMENT,
+                        Math.max(MAX_TERMS_PER_DOCUMENT, chunkCount / 2));
+        var termChunkFreq = new LinkedHashMap<String, Integer>();
+        var titleTerms = new LinkedHashSet<String>();
+        collectUniqueTerms(title, titleTerms);
+        for (String term : titleTerms) {
+            termChunkFreq.merge(term, 1, Integer::sum);
+        }
         if (chunkTexts != null) {
             for (String text : chunkTexts) {
-                if (terms.size() >= MAX_TERMS_PER_DOCUMENT) {
-                    break;
+                var chunkTerms = new LinkedHashSet<String>();
+                collectUniqueTerms(text, chunkTerms);
+                for (String term : chunkTerms) {
+                    termChunkFreq.merge(term, 1, Integer::sum);
                 }
-                collectFromText(text, terms);
             }
         }
-        return List.copyOf(terms);
+        if (termChunkFreq.isEmpty()) {
+            return List.of();
+        }
+        if (termChunkFreq.size() <= maxTerms && chunkCount < 20) {
+            return List.copyOf(termChunkFreq.keySet());
+        }
+        int maxAllowedFreq =
+                chunkCount >= 20 ? Math.max(3, (int) (chunkCount * 0.30)) : Integer.MAX_VALUE;
+        var candidates = new ArrayList<Map.Entry<String, Integer>>(termChunkFreq.size());
+        for (var entry : termChunkFreq.entrySet()) {
+            if (entry.getValue() <= maxAllowedFreq || titleTerms.contains(entry.getKey())) {
+                candidates.add(entry);
+            }
+        }
+        candidates.sort(
+                (a, b) -> {
+                    int freqCmp = Integer.compare(b.getValue(), a.getValue());
+                    if (freqCmp != 0) {
+                        return freqCmp;
+                    }
+                    return Integer.compare(b.getKey().length(), a.getKey().length());
+                });
+        var selected = new ArrayList<String>(Math.min(maxTerms, candidates.size()));
+        for (var entry : candidates) {
+            selected.add(entry.getKey());
+            if (selected.size() >= maxTerms) {
+                break;
+            }
+        }
+        return List.copyOf(selected);
     }
 
     /** Extracts query terms eligible for high-threshold vocabulary vector expansion (Table 1). */
@@ -51,15 +99,16 @@ public final class KbTermVocabularyExtractor {
             return List.of();
         }
         var raw = new LinkedHashSet<String>();
-        collectFromText(question, raw);
-        var eligible = new LinkedHashSet<String>();
+        collectUniqueTerms(question, raw);
+        var eligible = new ArrayList<String>();
         for (String term : raw) {
             if (isEligibleForVectorExpansion(term)) {
                 eligible.add(term);
             }
-            if (eligible.size() >= 12) {
-                break;
-            }
+        }
+        if (eligible.size() > MAX_QUERY_TERMS) {
+            eligible.sort((a, b) -> Integer.compare(b.length(), a.length()));
+            return List.copyOf(eligible.subList(0, MAX_QUERY_TERMS));
         }
         return List.copyOf(eligible);
     }
@@ -100,20 +149,20 @@ public final class KbTermVocabularyExtractor {
                 .strip();
     }
 
-    private static void collectFromText(String text, Set<String> out) {
-        if (text == null || text.isBlank() || out.size() >= MAX_TERMS_PER_DOCUMENT) {
+    private static void collectUniqueTerms(String text, Set<String> out) {
+        if (text == null || text.isBlank()) {
             return;
         }
         String normalized = normalize(text);
         var latin = LATIN_WORD.matcher(normalized);
-        while (latin.find() && out.size() < MAX_TERMS_PER_DOCUMENT) {
+        while (latin.find()) {
             String token = latin.group();
             if (isEligibleForVectorExpansion(token)) {
                 out.add(token);
             }
         }
         var cjk = CJK_PHRASE.matcher(normalized);
-        while (cjk.find() && out.size() < MAX_TERMS_PER_DOCUMENT) {
+        while (cjk.find()) {
             String run = cjk.group();
             int len = run.codePointCount(0, run.length());
             if (len <= 6 && isEligibleForVectorExpansion(run)) {
@@ -121,9 +170,6 @@ public final class KbTermVocabularyExtractor {
             }
             if (len > 3) {
                 for (String gram : Sag2LexicalTokenizer.tokenize(run)) {
-                    if (out.size() >= MAX_TERMS_PER_DOCUMENT) {
-                        break;
-                    }
                     if (isEligibleForVectorExpansion(gram)) {
                         out.add(gram);
                     }

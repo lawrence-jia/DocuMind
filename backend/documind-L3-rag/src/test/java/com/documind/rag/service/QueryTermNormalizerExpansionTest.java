@@ -42,6 +42,17 @@ class QueryTermNormalizerExpansionTest {
     }
 
     @Test
+    void expandBidirectionalUsesKbScopedRulesWhenKbIdProvided() {
+        var mapper = mock(QueryTermMappingMapper.class);
+        when(mapper.selectEnabledRulesForKb("kb-2"))
+                .thenReturn(List.of(new QueryTermMappingMapper.Rule("TP", "Tensor Parallel")));
+        var normalizer = new QueryTermNormalizer(mapper);
+
+        assertEquals(List.of("Tensor Parallel"), normalizer.expandBidirectional("kb-2", "TP config"));
+        verify(mapper).selectEnabledRulesForKb("kb-2");
+    }
+
+    @Test
     @SuppressWarnings("unchecked")
     void ragRetrievalServiceCombinesTable1AndTable2ExpansionsForKeywordSearch() {
         var catalog = mock(KnowledgeBaseCatalog.class);
@@ -105,5 +116,47 @@ class QueryTermNormalizerExpansionTest {
         Map<String, Double> weights = captor.getValue();
         assertEquals(0.70, weights.get("Kubernetes"), 1e-6);
         assertEquals(0.42, weights.get("deploy"), 1e-6);
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void ragRetrievalServiceSkipsTable1WhenVectorRecallIsStrongAndSkipsSubQuestions() {
+        var catalog = mock(KnowledgeBaseCatalog.class);
+        var embeddings = mock(EmbeddingService.class);
+        var search = mock(KnowledgeVectorSearchService.class);
+        var reranker = mock(ConfiguredReranker.class);
+        var mapper = mock(QueryTermMappingMapper.class);
+        var termExpansion = mock(KbTermExpansionService.class);
+
+        var scope = new KnowledgeBaseCatalog.Scope("kb-1", "KB", "col-1", "embed-1", true, true);
+        when(catalog.requireReady("kb-1")).thenReturn(scope);
+        when(embeddings.embed(anyString(), eq("embed-1"))).thenReturn(List.of(1.0f, 0.0f));
+        // Strong vector hit (distance 0.25 <= 0.45) should skip Table 1 vector expansion
+        var strongVec = new KnowledgeVectorSearchService.Hit("v-1", "d-1", "kb-1", "strong match", 0.25, "Doc1", "md");
+        when(search.search(eq("col-1"), any(), anyInt())).thenReturn(List.of(strongVec));
+        when(mapper.selectEnabledRulesForKb("kb-1")).thenReturn(List.of());
+        when(search.searchKeywords(eq("col-1"), anyString(), anyInt())).thenReturn(List.of());
+        when(search.searchEntities(anyString(), anyString(), anyInt())).thenReturn(List.of());
+        when(search.expand(anyString(), anyList())).thenAnswer(inv -> inv.getArgument(1));
+
+        var props = new RagChatProperties();
+        props.setMultihopExpansionEnabled(false);
+        props.setDppDiversityEnabled(false);
+
+        var service =
+                new RagRetrievalService(
+                        catalog,
+                        embeddings,
+                        search,
+                        props,
+                        reranker,
+                        Optional.empty(),
+                        Optional.of(new QueryTermNormalizer(mapper)),
+                        Optional.of(termExpansion));
+
+        service.retrieveRouted(
+                List.of(new RagRetrievalService.Target("kb-1", List.of("primary q", "rewritten q"), 5)),
+                () -> false);
+        verifyNoInteractions(termExpansion);
     }
 }
