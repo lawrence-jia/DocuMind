@@ -1,6 +1,7 @@
 import { DocumentProcessingPanel } from "./DocumentProcessingPanel";
 import { AdaptiveChunkConfig, adaptiveConfig, adaptiveDefaults, configString, isAdaptiveStrategy } from "./AdaptiveChunkConfig";
 import { DocumentExtractionDialog } from "./DocumentExtractionDialog";
+import { DocumentScheduleDialog } from "./DocumentScheduleDialog";
 import { ResourceError } from "@/components/common/ResourceError";
 import { useResourceRequest } from "@/hooks/useResourceRequest";
 import { useDefaultPageSize } from "@/hooks/useDefaultPageSize";
@@ -24,7 +25,6 @@ import { Form, FormControl, FormDescription, FormField, FormItem, FormLabel, For
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { RelativeTime } from "@/components/RelativeTime";
 import { formatFullDateTime } from "@/utils/time";
 
@@ -69,10 +69,6 @@ const STATUS_OPTIONS = [
 const SOURCE_OPTIONS = [
   { value: "file", label: "Local File" },
   { value: "url", label: "Remote URL" }
-];
-
-const PROCESS_MODE_OPTIONS = [
-  { value: "chunk", label: "直接分块" }
 ];
 
 const NO_CHUNK_VALUE = -1;
@@ -146,40 +142,6 @@ const formatSourceLabel = (sourceType?: string | null) => {
   if (normalized === "url") return "Remote URL";
   if (normalized === "file") return "Local File";
   return "-";
-};
-
-const ProcessModeCell = ({ doc, pipelineMap }: { doc: KnowledgeDocument; pipelineMap: Map<string, string> }) => {
-  const mode = doc.processMode?.toLowerCase();
-  if (mode === "chunk") {
-    const detail = doc.chunkStrategy ? formatChunkStrategy(doc.chunkStrategy) : null;
-    const trigger = <span className="cursor-default text-sm">Chunk</span>;
-    if (!detail) return trigger;
-    return (
-      <TooltipProvider delayDuration={300}>
-        <Tooltip>
-          <TooltipTrigger asChild>{trigger}</TooltipTrigger>
-          <TooltipContent><p>策略：{detail}</p></TooltipContent>
-        </Tooltip>
-      </TooltipProvider>
-    );
-  }
-  if (mode === "pipeline") {
-    const pid = doc.pipelineId ? String(doc.pipelineId) : null;
-    const name = pid ? pipelineMap.get(pid) : null;
-    return (
-      <TooltipProvider delayDuration={300}>
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <span className="cursor-default text-sm">Data Pipeline</span>
-          </TooltipTrigger>
-          {name ? (
-            <TooltipContent><p>{name}</p></TooltipContent>
-          ) : null}
-        </Tooltip>
-      </TooltipProvider>
-    );
-  }
-  return <span className="text-muted-foreground/35 text-sm">-</span>;
 };
 
 const formatChunkStrategy = (strategy?: string | null) => {
@@ -268,7 +230,6 @@ export function KnowledgeDocumentsPage() {
   const [detailOcrLanguage, setDetailOcrLanguage] = useState("chi_sim+eng");
   const [detailParsing, setDetailParsing] = useState<DocumentParsingCapabilities | null>(null);
   const [detailSaving, setDetailSaving] = useState(false);
-  const [detailProcessMode, setDetailProcessMode] = useState("chunk");
   const [detailChunkStrategy, setDetailChunkStrategy] = useState("fixed_size");
   const [detailStrategies, setDetailStrategies] = useState<ChunkStrategyOption[]>([]);
   const [detailConfigValues, setDetailConfigValues] = useState<Record<string, string>>({});
@@ -278,6 +239,7 @@ export function KnowledgeDocumentsPage() {
   const [detailScheduleEnabled, setDetailScheduleEnabled] = useState(false);
   const [detailScheduleCron, setDetailScheduleCron] = useState("");
   const [logTarget, setLogTarget] = useState<KnowledgeDocument | null>(null);
+  const [scheduleTarget, setScheduleTarget] = useState<KnowledgeDocument | null>(null);
   const [logData, setLogData] = useState<PageResult<KnowledgeDocumentChunkLog> | null>(null);
   const [logLoading, setLogLoading] = useState(false);
   const [previewTarget, setPreviewTarget] = useState<KnowledgeDocument | null>(null);
@@ -286,7 +248,6 @@ export function KnowledgeDocumentsPage() {
   const [previewLoading, setPreviewLoading] = useState(false);
 
   const documents = pageData?.records || [];
-  const pipelineMap = new Map<string, string>(); // 历史记录仍可展示 Pipeline ID。
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [batchOperating, setBatchOperating] = useState(false);
   const [batchDeleteOpen, setBatchDeleteOpen] = useState(false);
@@ -403,8 +364,6 @@ export function KnowledgeDocumentsPage() {
       setDetailOcrMode(String(parserConfig.ocr_mode || "auto"));
       setDetailOcrLanguage(String(parserConfig.ocr_language || "chi_sim+eng"));
       getDocumentParsingCapabilities().then(setDetailParsing).catch(() => {});
-      const mode = "chunk"; // 历史 Pipeline 文档需保存为直接分块后执行。
-      setDetailProcessMode(mode);
       setDetailChunkStrategy((detailTarget.chunkStrategy || "auto").toLowerCase());
       setDetailSourceLocation(detailTarget.sourceLocation || "");
       setDetailScheduleEnabled(Boolean(detailTarget.scheduleEnabled));
@@ -428,12 +387,11 @@ export function KnowledgeDocumentsPage() {
         setDetailOriginalChunkSize(rawChunkSize || "512");
       }
 
-      // 加载策略列表和管道列表
+      // 加载分块策略
       getChunkStrategies().then(setDetailStrategies).catch(()=>toast.error("分块策略加载失败，请关闭后重试"));
 
     } else {
       setDetailName("");
-      setDetailProcessMode("chunk");
       setDetailChunkStrategy("fixed_size");
       setDetailConfigValues({});
       setDetailStrategies([]);
@@ -508,14 +466,11 @@ export function KnowledgeDocumentsPage() {
         docName: nextName,
         parserEngine: detailParserEngine,
         parserConfig: JSON.stringify({ocr_mode: detailParserEngine === "simple" ? "off" : detailOcrMode, ocr_language: detailOcrLanguage}),
-        processMode: detailProcessMode,
       };
-      if (detailProcessMode === "chunk") {
-        data.chunkStrategy = detailChunkStrategy;
-        const strategy = detailStrategies.find(s => s.value === detailChunkStrategy);
-        const defaults = Object.fromEntries(Object.entries(strategy?.defaultConfig ?? {}).map(([key, value]) => [key, configString(value)]));
-        data.chunkConfig = JSON.stringify(buildChunkConfig(detailChunkStrategy, { ...defaults, ...detailConfigValues }));
-      }
+      data.chunkStrategy = detailChunkStrategy;
+      const strategy = detailStrategies.find(s => s.value === detailChunkStrategy);
+      const defaults = Object.fromEntries(Object.entries(strategy?.defaultConfig ?? {}).map(([key, value]) => [key, configString(value)]));
+      data.chunkConfig = JSON.stringify(buildChunkConfig(detailChunkStrategy, { ...defaults, ...detailConfigValues }));
       // 添加定时调度相关字段（仅 URL 类型）
       if (detailTarget.sourceType?.toLowerCase() === "url" && !detailTarget.dataSourceId) {
         data.sourceLocation = detailSourceLocation.trim();
@@ -760,7 +715,7 @@ export function KnowledgeDocumentsPage() {
                     <TableHead className="w-[110px]">状态</TableHead>
                     <TableHead className="w-[70px]">启用</TableHead>
                     <TableHead className="w-[80px]">分块数</TableHead>
-                    <TableHead className="w-[120px]">处理模式</TableHead>
+                    <TableHead className="w-[120px]">分块策略</TableHead>
                     <TableHead className="w-[170px]">更新时间</TableHead>
                     <TableHead className="w-[170px] text-left">操作</TableHead>
                   </TableRow>
@@ -847,7 +802,7 @@ export function KnowledgeDocumentsPage() {
                       )}
                     </TableCell>
                     <TableCell>
-                      <ProcessModeCell doc={doc} pipelineMap={pipelineMap} />
+                      {formatChunkStrategy(doc.chunkStrategy)}
                     </TableCell>
                     <TableCell>
                       <RelativeTime value={doc.updateTime} updatedBy={doc.updatedBy} />
@@ -899,9 +854,15 @@ export function KnowledgeDocumentsPage() {
                               <Download className="mr-2 h-4 w-4" />
                               下载文件
                             </DropdownMenuItem>
+                            {doc.sourceType?.toLowerCase() === "url" && !doc.dataSourceId && (
+                              <DropdownMenuItem onSelect={() => setScheduleTarget(doc)}>
+                                <RefreshCw className="mr-2 h-4 w-4" />
+                                URL 刷新记录
+                              </DropdownMenuItem>
+                            )}
                             <DropdownMenuItem onClick={() => handleOpenChunkLogs(doc)}>
                               <FileBarChart className="mr-2 h-4 w-4" />
-                              历史处理记录
+                              最近处理记录
                             </DropdownMenuItem>
                             <DropdownMenuItem
                               className="text-destructive focus:text-destructive"
@@ -959,6 +920,9 @@ export function KnowledgeDocumentsPage() {
           )}
         </DialogContent>
       </Dialog>
+      {scheduleTarget && (
+        <DocumentScheduleDialog key={scheduleTarget.id} docId={scheduleTarget.id} docName={scheduleTarget.docName} onClose={() => setScheduleTarget(null)} />
+      )}
       <DocumentExtractionDialog document={extractionTarget} onClose={() => setExtractionTarget(null)} />
       <UploadDialog
         open={uploadOpen}
@@ -1131,100 +1095,83 @@ export function KnowledgeDocumentsPage() {
                 </>
               ) : null}
 
-              <div>
-                <div className="text-sm font-medium mb-2">处理模式</div>
-                <Select value={detailProcessMode} onValueChange={setDetailProcessMode}>
-                  <SelectTrigger><SelectValue /></SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="chunk">分块策略</SelectItem>
-
-                  </SelectContent>
-                </Select>
-                <div className="text-sm text-muted-foreground mt-1">
-                  所有大小均按字符计数；修改配置后，点击重新分块才会更新现有分块。
+              <div className="space-y-3 rounded-lg border p-3">
+                <div>
+                  <div className="text-sm font-medium mb-2">分块策略</div>
+                  <Select value={detailChunkStrategy} onValueChange={handleDetailStrategyChange}>
+                    <SelectTrigger><SelectValue /></SelectTrigger>
+                    <SelectContent>
+                      {!detailStrategies.some(s => s.value === detailChunkStrategy) && detailChunkStrategy && <SelectItem value={detailChunkStrategy}>{formatChunkStrategy(detailChunkStrategy)}（历史配置）</SelectItem>}
+                      {detailStrategies.map(s => (
+                        <SelectItem key={s.value} value={s.value}>{s.label || s.value}</SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
                 </div>
-              </div>
 
-              {detailProcessMode === "chunk" ? (
-                <div className="space-y-3 rounded-lg border p-3">
-                  <>
-                  <div>
-                    <div className="text-sm font-medium mb-2">分块策略</div>
-                    <Select value={detailChunkStrategy} onValueChange={handleDetailStrategyChange}>
-                      <SelectTrigger><SelectValue /></SelectTrigger>
-                      <SelectContent>
-                        {!detailStrategies.some(s => s.value === detailChunkStrategy) && detailChunkStrategy && <SelectItem value={detailChunkStrategy}>{formatChunkStrategy(detailChunkStrategy)}（历史配置）</SelectItem>}
-                        {detailStrategies.map(s => (
-                          <SelectItem key={s.value} value={s.value}>{s.label || s.value}</SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-                  </div>
-
-                  {isAdaptiveStrategy(detailChunkStrategy) ? <AdaptiveChunkConfig values={detailConfigValues} onChange={(key, value) => setDetailConfigValues(v => ({ ...v, [key]: value }))} /> : detailChunkStrategy === "fixed_size" ? (
-                    <div className="grid gap-4 md:grid-cols-3">
-                      <div>
-                        <div className="text-sm font-medium mb-2">块大小</div>
-                        <Input type="number" value={detailConfigValues["chunkSize"] ?? "512"}
-                          onChange={e => handleDetailChunkSizeChange(e.target.value)} />
-                        <div className="text-sm text-muted-foreground mt-1">字符数</div>
-                      </div>
-                      <div>
-                        <div className="text-sm font-medium mb-2">重叠大小</div>
-                        <Input type="number" value={detailConfigValues["overlapSize"] ?? "128"}
-                          onChange={e => setDetailConfigValues(v => ({ ...v, overlapSize: e.target.value }))} />
-                      </div>
-                      <div>
-                        <div className="text-sm font-medium mb-2">不分块</div>
-                        <div className="flex h-9 items-center">
-                          <button
-                            type="button"
-                            role="switch"
-                            aria-checked={detailNoChunk}
-                            onClick={handleDetailNoChunkToggle}
+                {isAdaptiveStrategy(detailChunkStrategy) ? <AdaptiveChunkConfig values={detailConfigValues} onChange={(key, value) => setDetailConfigValues(v => ({ ...v, [key]: value }))} /> : detailChunkStrategy === "fixed_size" ? (
+                  <div className="grid gap-4 md:grid-cols-3">
+                    <div>
+                      <div className="text-sm font-medium mb-2">块大小</div>
+                      <Input type="number" value={detailConfigValues["chunkSize"] ?? "512"}
+                        onChange={e => handleDetailChunkSizeChange(e.target.value)} />
+                      <div className="text-sm text-muted-foreground mt-1">字符数</div>
+                    </div>
+                    <div>
+                      <div className="text-sm font-medium mb-2">重叠大小</div>
+                      <Input type="number" value={detailConfigValues["overlapSize"] ?? "128"}
+                        onChange={e => setDetailConfigValues(v => ({ ...v, overlapSize: e.target.value }))} />
+                    </div>
+                    <div>
+                      <div className="text-sm font-medium mb-2">不分块</div>
+                      <div className="flex h-9 items-center">
+                        <button
+                          type="button"
+                          role="switch"
+                          aria-checked={detailNoChunk}
+                          onClick={handleDetailNoChunkToggle}
+                          className={cn(
+                            "relative inline-flex h-5 w-9 items-center rounded-full transition-colors focus:outline-none focus:ring-2 focus:ring-ring focus:ring-offset-2 focus:ring-offset-background",
+                            detailNoChunk ? "bg-brand-600" : "bg-muted"
+                          )}
+                        >
+                          <span
                             className={cn(
-                              "relative inline-flex h-5 w-9 items-center rounded-full transition-colors focus:outline-none focus:ring-2 focus:ring-ring focus:ring-offset-2 focus:ring-offset-background",
-                              detailNoChunk ? "bg-brand-600" : "bg-muted"
+                              "inline-block h-4 w-4 transform rounded-full bg-background shadow transition-transform",
+                              detailNoChunk ? "translate-x-4" : "translate-x-1"
                             )}
-                          >
-                            <span
-                              className={cn(
-                                "inline-block h-4 w-4 transform rounded-full bg-background shadow transition-transform",
-                                detailNoChunk ? "translate-x-4" : "translate-x-1"
-                              )}
-                            />
-                          </button>
-                        </div>
-                        <div className="text-sm text-muted-foreground mt-1">开启后块大小为-1</div>
+                          />
+                        </button>
                       </div>
+                      <div className="text-sm text-muted-foreground mt-1">开启后块大小为-1</div>
                     </div>
-                  ) : (
-                    <div className="grid gap-4 md:grid-cols-2">
-                      <div>
-                        <div className="text-sm font-medium mb-2">理想块大小</div>
-                        <Input type="number" value={detailConfigValues["targetChars"] ?? "1400"}
-                          onChange={e => setDetailConfigValues(v => ({ ...v, targetChars: e.target.value }))} />
-                      </div>
-                      <div>
-                        <div className="text-sm font-medium mb-2">块上限</div>
-                        <Input type="number" value={detailConfigValues["maxChars"] ?? "1800"}
-                          onChange={e => setDetailConfigValues(v => ({ ...v, maxChars: e.target.value }))} />
-                      </div>
-                      <div>
-                        <div className="text-sm font-medium mb-2">块下限</div>
-                        <Input type="number" value={detailConfigValues["minChars"] ?? "600"}
-                          onChange={e => setDetailConfigValues(v => ({ ...v, minChars: e.target.value }))} />
-                      </div>
-                      <div>
-                        <div className="text-sm font-medium mb-2">重叠大小</div>
-                        <Input type="number" value={detailConfigValues["overlapChars"] ?? "0"}
-                          onChange={e => setDetailConfigValues(v => ({ ...v, overlapChars: e.target.value }))} />
-                      </div>
+                  </div>
+                ) : (
+                  <div className="grid gap-4 md:grid-cols-2">
+                    <div>
+                      <div className="text-sm font-medium mb-2">理想块大小</div>
+                      <Input type="number" value={detailConfigValues["targetChars"] ?? "1400"}
+                        onChange={e => setDetailConfigValues(v => ({ ...v, targetChars: e.target.value }))} />
                     </div>
-                  )}
-                  </>
-                </div>
-              ) : null}
+                    <div>
+                      <div className="text-sm font-medium mb-2">块上限</div>
+                      <Input type="number" value={detailConfigValues["maxChars"] ?? "1800"}
+                        onChange={e => setDetailConfigValues(v => ({ ...v, maxChars: e.target.value }))} />
+                    </div>
+                    <div>
+                      <div className="text-sm font-medium mb-2">块下限</div>
+                      <Input type="number" value={detailConfigValues["minChars"] ?? "600"}
+                        onChange={e => setDetailConfigValues(v => ({ ...v, minChars: e.target.value }))} />
+                    </div>
+                    <div>
+                      <div className="text-sm font-medium mb-2">重叠大小</div>
+                      <Input type="number" value={detailConfigValues["overlapChars"] ?? "0"}
+                        onChange={e => setDetailConfigValues(v => ({ ...v, overlapChars: e.target.value }))} />
+                    </div>
+                  </div>
+                )}
+                <p className="text-xs text-muted-foreground">保存配置后，重新分块才会更新现有分块。</p>
+              </div>
             </div>
           ) : null}
           <DialogFooter>
@@ -1308,8 +1255,6 @@ export function KnowledgeDocumentsPage() {
           ) : logData && logData.records.length > 0 ? (
             <div className="space-y-4">
               {logData.records.slice(0, 1).map((log) => {
-                const isPipelineLog = log.processMode?.toLowerCase() === "pipeline";
-                const chunkLabel = isPipelineLog ? "数据通道耗时" : "分块耗时";
                 return (
                 <div key={log.id} className="space-y-4">
                   {/* 状态 + 基本信息 */}
@@ -1324,32 +1269,26 @@ export function KnowledgeDocumentsPage() {
                         {formatLogStatus(log.status)}
                       </span>
                       <span className="text-sm text-muted-foreground">
-                        {log.processMode === "pipeline" ? "数据通道" : "直接分块"}
-                        {log.processMode === "chunk" && log.chunkStrategy ? ` · ${formatChunkStrategy(log.chunkStrategy)}` : ""}
-                        {log.processMode === "pipeline" && (log.pipelineName || log.pipelineId) ? ` · ${log.pipelineName || log.pipelineId}` : ""}
+                        {formatChunkStrategy(log.chunkStrategy)}
                       </span>
                     </div>
                     <span className="text-2xl font-semibold tabular-nums">{log.chunkCount ?? 0} <span className="text-sm font-normal text-muted-foreground">块</span></span>
                   </div>
 
                   {/* 耗时指标卡片 */}
-                  <div className={cn("grid gap-3", isPipelineLog ? "grid-cols-2 md:grid-cols-3" : "grid-cols-2 md:grid-cols-3 lg:grid-cols-4")}>
-                    {!isPipelineLog && (
-                      <div className="rounded-lg border bg-muted/50 p-3">
-                        <div className="text-xs text-muted-foreground mb-1">文本提取</div>
-                        <div className="text-lg font-semibold tabular-nums">{formatDuration(log.extractDuration)}</div>
-                      </div>
-                    )}
+                  <div className="grid grid-cols-2 gap-3 md:grid-cols-3 lg:grid-cols-4">
                     <div className="rounded-lg border bg-muted/50 p-3">
-                      <div className="text-xs text-muted-foreground mb-1">{chunkLabel}</div>
+                      <div className="text-xs text-muted-foreground mb-1">文本提取</div>
+                      <div className="text-lg font-semibold tabular-nums">{formatDuration(log.extractDuration)}</div>
+                    </div>
+                    <div className="rounded-lg border bg-muted/50 p-3">
+                      <div className="text-xs text-muted-foreground mb-1">分块耗时</div>
                       <div className="text-lg font-semibold tabular-nums">{formatDuration(log.chunkDuration)}</div>
                     </div>
-                    {!isPipelineLog && (
-                      <div className="rounded-lg border bg-muted/50 p-3">
-                        <div className="text-xs text-muted-foreground mb-1">向量化</div>
-                        <div className="text-lg font-semibold tabular-nums">{formatDuration(log.embedDuration)}</div>
-                      </div>
-                    )}
+                    <div className="rounded-lg border bg-muted/50 p-3">
+                      <div className="text-xs text-muted-foreground mb-1">向量化</div>
+                      <div className="text-lg font-semibold tabular-nums">{formatDuration(log.embedDuration)}</div>
+                    </div>
                     <div className="rounded-lg border bg-muted/50 p-3">
                       <div className="text-xs text-muted-foreground mb-1">持久化</div>
                       <div className="text-lg font-semibold tabular-nums">{formatDuration(log.persistDuration)}</div>
@@ -1453,7 +1392,6 @@ const uploadSchema = z
     sourceLocation: z.string().optional(),
     scheduleEnabled: z.boolean(),
     scheduleCron: z.string().optional(),
-    processMode: z.enum(["chunk"]),
     chunkStrategy: z.string().optional(),
     chunkSize: z.string().optional(),
     overlapSize: z.string().optional(),
@@ -1480,20 +1418,18 @@ const uploadSchema = z
       });
     }
 
-    if (values.processMode === "chunk") {
-      if (!values.chunkStrategy) {
-        ctx.addIssue({
-          code: z.ZodIssueCode.custom,
-          path: ["chunkStrategy"],
-          message: "请选择分块策略"
-        });
-        return;
-      }
-      try {
-        buildChunkConfig(values.chunkStrategy, values);
-      } catch (error) {
-        ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["chunkStrategy"], message: getErrorMessage(error, "分块参数不合法") });
-      }
+    if (!values.chunkStrategy) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["chunkStrategy"],
+        message: "请选择分块策略"
+      });
+      return;
+    }
+    try {
+      buildChunkConfig(values.chunkStrategy, values);
+    } catch (error) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["chunkStrategy"], message: getErrorMessage(error, "分块参数不合法") });
     }
   });
 
@@ -1518,7 +1454,6 @@ function UploadDialog({ open, onOpenChange, onSubmit }: UploadDialogProps) {
       sourceLocation: "",
       scheduleEnabled: false,
       scheduleCron: "",
-      processMode: "chunk",
       ...adaptiveDefaults,
       chunkStrategy: "auto",
       chunkSize: "512",
@@ -1531,12 +1466,10 @@ function UploadDialog({ open, onOpenChange, onSubmit }: UploadDialogProps) {
   });
 
   const sourceType = form.watch("sourceType");
-  const processMode = form.watch("processMode");
   const chunkStrategy = form.watch("chunkStrategy");
   const scheduleEnabled = form.watch("scheduleEnabled");
   const chunkSize = form.watch("chunkSize");
   const isUrlSource = sourceType === "url";
-  const isChunkMode = processMode === "chunk";
   const isFixedSize = chunkStrategy === "fixed_size";
 
   useEffect(() => {
@@ -1544,20 +1477,19 @@ function UploadDialog({ open, onOpenChange, onSubmit }: UploadDialogProps) {
       setFile(null);
       form.reset({
         parserEngine: "auto", ocrMode: "auto", ocrLanguage: "chi_sim+eng",
-      sourceType: "file",
+        sourceType: "file",
         sourceLocation: "",
         scheduleEnabled: false,
         scheduleCron: "",
-        processMode: "chunk",
         ...adaptiveDefaults,
-      chunkStrategy: "auto",
+        chunkStrategy: "auto",
         chunkSize: "512",
         overlapSize: "128",
         targetChars: "1400",
         maxChars: "1800",
         minChars: "600",
         overlapChars: "0",
-          });
+      });
       setNoChunk(false);
       setOriginalChunkSize("512");
 
@@ -1631,8 +1563,7 @@ function UploadDialog({ open, onOpenChange, onSubmit }: UploadDialogProps) {
       return;
     }
 
-    const chunkConfig = values.processMode === "chunk"
-      ? JSON.stringify(buildChunkConfig(values.chunkStrategy, values)) : undefined;
+    const chunkConfig = JSON.stringify(buildChunkConfig(values.chunkStrategy, values));
 
     setSaving(true);
     try {
@@ -1647,13 +1578,8 @@ function UploadDialog({ open, onOpenChange, onSubmit }: UploadDialogProps) {
           values.sourceType === "url" && values.scheduleEnabled
             ? (values.scheduleCron?.trim() ?? "")
             : null,
-        processMode: values.processMode,
-        chunkStrategy:
-          values.processMode === "chunk"
-            ? values.chunkStrategy
-            : undefined,
-        chunkConfig: chunkConfig ?? null,
-        pipelineId: null
+        chunkStrategy: values.chunkStrategy,
+        chunkConfig
       };
       await onSubmit(payload);
     } catch (error) {
@@ -1831,20 +1757,21 @@ function UploadDialog({ open, onOpenChange, onSubmit }: UploadDialogProps) {
             ) : null}
 
             <div className="space-y-3 rounded-lg border p-3">
+              <p className="text-xs text-muted-foreground">大小按 Unicode 字符计数；自动策略优先保留标题与章节，保护表格行、公式、代码和图片引用。</p>
               <FormField
                 control={form.control}
-                name="processMode"
+                name="chunkStrategy"
                 render={({ field }) => (
                   <FormItem>
-                    <FormLabel>处理模式</FormLabel>
+                    <FormLabel className="text-xs text-muted-foreground font-normal">切分方式</FormLabel>
                     <Select value={field.value} onValueChange={field.onChange}>
                       <FormControl>
                         <SelectTrigger>
-                          <SelectValue placeholder="选择处理模式" />
+                          <SelectValue placeholder="选择切分方式" />
                         </SelectTrigger>
                       </FormControl>
                       <SelectContent>
-                        {PROCESS_MODE_OPTIONS.map((option) => (
+                        {chunkStrategies.map((option) => (
                           <SelectItem key={option.value} value={option.value}>
                             {option.label}
                           </SelectItem>
@@ -1855,35 +1782,6 @@ function UploadDialog({ open, onOpenChange, onSubmit }: UploadDialogProps) {
                   </FormItem>
                 )}
               />
-
-              {isChunkMode ? (
-                <div className="space-y-3">
-                  <p className="text-xs text-muted-foreground">大小按 Unicode 字符计数；自动策略优先保留标题与章节，保护表格行、公式、代码和图片引用。</p>
-                  <>
-                  <FormField
-                    control={form.control}
-                    name="chunkStrategy"
-                    render={({ field }) => (
-                      <FormItem>
-                        <FormLabel className="text-xs text-muted-foreground font-normal">切分方式</FormLabel>
-                        <Select value={field.value} onValueChange={field.onChange}>
-                          <FormControl>
-                            <SelectTrigger>
-                              <SelectValue placeholder="选择切分方式" />
-                            </SelectTrigger>
-                          </FormControl>
-                          <SelectContent>
-                            {chunkStrategies.map((option) => (
-                              <SelectItem key={option.value} value={option.value}>
-                                {option.label}
-                              </SelectItem>
-                            ))}
-                          </SelectContent>
-                        </Select>
-                        <FormMessage />
-                      </FormItem>
-                    )}
-                  />
 
               {isAdaptiveStrategy(chunkStrategy) ? <AdaptiveChunkConfig values={form.watch()} onChange={(key, value) => form.setValue(key as "chunkSize" | "overlapSize" | "tokenLimit" | "enableParentChild" | "parentChunkSize" | "childChunkSize" | "separators" | "languages", value)} /> : isFixedSize ? (
                 <>
@@ -1997,9 +1895,6 @@ function UploadDialog({ open, onOpenChange, onSubmit }: UploadDialogProps) {
                   />
                 </div>
               )}
-                  </>
-            </div>
-            ) : null}
             </div>
 
             <DialogFooter>

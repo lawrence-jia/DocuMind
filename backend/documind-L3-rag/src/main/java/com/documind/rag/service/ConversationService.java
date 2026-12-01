@@ -82,7 +82,7 @@ public class ConversationService {
         try {
             List<RagCitation> sources = json.readValue(row.getSources(), new TypeReference<>() { });
             return new ConversationMessageVO(row.getId(), row.getConversationId(), row.getRole(), row.getContent(),
-                    row.getThinkingContent(), row.getThinkingDuration(), row.getCreateTime(), row.getVote(),
+                    row.getCreateTime(), row.getVote(),
                     sources, row.getTaskId(), row.getStatus(), row.getErrorCode(), row.getErrorMessage(),decodeAttachments(row.getImages()),decodeAttachments(row.getAttachments()));
         } catch (JsonProcessingException e) {
             throw new IllegalStateException("引用快照格式错误", e);

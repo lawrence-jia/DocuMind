@@ -1,14 +1,21 @@
 package com.documind.kb.controller;
 
+import cn.dev33.satoken.stp.StpUtil;
+import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.documind.foundation.dto.*;
 import com.documind.foundation.exceptions.ClientException;
 import com.documind.kb.dao.mapper.*;
 import com.documind.kb.ingestion.*;
+import com.documind.kb.schedule.KnowledgeLogSanitizer;
 import com.documind.kb.service.impl.*;
 
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.PositiveOrZero;
 import lombok.RequiredArgsConstructor;
 
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.*;
 
@@ -19,17 +26,26 @@ import java.util.*;
 @RequiredArgsConstructor
 public class DocumentProcessingController {
     private final KnowledgeDocumentMapper documents;
-    private final KnowledgeBaseMapper bases;
     private final DocumentPostprocessingService post;
     private final KnowledgeDocumentTaskService taskService;
     private final IngestionStages stages;
     private final IndexStorageLedger storage;
     private final JdbcTemplate jdbc;
 
+    private static final String PROCESSING_TASKS = """
+            WITH tasks AS (
+                SELECT id, kind, status, attempts, error_message, create_time
+                FROM t_document_enrichment_task WHERE doc_id=? AND parse_version=?
+                UNION ALL
+                SELECT id, 'image', status, attempts, error_message, create_time
+                FROM t_document_image_task WHERE doc_id=? AND parse_version=?
+            )
+            """;
+
     @GetMapping("/knowledge-base/docs/{id}/processing")
     @Transactional(
             readOnly = true,
-            isolation = org.springframework.transaction.annotation.Isolation.REPEATABLE_READ)
+            isolation = Isolation.REPEATABLE_READ)
     public Result<Map<String, Object>> processing(@PathVariable String id) {
         cn.dev33.satoken.stp.StpUtil.checkRole("admin");
         var doc = documents.selectById(id);
@@ -103,6 +119,28 @@ public class DocumentProcessingController {
         return Results.success(result);
     }
 
+    public record ProcessingTask(String id, String kind, String status, int attempts, String errorMessage) {}
+
+    @GetMapping("/knowledge-base/docs/{id}/processing/tasks")
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public Result<Page<ProcessingTask>> processingTasks(@PathVariable String id, @RequestParam long version,
+            @RequestParam(defaultValue = "1") int current, @RequestParam(defaultValue = "20") int size) {
+        StpUtil.checkRole("admin");
+        if (documents.selectById(id) == null) throw new ClientException("文档不存在");
+        var page = new Page<ProcessingTask>(Math.max(1, current), Math.max(1, Math.min(size, 100)));
+        page.setTotal(jdbc.queryForObject(PROCESSING_TASKS + "SELECT count(*) FROM tasks", Long.class,
+                id, version, id, version));
+        page.setRecords(jdbc.query(PROCESSING_TASKS + """
+                SELECT id, kind, status, attempts, error_message FROM tasks
+                ORDER BY create_time DESC, id DESC, kind
+                LIMIT ? OFFSET ?
+                """, (row, index) -> new ProcessingTask(row.getString("id"), row.getString("kind"),
+                row.getString("status"), row.getInt("attempts"),
+                KnowledgeLogSanitizer.sanitize(row.getString("error_message"))),
+                id, version, id, version, page.getSize(), page.offset()));
+        return Results.success(page);
+    }
+
     @PostMapping("/knowledge-base/docs/{id}/cancel-processing")
     public Result<Void> cancel(
             @PathVariable String id, @RequestParam(required = false) Long version) {
@@ -111,28 +149,18 @@ public class DocumentProcessingController {
         return Results.success();
     }
 
-    @GetMapping("/knowledge-base/{id}/tags")
-    public Result<List<Map<String, Object>>> tags(@PathVariable String id) {
-        requireBase(id);
-        return Results.success(
-                jdbc.queryForList(
-                        "SELECT t.id,t.name,count(d.id) document_count FROM t_knowledge_tag t LEFT JOIN t_document_tag dt ON dt.tag_id=t.id LEFT JOIN t_knowledge_document d ON d.id=dt.doc_id AND d.deleted=0 AND d.enabled=1 AND d.chunk_version=dt.parse_version WHERE t.kb_id=? GROUP BY t.id ORDER BY t.name",
-                        id));
-    }
-
     @GetMapping("/knowledge-base/storage-quota")
-    public Result<Map<String, Object>> quota() {
+    public Result<IndexStorageLedger.Usage> quota() {
         cn.dev33.satoken.stp.StpUtil.checkRole("admin");
         return Results.success(storage.usage("default"));
     }
 
-    public record Quota(long quotaBytes) {}
+    public record Quota(@NotNull @PositiveOrZero Long quotaBytes) {}
 
     @PutMapping("/knowledge-base/storage-quota")
     @Transactional
-    public Result<Void> quota(@RequestBody Quota input) {
+    public Result<IndexStorageLedger.Usage> quota(@Valid @RequestBody Quota input) {
         cn.dev33.satoken.stp.StpUtil.checkRole("admin");
-        if (input.quotaBytes() < 0) throw new ClientException("配额不能为负数");
         jdbc.queryForObject(
                 "SELECT quota_bytes FROM t_index_storage_scope WHERE id='default' FOR UPDATE",
                 Long.class);
@@ -145,11 +173,6 @@ public class DocumentProcessingController {
         jdbc.update(
                 "UPDATE t_index_storage_scope SET quota_bytes=? WHERE id='default'",
                 input.quotaBytes());
-        return Results.success();
-    }
-
-    private void requireBase(String id) {
-        cn.dev33.satoken.stp.StpUtil.checkRole("admin");
-        if (bases.selectById(id) == null) throw new ClientException("知识库不存在");
+        return Results.success(storage.usage("default"));
     }
 }

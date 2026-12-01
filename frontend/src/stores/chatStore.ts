@@ -63,8 +63,6 @@ export function mapHistoryMessage(item: ConversationMessageVO): Message {
     role: item.role === "assistant" ? "assistant" : "user",
     content: item.content || "",
     images: item.images || [], attachments: item.attachments || [],
-    thinking: item.thinkingContent || undefined,
-    thinkingDuration: item.thinkingDuration ?? undefined,
     createdAt: item.createTime,
     feedback: item.vote === 1 ? "like" : item.vote === -1 ? "dislike" : null,
     status: item.status === "RUNNING" ? "streaming" : item.status === "FAILED" ? "error" : item.status === "CANCELLED" ? "cancelled" : "done",

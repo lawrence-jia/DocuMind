@@ -5,7 +5,6 @@ import com.documind.foundation.context.UserContext;
 import com.documind.foundation.exceptions.ClientException;
 import com.documind.identity.dao.mapper.UserMapper;
 import com.documind.kb.dao.mapper.*;
-import com.documind.kb.multimodal.ImageTask;
 import com.documind.repository.storage.FileStorageService;
 
 import jakarta.servlet.http.HttpServletResponse;
@@ -14,7 +13,7 @@ import lombok.RequiredArgsConstructor;
 
 import org.springframework.web.bind.annotation.*;
 
-import java.util.*;
+import java.util.Objects;
 
 /** Authenticated, source-version-bound rendering; passive JPEG cannot run uploaded PDF content. */
 @RestController
@@ -25,7 +24,6 @@ public class DocumentSourceController {
     private final UserMapper users;
     private final FileStorageService storage;
     private final BuiltinParserEngine builtin;
-    private final DocumentImageTaskMapper images;
 
     @GetMapping("/sources/docs/{id}/pages/{page}")
     public void page(
@@ -54,12 +52,6 @@ public class DocumentSourceController {
         response.setHeader("X-Content-Type-Options", "nosniff");
         response.setHeader("Content-Security-Policy", "sandbox; default-src 'none'");
         response.getOutputStream().write(jpeg);
-    }
-
-    @GetMapping("/sources/docs/{id}/image-tasks")
-    public com.documind.foundation.dto.Result<List<ImageTask>> tasks(@PathVariable String id) {
-        require(id);
-        return com.documind.foundation.dto.Results.success(images.forDocument(id));
     }
 
     @ExceptionHandler(ClientException.class)

@@ -91,9 +91,19 @@ public class IndexStorageLedger {
         jdbc.update("DELETE FROM t_document_index_allocation WHERE doc_id=?", doc);
     }
 
-    public Map<String, Object> usage(String scope) {
-        return jdbc.queryForMap(
-                "SELECT s.id,s.quota_bytes,COALESCE(sum(a.bytes) FILTER(WHERE a.status='committed'),0) AS used_bytes,COALESCE(sum(a.bytes) FILTER(WHERE a.status='reserved'),0) AS reserved_bytes FROM t_index_storage_scope s LEFT JOIN t_document_index_allocation a ON a.scope_id=s.id WHERE s.id=? GROUP BY s.id",
+    public record Usage(long quotaBytes, long usedBytes, long reservedBytes) {}
+
+    public Usage usage(String scope) {
+        return jdbc.queryForObject(
+                """
+                SELECT s.quota_bytes,
+                       COALESCE(sum(a.bytes) FILTER (WHERE a.status='committed'),0) AS used_bytes,
+                       COALESCE(sum(a.bytes) FILTER (WHERE a.status='reserved'),0) AS reserved_bytes
+                FROM t_index_storage_scope s LEFT JOIN t_document_index_allocation a ON a.scope_id=s.id
+                WHERE s.id=? GROUP BY s.id
+                """,
+                (row, index) -> new Usage(row.getLong("quota_bytes"), row.getLong("used_bytes"),
+                        row.getLong("reserved_bytes")),
                 scope);
     }
 }

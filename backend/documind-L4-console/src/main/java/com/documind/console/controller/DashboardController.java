@@ -28,6 +28,13 @@ public class DashboardController {
         return Results.success(dashboard.performance(window));
     }
 
+    @GetMapping("/feedback")
+    public Result<DashboardService.Feedback> feedback(@RequestParam(defaultValue = "1") int current,
+            @RequestParam(defaultValue = "20") int size) {
+        StpUtil.checkRole("admin");
+        return Results.success(dashboard.feedback(current, size));
+    }
+
     @GetMapping("/trends")
     public Result<DashboardService.Trends> trends(@RequestParam String metric,
                                                   @RequestParam(defaultValue = "7d") String window,

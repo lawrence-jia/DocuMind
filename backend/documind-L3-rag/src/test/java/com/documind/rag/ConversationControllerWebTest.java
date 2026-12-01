@@ -39,7 +39,7 @@ class ConversationControllerWebTest {
     @Test void historyIncludesPersistedStatusAndSources() throws Exception {
         var citation = new RagCitation(1, "kb", "doc", "chunk", "证据", 0.1, "事务指南.pdf", "pdf");
         when(service.history("user", "conversation", 2, 20)).thenReturn(List.of(new ConversationMessageVO(
-                "message", "conversation", "assistant", "回答", null, null, new Date(), null,
+                "message", "conversation", "assistant", "回答", new Date(), null,
                 List.of(citation), "task", "SUCCESS", null, null, List.of(), List.of())));
         mvc.perform(get("/conversations/conversation/messages").param("page", "2").param("size", "20"))
                 .andExpect(jsonPath("$.data[0].id").value("message"))

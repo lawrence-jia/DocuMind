@@ -1,10 +1,14 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import { FileUp, LockKeyhole, RefreshCw, Server, SlidersHorizontal } from "lucide-react";
+import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { Database, FileUp, LockKeyhole, RefreshCw, Server, SlidersHorizontal } from "lucide-react";
+import { toast } from "sonner";
 
 import { SystemRuntimePanel } from "./SystemRuntimePanel";
 import { Button } from "@/components/ui/button";
-import type { ChatModelCandidate, ModelCandidate, SystemSettings } from "@/services/settingsService";
-import { getSystemSettings } from "@/services/settingsService";
+import { Input } from "@/components/ui/input";
+import { ResourceError } from "@/components/common/ResourceError";
+import { useResourceRequest } from "@/hooks/useResourceRequest";
+import type { ChatModelCandidate, IndexStorageQuota, ModelCandidate, SystemSettings } from "@/services/settingsService";
+import { getIndexStorageQuota, getSystemSettings, updateIndexStorageQuota } from "@/services/settingsService";
 import { getErrorMessage } from "@/utils/error";
 
 function display(value: string | number | null | undefined): string {
@@ -86,6 +90,75 @@ function EmbeddingModel({ candidate, defaultId }: { candidate: ModelCandidate; d
   );
 }
 
+function IndexStorageSettings() {
+  const [usage, setUsage] = useState<IndexStorageQuota | null>(null);
+  const [limit, setLimit] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+  const request = useResourceRequest();
+  const load = useCallback(async () => {
+    const ticket = request.begin();
+    setError("");
+    try {
+      const data = await getIndexStorageQuota();
+      if (request.current(ticket)) {
+        setUsage(data);
+        setLimit(String(data.quotaBytes));
+      }
+    } catch (failure) {
+      if (request.current(ticket)) setError(getErrorMessage(failure, "无法读取索引配额"));
+    }
+  }, [request]);
+  useEffect(() => { void load(); }, [load]);
+
+  const save = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const quotaBytes = Number(limit);
+    if (!limit.trim() || !Number.isSafeInteger(quotaBytes) || quotaBytes < 0) {
+      toast.error("请输入非负整数");
+      return;
+    }
+    setSaving(true);
+    try {
+      const data = await updateIndexStorageQuota(quotaBytes);
+      setUsage(data);
+      setLimit(String(data.quotaBytes));
+      toast.success("索引配额已保存");
+    } catch (failure) {
+      toast.error(getErrorMessage(failure, "无法保存索引配额"));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <Section icon={<Database className="h-[18px] w-[18px]" />} title="索引存储"
+      description="控制知识库分块和索引可使用的空间。">
+      <ResourceError message={error} stale={Boolean(usage)} onRetry={() => void load()} />
+      {usage ? (
+        <>
+          <dl className="grid gap-x-8 sm:grid-cols-3">
+            <Setting label="当前配额" value={usage.quotaBytes === 0 ? "不限制" : fileSize(usage.quotaBytes)} />
+            <Setting label="已占用" value={fileSize(usage.usedBytes)} />
+            <Setting label="任务预留" value={fileSize(usage.reservedBytes)} />
+          </dl>
+          <form onSubmit={(event) => void save(event)} className="flex flex-wrap items-end gap-3 border-t py-4">
+            <label className="grid gap-1.5 text-sm">
+              配额（字节）
+              <Input type="number" min={0} step={1} required value={limit}
+                onChange={(event) => setLimit(event.target.value)} disabled={saving} />
+            </label>
+            <Button type="submit" disabled={saving || !limit.trim() || Number(limit) === usage.quotaBytes}>
+              {saving ? "保存中…" : "保存配额"}
+            </Button>
+            <p className="basis-full text-xs text-muted-foreground">填 0 表示不设上限。保存后立即生效。</p>
+          </form>
+        </>
+      ) : !error ? <p className="py-3 text-sm text-muted-foreground" role="status">正在读取索引配额…</p> : null}
+    </Section>
+  );
+}
+
 export function SystemSettingsPage() {
   const [settings, setSettings] = useState<SystemSettings | null>(null);
   const [loading, setLoading] = useState(true);
@@ -119,7 +192,7 @@ export function SystemSettingsPage() {
       <div className="admin-page-header">
         <div>
           <h1 className="admin-page-title">系统配置</h1>
-          <p className="admin-page-subtitle">查看当前后端进程使用的配置。页面为只读，修改部署配置后需重启后端。</p>
+          <p className="admin-page-subtitle">查看后端运行配置和依赖状态，管理索引存储配额。部署配置修改后需重启后端。</p>
         </div>
         <Button variant="outline" onClick={() => void loadSettings()} disabled={loading} className="self-start">
           <RefreshCw className={`mr-2 h-4 w-4 ${loading ? "animate-spin" : ""}`} aria-hidden="true" />刷新配置
@@ -127,6 +200,7 @@ export function SystemSettingsPage() {
       </div>
 
       <SystemRuntimePanel />
+      <IndexStorageSettings />
       {loading && !settings ? <p className="text-sm text-muted-foreground" role="status">正在读取系统配置…</p> : null}
       {error ? (
         <div role="alert" className="rounded-xl border border-[#e8c5bf] bg-[var(--error-bg)] p-5">

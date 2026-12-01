@@ -1,4 +1,5 @@
 import { api } from "@/services/api";
+import type { PageResult } from "@/services/knowledgeService";
 
 export type DashboardKpi = {
   value: number;
@@ -48,6 +49,16 @@ export type DashboardTrends = {
   granularity: string;
   series: DashboardTrendSeries[];
 };
+
+export type DashboardFeedback = {
+  likes: number;
+  dislikes: number;
+  approvalRate: number | null;
+  page: PageResult<{ id: string; messageId: string; vote: 1 | -1; votedAt: string }>;
+};
+
+export const getDashboardFeedback = (current: number) =>
+  api.get<unknown, DashboardFeedback>("/admin/dashboard/feedback", { params: { current } });
 
 export async function getDashboardOverview(window: string = "24h"): Promise<DashboardOverview> {
   return api.get<DashboardOverview, DashboardOverview>("/admin/dashboard/overview", {

@@ -53,8 +53,7 @@ class DocumentSourceControllerTest {
                                         bases,
                                         users,
                                         storage,
-                                        builtin,
-                                        mock(DocumentImageTaskMapper.class)))
+                                        builtin))
                         .setControllerAdvice(new GlobalExceptionHandler())
                         .build();
     }

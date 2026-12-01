@@ -45,6 +45,7 @@ public class KnowledgeDocumentController {
     @GetMapping("/knowledge-base/docs/{docId}/schedule-executions")
     public Result<IPage<ScheduleExecutionView>> scheduleExecutions(@PathVariable String docId,
             @RequestParam(defaultValue="1") long current,@RequestParam(defaultValue="20") long size) {
+        cn.dev33.satoken.stp.StpUtil.checkRole("admin");
         documentService.get(docId);
         var page = scheduleExecutions.selectPage(new Page<>(Math.max(1,current),Math.max(1,Math.min(size,100))),
                 new com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper<com.documind.kb.dao.entity.KnowledgeDocumentScheduleExecDO>()
@@ -196,11 +197,6 @@ public class KnowledgeDocumentController {
         java.util.function.Function<com.documind.doc.chunk.blockaware.DocumentChunkingService.Slice,PreviewSlice> view=row->new PreviewSlice(row.content(),row.start(),row.end(),row.contextHeader(),row.parentIndex(),row.contextBody(),source.locators(row.start(),row.end()));
         return Results.success(new ChunkPreview(result.slices().stream().limit(200).map(view).toList(),result.parents().stream().limit(200).map(view).toList(),result.slices().size(),result.parents().size(),result.diagnostics()));
     }
-
-    @org.springframework.beans.factory.annotation.Autowired
-    private com.documind.kb.service.impl.DocumentPostprocessingService postprocessing;
-    @GetMapping("/knowledge-base/docs/{docId}/enrichment-jobs")
-    public Result<java.util.List<java.util.Map<String,Object>>> enrichmentJobs(@PathVariable String docId){documentService.get(docId);return Results.success(postprocessing.status(docId));}
 
     /** Inspect extraction independently of chunking and embedding. */
     @PostMapping("/knowledge-base/docs/{docId}/parse")

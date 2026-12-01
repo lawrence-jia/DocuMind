@@ -43,7 +43,7 @@ class DashboardServicePostgresTest {
         jdbc = new JdbcTemplate(new DriverManagerDataSource(url + (url.contains("?") ? "&" : "?") + "currentSchema=" + schema, user, password));
         jdbc.execute("CREATE TABLE t_user (id varchar PRIMARY KEY, create_time timestamp, deleted smallint)");
         jdbc.execute("CREATE TABLE t_conversation (conversation_id varchar, user_id varchar, create_time timestamp, deleted smallint)");
-        jdbc.execute("CREATE TABLE t_message (conversation_id varchar, user_id varchar, role varchar, create_time timestamp, deleted smallint)");
+        jdbc.execute("CREATE TABLE t_message (conversation_id varchar, user_id varchar, role varchar, create_time timestamp, deleted smallint, id varchar)");
         jdbc.execute("CREATE TABLE t_chat_task (conversation_id varchar, user_id varchar, status varchar, create_time timestamp, finished_at timestamp)");
         jdbc.execute("CREATE TABLE t_knowledge_base (id varchar PRIMARY KEY, create_time timestamp, deleted smallint)");
         jdbc.execute("CREATE TABLE t_knowledge_document (kb_id varchar, create_time timestamp, deleted smallint)");
@@ -97,6 +97,41 @@ class DashboardServicePostgresTest {
         assertEquals(23, latency.stream().filter(point -> point.value() == null).count());
         assertEquals(2, service.trends("quality", "24h", "day").series().size());
         verify(bucket, times(1)).set(anyString(), eq(60L), eq(TimeUnit.SECONDS));
+    }
+
+    @Test void feedbackCountsOnlyActiveVotesAndPagesNewestFirst() {
+        jdbc.execute("INSERT INTO t_user VALUES ('u', CURRENT_TIMESTAMP, 0)");
+        jdbc.execute("INSERT INTO t_conversation VALUES ('c', 'u', CURRENT_TIMESTAMP, 0)");
+        jdbc.execute("""
+                INSERT INTO t_message (id, conversation_id, user_id, role, deleted)
+                VALUES ('later','c','u','assistant',0), ('earlier','c','u','assistant',0),
+                       ('cancelled','c','u','assistant',0), ('deleted','c','u','assistant',1)
+                """);
+        jdbc.execute("""
+                CREATE TABLE t_message_feedback (id varchar PRIMARY KEY, message_id varchar,
+                    conversation_id varchar, user_id varchar, vote smallint, update_time timestamp, deleted smallint)
+                """);
+        jdbc.execute("""
+                INSERT INTO t_message_feedback VALUES
+                  ('f1','later','c','u',1,CURRENT_TIMESTAMP,0),
+                  ('f2','earlier','c','u',-1,CURRENT_TIMESTAMP-interval '1 hour',0),
+                  ('f3','cancelled','c','u',1,CURRENT_TIMESTAMP,1),
+                  ('f4','deleted','c','u',-1,CURRENT_TIMESTAMP,0)
+                """);
+
+        var first = service.feedback(1, 1);
+        assertEquals(1, first.likes());
+        assertEquals(1, first.dislikes());
+        assertEquals(50.0, first.approvalRate());
+        assertEquals(2, first.page().getPages());
+        assertEquals("later", first.page().getRecords().get(0).messageId());
+        assertEquals("earlier", service.feedback(2, 1).page().getRecords().get(0).messageId());
+
+        jdbc.update("UPDATE t_message_feedback SET deleted=1 WHERE id='f1'");
+        var updated = service.feedback(2, 1);
+        assertEquals(0, updated.likes());
+        assertEquals(1, updated.page().getCurrent());
+        assertEquals("earlier", updated.page().getRecords().get(0).messageId());
     }
 
     @Test

@@ -31,8 +31,8 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
-import java.util.*;
-import java.util.stream.Collectors;
+import java.util.Date;
+import java.util.Objects;
 
 @Service
 @RequiredArgsConstructor
@@ -45,25 +45,23 @@ public class MessageFeedbackServiceImpl implements MessageFeedbackService {
     @Value("message-feedback_topic${unique-name:}") private String topic;
 
     @Override public void submitFeedbackAsync(String messageId, MessageFeedbackRequest request) {
-        validate(request);
+        validate(request == null ? null : request.getVote());
         String userId = UserContext.requireUser().getUserId();
         requireMessage(messageId, userId);
-        producer.send(topic, userId + ":" + messageId, "消息反馈", event(messageId, userId, request));
+        producer.send(topic, userId + ":" + messageId, "消息反馈", event(messageId, userId, request.getVote()));
     }
     @Override public void cancelFeedbackAsync(String messageId) {
         String userId = UserContext.requireUser().getUserId();
         requireMessage(messageId, userId);
         producer.send(topic, userId + ":" + messageId, "取消消息反馈", event(messageId, userId, null));
     }
-    private MessageFeedbackEvent event(String messageId, String userId, MessageFeedbackRequest request) {
+    private MessageFeedbackEvent event(String messageId, String userId, Integer vote) {
         return MessageFeedbackEvent.builder().messageId(messageId).userId(userId)
             .eventVersion(IdUtil.getSnowflakeNextId()).submitTime(System.currentTimeMillis())
-            .cancelled(request == null).vote(request == null ? null : request.getVote())
-            .reason(request == null ? null : request.getReason()).comment(request == null ? null : request.getComment()).build();
+            .cancelled(vote == null).vote(vote).build();
     }
-    private void validate(MessageFeedbackRequest r) {
-        if (r == null || r.getVote() == null || (r.getVote() != 1 && r.getVote() != -1)) throw new ClientException("反馈值必须为 1 或 -1");
-        if ((r.getReason() != null && r.getReason().length() > 255) || (r.getComment() != null && r.getComment().length() > 1024)) throw new ClientException("反馈原因或评论过长");
+    private void validate(Integer vote) {
+        if (vote == null || (vote != 1 && vote != -1)) throw new ClientException("反馈值必须为 1 或 -1");
     }
     private ChatMessageDO requireMessage(String id, String userId) {
         var message = messages.selectById(id);
@@ -74,10 +72,6 @@ public class MessageFeedbackServiceImpl implements MessageFeedbackService {
         if (conversation == null || task == null || !"SUCCESS".equals(task.getStatus())) throw new ClientException("仅支持已完成的助手回答");
         return message;
     }
-    @Override @Transactional public void submitFeedback(String id, MessageFeedbackRequest request) {
-        validate(request);
-        submitFeedbackByEvent(event(id, UserContext.requireUser().getUserId(), request));
-    }
     @Override @Transactional public void submitFeedbackByEvent(MessageFeedbackEvent event) {
         // 与删除共用会话行锁；已删除事件直接丢弃，不让消费者无限重试。
         var message = messages.selectById(event.getMessageId());
@@ -85,18 +79,11 @@ public class MessageFeedbackServiceImpl implements MessageFeedbackService {
         var conversation = conversations.lockOwned(event.getUserId(), message.getConversationId());
         if (conversation == null || !Integer.valueOf(0).equals(conversation.getDeleted())) return;
         requireMessage(event.getMessageId(), event.getUserId());
-        if (!event.isCancelled()) {
-            var request = new MessageFeedbackRequest(); request.setVote(event.getVote()); request.setReason(event.getReason()); request.setComment(event.getComment()); validate(request);
-        }
+        if (!event.isCancelled()) validate(event.getVote());
         var now = new Date();
         var feedback = MessageFeedbackDO.builder().id(IdUtil.getSnowflakeNextIdStr()).messageId(event.getMessageId())
             .userId(event.getUserId()).conversationId(message.getConversationId()).vote(event.getVote())
-            .reason(event.getReason()).comment(event.getComment()).createTime(now).updateTime(now).eventVersion(event.getEventVersion()).build();
+            .createTime(now).updateTime(now).eventVersion(event.getEventVersion()).build();
         if (event.isCancelled()) feedbackMapper.upsertCancelledFeedback(feedback); else feedbackMapper.upsertActiveFeedback(feedback);
-    }
-    @Override public Map<String,Integer> getUserVotes(String userId, List<String> ids) {
-        if (ids == null || ids.isEmpty()) return Map.of();
-        return feedbackMapper.selectList(Wrappers.lambdaQuery(MessageFeedbackDO.class).eq(MessageFeedbackDO::getUserId,userId).eq(MessageFeedbackDO::getDeleted,0).in(MessageFeedbackDO::getMessageId,ids)).stream()
-            .collect(Collectors.toMap(MessageFeedbackDO::getMessageId,MessageFeedbackDO::getVote));
     }
 }

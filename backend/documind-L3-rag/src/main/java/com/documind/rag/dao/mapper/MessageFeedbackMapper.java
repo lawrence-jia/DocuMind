@@ -26,16 +26,14 @@ public interface MessageFeedbackMapper extends BaseMapper<MessageFeedbackDO> {
 
     @Insert("""
             INSERT INTO t_message_feedback
-                (id, message_id, conversation_id, user_id, vote, reason, comment, create_time, update_time, deleted, event_version)
+                (id, message_id, conversation_id, user_id, vote, create_time, update_time, deleted, event_version)
             VALUES
                 (#{feedback.id}, #{feedback.messageId}, #{feedback.conversationId}, #{feedback.userId},
-                 #{feedback.vote}, #{feedback.reason}, #{feedback.comment},
+                 #{feedback.vote},
                  #{feedback.createTime}, #{feedback.updateTime}, 0, #{feedback.eventVersion})
             ON CONFLICT (message_id, user_id) DO UPDATE SET
                 conversation_id = EXCLUDED.conversation_id,
                 vote = EXCLUDED.vote,
-                reason = EXCLUDED.reason,
-                comment = EXCLUDED.comment,
                 update_time = EXCLUDED.update_time,
                 deleted = 0, event_version = EXCLUDED.event_version
             WHERE t_message_feedback.event_version < EXCLUDED.event_version
@@ -47,10 +45,10 @@ public interface MessageFeedbackMapper extends BaseMapper<MessageFeedbackDO> {
      */
     @Insert("""
             INSERT INTO t_message_feedback
-                (id, message_id, conversation_id, user_id, vote, reason, comment, create_time, update_time, deleted, event_version)
+                (id, message_id, conversation_id, user_id, vote, create_time, update_time, deleted, event_version)
             VALUES
                 (#{feedback.id}, #{feedback.messageId}, #{feedback.conversationId}, #{feedback.userId},
-                 0, NULL, NULL, #{feedback.createTime}, #{feedback.updateTime}, 1, #{feedback.eventVersion})
+                 0, #{feedback.createTime}, #{feedback.updateTime}, 1, #{feedback.eventVersion})
             ON CONFLICT (message_id, user_id) DO UPDATE SET
                 update_time = EXCLUDED.update_time,
                 deleted = 1, event_version = EXCLUDED.event_version

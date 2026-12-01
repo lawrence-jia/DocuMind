@@ -1120,6 +1120,10 @@ VALUES ('doc','kb','doc','current','txt','u')
     }
     @Test void postprocessingIndexesSummaryAndQuestionsAndResolvesOriginalEvidence() {
         adaptiveFixture();
+        jdbc.update("UPDATE t_knowledge_base SET enrichment_config=?::jsonb WHERE id='adaptive-kb'",
+                """
+                {"graph":true,"wiki":true,"wikiDebounceSeconds":15}
+                """);
         adaptiveChunk("c1", "text", "Alice works with Bob", null, 0);
         adaptiveChunk("c2", "text", "Alice builds engines", null, 10);
         var chat = mock(com.documind.repository.chat.ChatClient.class);
@@ -1245,7 +1249,7 @@ VALUES ('doc','kb','doc','current','txt','u')
     }
     @Test void cancellationStopsInFlightEnhancementPublicationAndClosesItsCounter(){
         adaptiveFixture();adaptiveChunk("evidence","text","source",null,0);var cfg=new com.documind.kb.service.impl.ChunkEnrichmentProperties();cfg.setSummary(true);cfg.setModelId("model");var chat=mock(com.documind.repository.chat.ChatClient.class);var service=postprocessFixture(chat,cfg);var docs=mappers.getMapper(KnowledgeDocumentMapper.class);var taskService=pipelineTasks();
-        var controller=new com.documind.kb.controller.DocumentProcessingController(docs,mappers.getMapper(KnowledgeBaseMapper.class),service,taskService,new com.documind.kb.ingestion.IngestionStages(jdbc,new com.fasterxml.jackson.databind.ObjectMapper()),new com.documind.kb.ingestion.IndexStorageLedger(jdbc),jdbc);
+        var controller=new com.documind.kb.controller.DocumentProcessingController(docs,service,taskService,new com.documind.kb.ingestion.IngestionStages(jdbc,new com.fasterxml.jackson.databind.ObjectMapper()),new com.documind.kb.ingestion.IndexStorageLedger(jdbc),jdbc);
         var interrupted = new java.util.concurrent.atomic.AtomicBoolean();
         when(chat.newCall(any())).thenReturn(new com.documind.repository.chat.ChatClient.Call() {
             public void execute(com.documind.repository.chat.ChatClient.DeltaListener listener) {
@@ -1260,6 +1264,37 @@ VALUES ('doc','kb','doc','current','txt','u')
         });
         service.plan(docs.selectById("adaptive-doc"),mappers.getMapper(com.documind.kb.dao.mapper.KnowledgeDocumentChunkLogMapper.class).selectById("task"));runEnhancements(service,mappers.getMapper(com.documind.kb.dao.mapper.DocumentPostprocessMapper.class).due().get(0));assertEquals("cancelled",docs.selectById("adaptive-doc").getStatus());assertEquals(0,docs.selectById("adaptive-doc").getPendingSubtasksCount());assertEquals(0,jdbc.queryForObject("SELECT count(*) FROM t_knowledge_chunk WHERE chunk_type='summary'",Integer.class));assertEquals("cancelled",jdbc.queryForObject("SELECT status FROM t_document_enrichment_task",String.class));
         assertTrue(interrupted.get());
+    }
+
+    @Test
+    void retiredEnrichmentTasksCompleteTheExistingImportWithoutModelCalls() {
+        adaptiveFixture();
+        adaptiveChunk("published", "text", "published evidence", null, 0);
+        var config = new com.documind.kb.service.impl.ChunkEnrichmentProperties();
+        config.setSummary(true);
+        config.setQuestions(true);
+        config.setModelId("model");
+        var chat = mock(com.documind.repository.chat.ChatClient.class);
+        var service = postprocessFixture(chat, config);
+        var docs = mappers.getMapper(KnowledgeDocumentMapper.class);
+        var log = mappers.getMapper(com.documind.kb.dao.mapper.KnowledgeDocumentChunkLogMapper.class).selectById("task");
+        service.plan(docs.selectById("adaptive-doc"), log);
+        service.run(mappers.getMapper(com.documind.kb.dao.mapper.DocumentPostprocessMapper.class).due().get(0));
+        jdbc.update("UPDATE t_document_enrichment_task SET kind='graph' WHERE kind='question'");
+        jdbc.update("UPDATE t_document_enrichment_task SET kind='wiki' WHERE kind='summary'");
+        jdbc.update("""
+                INSERT INTO t_wiki_ingest_op(id,kb_id,doc_id,parse_version)
+                SELECT id,kb_id,doc_id,parse_version FROM t_document_enrichment_task WHERE kind='wiki'
+                """);
+
+        jdbc.queryForList("SELECT id FROM t_document_enrichment_task", String.class).forEach(service::runTask);
+
+        var document = docs.selectById("adaptive-doc");
+        assertEquals("completed", document.getStatus());
+        assertEquals(0, document.getPendingSubtasksCount());
+        assertEquals(2, jdbc.queryForObject("SELECT count(*) FROM t_document_enrichment_task WHERE status='cancelled'", Integer.class));
+        assertEquals("cancelled", jdbc.queryForObject("SELECT status FROM t_wiki_ingest_op", String.class));
+        verifyNoInteractions(chat);
     }
 
     @Test
@@ -1278,15 +1313,38 @@ VALUES ('doc','kb','doc','current','txt','u')
         jdbc.update("INSERT INTO t_knowledge_tag(id,kb_id,name,name_key) VALUES ('tag','adaptive-kb','Topic','topic')");
         jdbc.update("INSERT INTO t_document_tag(doc_id,tag_id,parse_version) VALUES ('adaptive-doc','tag',1)");
         jdbc.update("INSERT INTO t_document_processing_stage(doc_id,parse_version,stage,status) VALUES ('adaptive-doc',0,'extract','failed')");
+        jdbc.update("""
+                INSERT INTO t_document_image_task
+                  (id, doc_id, kb_id, task_id, parse_version, parent_chunk_id, image_ref, image_key,
+                   source_type, status, attempts, error_message, create_time)
+                VALUES ('current-image','adaptive-doc','adaptive-kb','task',1,'published','current.png','current',
+                        'document','failed',3,'OCR unavailable',CURRENT_TIMESTAMP+interval '1 minute'),
+                       ('old-image','adaptive-doc','adaptive-kb','task',0,'published','old.png','old',
+                        'document','failed',1,'Old failure',CURRENT_TIMESTAMP)
+                """);
         var controller = new com.documind.kb.controller.DocumentProcessingController(
-                docs, mappers.getMapper(KnowledgeBaseMapper.class), service,
+                docs, service,
                 pipelineTasks(), pipelineStages(), new com.documind.kb.ingestion.IndexStorageLedger(jdbc), jdbc);
         try (var auth = mockStatic(cn.dev33.satoken.stp.StpUtil.class)) {
+            var expected = new com.documind.kb.ingestion.IndexStorageLedger.Usage(4096, 0, 0);
+            var quota = new com.documind.kb.controller.DocumentProcessingController.Quota(4096L);
+            assertEquals(expected, controller.quota(quota).getData());
+            assertEquals(expected, controller.quota().getData());
             var snapshot = controller.processing("adaptive-doc").getData();
             assertEquals("finalizing", snapshot.get("status"));
             assertEquals(1L, snapshot.get("version"));
             assertFalse(snapshot.get("stages").toString().contains("extract"));
             assertTrue(snapshot.get("tasks").toString().contains("count=1"));
+            var first = controller.processingTasks("adaptive-doc", 1, 1, 1).getData();
+            assertEquals(2, first.getTotal());
+            var image = first.getRecords().get(0);
+            assertEquals("current-image", image.id());
+            assertEquals("image", image.kind());
+            assertEquals("failed", image.status());
+            assertEquals(3, image.attempts());
+            assertEquals("OCR unavailable", image.errorMessage());
+            var second = controller.processingTasks("adaptive-doc", 1, 2, 1).getData();
+            assertEquals("summary", second.getRecords().get(0).kind());
             assertThrows(com.documind.foundation.exceptions.ClientException.class,
                     () -> controller.cancel("adaptive-doc", 0L));
             new org.springframework.transaction.support.TransactionTemplate(transactions)

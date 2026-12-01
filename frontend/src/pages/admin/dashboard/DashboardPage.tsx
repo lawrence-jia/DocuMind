@@ -12,6 +12,7 @@ import {
   formatTime, seriesForChart, type DashboardTimeWindow, type UsageMetric
 } from "./dashboardModel";
 import { useDashboardData } from "./useDashboardData";
+import { FeedbackCard } from "./FeedbackCard";
 import "./dashboard.css";
 
 function MetricRail({ overview, loading }: { overview: DashboardOverview | null; loading: boolean }) {
@@ -84,6 +85,7 @@ function UsageTabs({ selected, onChange }: { selected: UsageMetric; onChange: (v
 export function DashboardPage() {
   const { timeWindow, setTimeWindow, overview, performance, trends, loading, error, lastUpdated, dataWindow, refresh } = useDashboardData();
   const [usageMetric, setUsageMetric] = useState<UsageMetric>("messages");
+  const [feedbackRevision, setFeedbackRevision] = useState(0);
   const displayedWindow = dataWindow || timeWindow;
   const windowLabel = WINDOW_LABELS[displayedWindow];
   const initialLoading = loading && !overview;
@@ -98,12 +100,13 @@ export function DashboardPage() {
     <header className="dashboard-page-header"><div><h1>知识服务总览</h1><p>查看知识库规模、使用情况与问答任务表现。</p></div></header>
     <div className="dashboard-toolbar">
       <div className="dashboard-window-options" role="group" aria-label="统计时间范围">{WINDOW_OPTIONS.map((option) => <button type="button" key={option.value} aria-pressed={timeWindow === option.value} disabled={loading} onClick={() => setTimeWindow(option.value)}>{option.label}</button>)}</div>
-      <div className="dashboard-update"><span role="status" aria-live="polite">{loading ? "正在更新" : lastUpdated != null ? `快照时间 ${formatTime(lastUpdated)}` : "尚未获取快照时间"}</span><Button variant="outline" size="sm" onClick={() => void refresh()} disabled={loading} aria-label="刷新看板"><RefreshCw className={cn("h-3.5 w-3.5", loading && "animate-spin")} />刷新</Button></div>
+      <div className="dashboard-update"><span role="status" aria-live="polite">{loading ? "正在更新" : lastUpdated != null ? `快照时间 ${formatTime(lastUpdated)}` : "尚未获取快照时间"}</span><Button variant="outline" size="sm" onClick={() => { void refresh(); setFeedbackRevision((revision) => revision + 1); }} disabled={loading} aria-label="刷新看板"><RefreshCw className={cn("h-3.5 w-3.5", loading && "animate-spin")} />刷新</Button></div>
     </div>
     {error ? <div className="dashboard-error" role="alert"><AlertCircle className="h-4 w-4 shrink-0" /><div><strong>{error}</strong><p>{error === "趋势数据加载失败" ? "概览指标已更新，趋势暂不可用。请稍后刷新重试。" : overview ? `下方保留${windowLabel}的上次成功数据，请刷新重试。` : "尚未获得服务数据，请稍后刷新重试。"}</p></div></div> : null}
     <div className="dashboard-data" aria-busy={loading} data-refreshing={loading && !!overview}>
       <div className="dashboard-scope"><span>{windowLabel}</span><span>使用与任务指标按窗口统计；知识库和文档为当前总数</span></div>
       <MetricRail overview={overview} loading={initialLoading} />
+      <FeedbackCard revision={feedbackRevision} />
       <div className="dashboard-primary-grid">
         <section className="dashboard-panel dashboard-usage" aria-labelledby="usage-title">
           <div className="dashboard-panel-heading"><div><h2 id="usage-title">使用趋势</h2><p>按所选时间窗口观察使用情况。</p></div><Activity className="h-4 w-4 text-muted-foreground" /></div>

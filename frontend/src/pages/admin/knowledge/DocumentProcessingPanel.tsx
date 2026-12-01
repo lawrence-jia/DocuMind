@@ -1,7 +1,9 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { api } from "@/services/api";
+import { ResourceError } from "@/components/common/ResourceError";
 import { Button } from "@/components/ui/button";
-import { startDocumentChunk } from "@/services/knowledgeService";
+import { useResourceRequest } from "@/hooks/useResourceRequest";
+import { getDocumentProcessingTasks, startDocumentChunk, type DocumentProcessingTask, type PageResult } from "@/services/knowledgeService";
 import { getErrorMessage } from "@/utils/error";
 
 type Stage = {
@@ -56,10 +58,65 @@ const labels: Record<string, string> = {
   skipped: "跳过",
   summary: "摘要画像",
   question: "问题生成",
-  autotag: "自动标签"
+  autotag: "自动标签",
+  image: "图片理解",
+  graph: "历史图谱任务",
+  wiki: "历史 Wiki 任务"
 };
 const isActive = (status?: string) => status === "running" || status === "finalizing";
 const label = (key: string) => labels[key] ?? key;
+
+function ProcessingTasks({ docId, version }: { docId: string; version: number }) {
+  const [page, setPage] = useState<PageResult<DocumentProcessingTask> | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<{ current: number; message: string } | null>(null);
+  const request = useResourceRequest();
+  const load = useCallback(async (current: number) => {
+    const ticket = request.begin();
+    setLoading(true);
+    setError(null);
+    try {
+      const result = await getDocumentProcessingTasks(docId, version, current);
+      if (request.current(ticket)) setPage(result);
+    } catch (e) {
+      if (request.current(ticket)) setError({ current, message: getErrorMessage(e, "无法加载子任务") });
+    } finally {
+      if (request.current(ticket)) setLoading(false);
+    }
+  }, [docId, version, request]);
+  useEffect(() => { void load(1); }, [load]);
+
+  return <div id="document-processing-tasks" className="space-y-3 rounded-md border p-3" aria-busy={loading}>
+    {error && <ResourceError message={error.message} stale={Boolean(page)} onRetry={() => void load(error.current)} />}
+    {loading && !page && <p role="status" className="text-muted-foreground">正在读取子任务…</p>}
+    {page?.total === 0 && <p className="text-muted-foreground">本轮暂无子任务。</p>}
+    {page && page.records.length > 0 && (
+      <ul className="divide-y">
+        {page.records.map((task) => (
+          <li key={`${task.kind}-${task.id}`} className="space-y-1 py-2">
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+              <strong>{label(task.kind)}</strong>
+              <span className={task.status === "failed" ? "text-destructive" : "text-muted-foreground"}>{label(task.status)}</span>
+              <span className="text-muted-foreground">重试 {Math.max(0, task.attempts - 1)} 次</span>
+              <span className="break-all font-mono text-xs text-muted-foreground">{task.id}</span>
+            </div>
+            {task.errorMessage && <p className="break-words text-destructive">{task.errorMessage}</p>}
+          </li>
+        ))}
+      </ul>
+    )}
+    {page && (
+      <div className="flex flex-wrap items-center justify-end gap-2 text-muted-foreground">
+        <Button variant="outline" size="sm" disabled={loading} onClick={() => void load(page.current)}>刷新明细</Button>
+        {page.pages > 1 && <>
+          <Button variant="outline" size="sm" disabled={loading || page.current <= 1} onClick={() => void load(page.current - 1)}>上一页</Button>
+          <span>{page.current} / {page.pages}</span>
+          <Button variant="outline" size="sm" disabled={loading || page.current >= page.pages} onClick={() => void load(page.current + 1)}>下一页</Button>
+        </>}
+      </div>
+    )}
+  </div>;
+}
 
 export function DocumentProcessingPanel({
   docId,
@@ -73,6 +130,7 @@ export function DocumentProcessingPanel({
   const [actionError, setActionError] = useState("");
   const [busy, setBusy] = useState(false);
   const [revision, setRevision] = useState(0);
+  const [tasksOpen, setTasksOpen] = useState(false);
 
   useEffect(() => {
     if (busy) return;
@@ -224,6 +282,14 @@ export function DocumentProcessingPanel({
                 </li>
               ))}
             </ul>
+          )}
+          {state.version > 0 && (state.images.length > 0 || state.tasks.length > 0) && (
+            <div className="space-y-3">
+              <Button variant="outline" size="sm" aria-expanded={tasksOpen} aria-controls={tasksOpen ? "document-processing-tasks" : undefined} onClick={() => setTasksOpen((open) => !open)}>
+                {tasksOpen ? "收起子任务" : "查看子任务"}
+              </Button>
+              {tasksOpen && <ProcessingTasks key={state.version} docId={docId} version={state.version} />}
+            </div>
           )}
           {state.summary && <p>{state.summary}</p>}
           {state.tags.length > 0 && <p>标签 · {state.tags.map((tag) => tag.name).join("、")}</p>}

@@ -86,7 +86,7 @@ public class KnowledgeDocumentDO {
     /**
      * 处理模式：chunk / pipeline
      * - chunk: 使用分块策略直接分块
-     * - pipeline: 使用数据通道进行清洗处理
+     * - pipeline: 历史记录，保存分块配置后切换为 chunk
      */
     private String processMode;
 
@@ -102,12 +102,6 @@ public class KnowledgeDocumentDO {
      */
     @TableField(typeHandler = JsonbTypeHandler.class)
     private String chunkConfig;
-
-    /**
-     * 数据通道（Pipeline）ID
-     * 仅在 processMode=pipeline 时有效
-     */
-    private String pipelineId;
 
     /**
      * 状态：
