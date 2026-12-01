@@ -1,0 +1,131 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.documind.kb.dao.mapper.RetrievalPatchMapper">
+  <select id="positions" resultType="com.documind.kb.service.RetrievalPatchService$Position">
+    SELECT c.kb_id,c.doc_id,c.id,coalesce(c.parse_version,d.chunk_version),c.start_offset,c.end_offset
+    FROM t_knowledge_chunk c JOIN t_knowledge_document d ON d.id=c.doc_id AND d.kb_id=c.kb_id
+    WHERE c.kb_id=#{kb} AND d.deleted=0 AND d.enabled=1 AND c.published AND c.deleted=0 AND c.enabled=1
+      AND c.id IN <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach>
+    ORDER BY c.id
+  </select>
+  <select id="original" resultType="com.documind.kb.dao.mapper.RetrievalPatchMapper$Original">
+    SELECT c.id,c.doc_id,coalesce(c.parse_version,d.chunk_version) AS version,c.content,
+      md5(jsonb_build_array(c.content,c.start_offset,c.end_offset,c.source_locators,c.parent_chunk_id)::text) AS stamp,
+      c.start_offset,c.end_offset,c.chunk_index
+    FROM t_knowledge_chunk c JOIN t_knowledge_document d ON d.id=c.doc_id AND d.kb_id=c.kb_id
+    JOIN t_knowledge_base kb ON kb.id=c.kb_id
+    WHERE c.kb_id=#{kb} AND c.id=#{id} AND c.chunk_type='text' AND c.published AND c.enabled=1 AND c.deleted=0
+      AND kb.deleted=0 AND d.deleted=0 AND d.enabled=1 AND d.chunk_version=coalesce(c.parse_version,d.chunk_version)
+  </select>
+  <insert id="insert">
+    INSERT INTO t_retrieval_patch(id,kb_id,kind,identity_key,sample_ref,search_text,topic,section_title)
+    VALUES(#{id},#{kbId},#{kind},#{identityKey},#{sampleRef},#{searchText},#{topic},#{sectionTitle})
+    ON CONFLICT(kb_id,identity_key) DO NOTHING
+  </insert>
+  <select id="findId" resultType="string">SELECT id FROM t_retrieval_patch WHERE kb_id=#{kb} AND identity_key=#{key}</select>
+  <insert id="insertSource">
+    INSERT INTO t_retrieval_patch_source(patch_id,ordinal,doc_id,chunk_id,parse_version,content_stamp,from_cp,to_cp)
+    VALUES(#{patch},#{ordinal},#{source.docId},#{source.id},#{source.version},#{source.stamp},#{start},#{end})
+  </insert>
+  <select id="lockBase" resultType="string">SELECT id FROM t_knowledge_base WHERE id=#{kb} AND deleted=0 FOR UPDATE</select>
+  <select id="lockPatch" resultType="com.documind.kb.dao.mapper.RetrievalPatchMapper$Patch">
+    SELECT id,kb_id,kind,identity_key,sample_ref,search_text,topic,section_title,status
+    FROM t_retrieval_patch WHERE kb_id=#{kb} AND id=#{id} FOR UPDATE
+  </select>
+  <select id="pageDirty" resultType="boolean">
+    SELECT EXISTS(SELECT 1 FROM t_retrieval_patch p JOIN t_wiki_page w ON w.id=p.wiki_page_id
+                  WHERE p.id=#{id} AND (w.dirty OR w.revision IS DISTINCT FROM p.wiki_revision))
+  </select>
+  <select id="current" resultType="boolean">SELECT EXISTS(SELECT 1 FROM v_retrieval_current_patch WHERE id=#{id})</select>
+  <update id="setStatus">UPDATE t_retrieval_patch SET status=#{status} WHERE id=#{id}</update>
+  <select id="lockPage" resultType="string" affectData="true" flushCache="true">
+    INSERT INTO t_wiki_page(id,kb_id,slug,title,content) VALUES(#{newId},#{kb},'feedback/' || #{topic},#{topic},'')
+    ON CONFLICT(kb_id,slug) DO UPDATE SET slug=excluded.slug RETURNING id
+  </select>
+  <update id="retireSection">
+    UPDATE t_retrieval_patch SET status='withdrawn'
+    WHERE kb_id=#{kbId} AND topic=#{topic} AND section_title=#{sectionTitle} AND kind='wiki'
+      AND status='active' AND id&lt;&gt;#{id}
+  </update>
+  <update id="rebuildPage">
+    UPDATE t_wiki_page w SET revision=revision+1,dirty=false,update_time=CURRENT_TIMESTAMP,
+      content=coalesce((SELECT string_agg('## ' || p.section_title || E'\n' || entry.body,E'\n\n' ORDER BY p.section_title)
+        FROM v_retrieval_current_patch p
+        CROSS JOIN LATERAL (SELECT string_agg(s.excerpt,E'\n' ORDER BY s.ordinal) AS body
+          FROM v_retrieval_patch_source s WHERE s.patch_id=p.id) entry
+        WHERE p.kb_id=#{kb} AND p.topic=#{topic} AND p.kind='wiki' AND p.status='active'),'')
+    WHERE w.id=#{page}
+  </update>
+  <update id="linkRevision">
+    UPDATE t_retrieval_patch p SET wiki_page_id=w.id,wiki_revision=w.revision FROM t_wiki_page w
+    WHERE w.id=#{page} AND w.kb_id=p.kb_id AND w.slug='feedback/' || p.topic AND p.kind='wiki' AND p.status='active'
+      AND EXISTS(SELECT 1 FROM v_retrieval_current_patch v WHERE v.id=p.id)
+  </update>
+  <delete id="clearSources">DELETE FROM t_wiki_page_source WHERE page_id=#{page}</delete>
+  <insert id="writeSources">
+    INSERT INTO t_wiki_page_source(page_id,doc_id,parse_version)
+    SELECT DISTINCT w.id,s.doc_id,s.parse_version FROM t_wiki_page w JOIN v_retrieval_current_patch p
+      ON p.wiki_page_id=w.id AND p.wiki_revision=w.revision AND p.status='active'
+    JOIN v_retrieval_patch_source s ON s.patch_id=p.id WHERE w.id=#{page}
+  </insert>
+  <insert id="saveRevision">
+    INSERT INTO t_wiki_page_revision(page_id,revision,title,content,source_refs)
+    SELECT w.id,w.revision,w.title,w.content,coalesce((SELECT jsonb_agg(jsonb_build_object(
+      'section',p.section_title,'docId',s.doc_id,'version',s.parse_version,'chunkId',s.chunk_id,
+      'fromCp',s.from_cp,'toCp',s.to_cp) ORDER BY p.id,s.ordinal) FROM t_retrieval_patch p
+      JOIN v_retrieval_patch_source s ON s.patch_id=p.id
+      WHERE p.wiki_page_id=w.id AND p.wiki_revision=w.revision AND p.status='active'),'[]'::jsonb)
+    FROM t_wiki_page w WHERE w.id=#{page}
+  </insert>
+  <sql id="visiblePatch">
+      AND (p.status='active' OR (p.status='draft' AND p.id=#{draft,jdbcType=VARCHAR}))
+      AND (p.kind&lt;&gt;'wiki' OR p.status='draft' OR EXISTS(SELECT 1 FROM t_wiki_page w
+        WHERE w.id=p.wiki_page_id AND w.kb_id=p.kb_id AND NOT w.dirty AND w.revision=p.wiki_revision))
+  </sql>
+  <select id="validIds" resultType="string">
+    SELECT p.id FROM v_retrieval_current_patch p WHERE p.kb_id=#{kb}
+    AND p.id IN <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach>
+    <include refid="visiblePatch"/>
+  </select>
+  <select id="search" resultType="com.documind.kb.dao.mapper.RetrievalPatchMapper$Row">
+    WITH ranked AS MATERIALIZED (
+      SELECT p.id,p.kind,ts_rank_cd(p.search_vector,documind_keyword_query(#{query})) AS score
+      FROM v_retrieval_current_patch p JOIN t_knowledge_base kb ON kb.id=p.kb_id AND kb.keyword_enabled
+      WHERE p.kb_id=#{kb} AND p.kind IN
+      <foreach collection="kinds" item="kind" open="(" separator="," close=")">#{kind}</foreach>
+      <include refid="visiblePatch"/>
+      AND p.search_vector @@ documind_keyword_query(#{query})
+      ORDER BY score DESC,p.id LIMIT #{limit}
+    )
+    <include refid="sourcesOfRanked"/>
+  </select>
+  <sql id="sourcesOfRanked">
+    SELECT r.id,r.kind,s.chunk_id,s.doc_id,s.kb_id,s.doc_name,s.file_type,s.excerpt,
+      s.start_offset,s.from_cp,s.to_cp,s.parse_version,s.source_locators::text,r.score::double precision
+    FROM ranked r JOIN v_retrieval_patch_source s ON s.patch_id=r.id ORDER BY r.score DESC,r.id,s.ordinal
+  </sql>
+  <select id="embeddingInput" resultType="com.documind.kb.service.RetrievalPatchService$EmbeddingInput">
+    SELECT p.search_text,kb.embedding_model,s.doc_id,s.parse_version
+    FROM v_retrieval_current_patch p JOIN t_knowledge_base kb ON p.kb_id=kb.id
+    JOIN t_retrieval_patch_source s ON s.patch_id=p.id AND s.ordinal=0
+    WHERE kb.id=#{kb} AND kb.vector_enabled AND p.id=#{id} AND p.kind='interval' AND p.status='draft'
+  </select>
+  <update id="saveVector">
+    UPDATE t_retrieval_patch p SET embedding=CAST(#{vector} AS vector),embedding_model=#{model}
+    FROM t_knowledge_base kb WHERE kb.id=#{kb} AND kb.id=p.kb_id AND kb.vector_enabled
+      AND kb.embedding_model=#{model} AND p.id=#{id} AND p.status='draft' AND p.kind='interval'
+      AND EXISTS(SELECT 1 FROM v_retrieval_current_patch v WHERE v.id=p.id)
+  </update>
+  <select id="searchIntervals" resultType="com.documind.kb.dao.mapper.RetrievalPatchMapper$Row">
+    WITH ranked AS MATERIALIZED (
+      SELECT p.id,p.kind,1-(p.embedding &lt;=> CAST(#{vector} AS vector)) AS score
+      FROM v_retrieval_current_patch p JOIN t_knowledge_base kb ON kb.id=p.kb_id
+      WHERE kb.id=#{kb} AND kb.vector_enabled AND kb.embedding_model=#{model}
+        AND p.embedding_model=#{model} AND p.kind='interval'
+        AND (p.status='active' OR (p.status='draft' AND p.id=#{draft,jdbcType=VARCHAR}))
+        AND (p.embedding &lt;=> CAST(#{vector} AS vector)) &lt;= #{maxDistance}
+      ORDER BY p.embedding &lt;=> CAST(#{vector} AS vector),p.id LIMIT #{limit}
+    )
+    <include refid="sourcesOfRanked"/>
+  </select>
+</mapper>

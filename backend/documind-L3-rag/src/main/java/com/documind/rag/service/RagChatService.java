@@ -9,6 +9,7 @@ import com.documind.rag.prompt.*;
 import com.documind.rag.retrieval.RagRetrievalService;
 import com.documind.rag.stream.RagEvents;
 import com.documind.rag.trace.RagTraceRecorder;
+import com.documind.rag.retrieval.RetrievalDiagnostics;
 import com.documind.repository.chat.*;
 import com.documind.repository.embedding.config.AiModelProperties;
 import jakarta.annotation.PreDestroy;
@@ -366,9 +367,35 @@ public class RagChatService {
                 String retrievalNode = traceStart("RETRIEVAL", "混合检索与重排", "RagRetrievalService",
                         "retrieval.retrieveRouted", Map.of("kbIds", targets.stream()
                                 .map(RagRetrievalService.Target::kbId).toList()));
-                var result = retrieval.retrieveRouted(targets, () -> ended.get() || requested.get() != null);
+                var diagnostic =
+                        properties.isRetrievalDiagnosticsEnabled() && trace != null
+                                ? new RetrievalDiagnostics()
+                                : null;
+                java.util.function.BooleanSupplier cancelled =
+                        () -> ended.get() || requested.get() != null;
+                var result =
+                        diagnostic == null
+                                ? retrieval.retrieveRouted(targets, cancelled)
+                                : retrieval.retrieveRouted(
+                                        targets,
+                                        cancelled,
+                                        properties.getFeedbackKinds(),
+                                        null,
+                                        diagnostic);
                 if (ended.get() || requested.get() != null) return;
-                traceFinish(retrievalNode, "SUCCESS", null, Map.of("evidenceCount", result.size()));
+                traceFinish(
+                        retrievalNode,
+                        "SUCCESS",
+                        null,
+                        diagnostic == null
+                                ? Map.of("evidenceCount", result.size())
+                                : Map.of(
+                                        "evidenceCount",
+                                        result.size(),
+                                        "stages",
+                                        diagnostic.stages(),
+                                        "positions",
+                                        diagnostic.positions()));
                 if (result.isEmpty()) {
                     if(attachmentContext.present()){answerAttachments(attachmentContext,summary,historyMessages);return;}
                     delta("知识库暂无足够依据回答这个问题，请尝试补充资料或调整问题。");
@@ -385,6 +412,7 @@ public class RagChatService {
                 sources = prepared.citations();
                 Map<String, Object> promptExtra = new LinkedHashMap<>();
                 promptExtra.put("citationCount", prepared.citations().size());
+                if (diagnostic != null) promptExtra.put("sent", prepared.citations());
                 promptExtra.put("messageCount", prepared.messages().size());
                 traceFinish(promptNode, "SUCCESS", null, promptExtra);
 

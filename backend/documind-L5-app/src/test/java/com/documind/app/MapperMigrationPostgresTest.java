@@ -38,6 +38,19 @@ import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import org.springframework.jdbc.datasource.init.ResourceDatabasePopulator;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import com.documind.kb.dao.mapper.RetrievalPatchMapper;
+import com.documind.kb.ingestion.IndexStorageLedger;
+import com.documind.kb.service.KnowledgeBaseCatalog;
+import com.documind.kb.service.KnowledgeVectorSearchService;
+import com.documind.kb.service.RetrievalPatchService;
+import com.documind.kb.service.RetrievalPatchService.*;
+import com.documind.rag.config.RagChatProperties;
+import com.documind.rag.prompt.RagPromptBuilder;
+import com.documind.rag.retrieval.RagRetrievalService;
+import com.documind.rag.retrieval.RetrievalDiagnostics;
+import com.documind.repository.embedding.EmbeddingService;
+import com.documind.repository.rerank.ConfiguredReranker;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import java.time.Duration;
 import java.util.Date;
 import java.util.List;
@@ -102,6 +115,110 @@ class MapperMigrationPostgresTest {
     @AfterEach
     void cleanup() {
         if (admin != null) admin.execute("DROP SCHEMA IF EXISTS " + schema + " CASCADE");
+    }
+
+    @Test
+    void feedbackPatchesReturnVerifiedOriginalsAndExpireAsAGroup() {
+        new ResourceDatabasePopulator(
+                        new ClassPathResource("db/migration/V14__search_feedback_index.sql"))
+                .execute(jdbc.getDataSource());
+        jdbc.update(
+                "INSERT INTO t_knowledge_base(id,name,embedding_model,collection_name,created_by)"
+                    + " VALUES ('k','test','model','space','u')");
+        jdbc.update(
+                """
+INSERT INTO t_knowledge_document(id,kb_id,doc_name,file_url,file_type,created_by,enabled,chunk_version)
+VALUES ('d','k','Guide','1','txt','u',1,1), ('e','k','Limits','2','txt','u',1,1)
+""");
+        jdbc.update(
+                """
+INSERT INTO t_knowledge_chunk(id,kb_id,doc_id,chunk_index,content,created_by,start_offset,end_offset,next_chunk_id,parse_version)
+VALUES ('a','k','d',0,'📦cache','u',0,6,NULL,1), ('b','k','d',1,'che72','u',3,8,NULL,1),
+       ('c','k','e',0,'limit','u',0,5,NULL,1)
+""");
+        var service =
+                new RetrievalPatchService(
+                        mappers.getMapper(RetrievalPatchMapper.class),
+                        mappers.getMapper(KnowledgeBaseMapper.class),
+                        new IndexStorageLedger(jdbc),
+                        new ObjectMapper());
+        var tx = new TransactionTemplate(transactions);
+        var a = new Source("a", 1, 1, "cache");
+        var b = new Source("b", 1, 0, "che72");
+        var c = new Source("c", 1, 0, "limit");
+        var interval = new Proposal(Kind.interval, "demo", "offline", null, null, List.of(a, b));
+        String id = tx.execute(s -> service.propose("k", interval));
+        assertEquals(id, tx.execute(s -> service.propose("k", interval)));
+        assertTrue(service.search("k", "offline", List.of(Kind.interval), null, 5).isEmpty());
+        var preview = service.search("k", "offline", List.of(Kind.interval), id, 5).get(0);
+        assertEquals("📦cache72", preview.content());
+        assertEquals(List.of("a", "b"), preview.contextChunkIds());
+        var input = service.embeddingInput("k", id);
+        var queryVector = new float[768];
+        queryVector[0] = 1;
+        var values = new java.util.ArrayList<>(java.util.Collections.nCopies(768, 0f));
+        values.set(0, 1f);
+        tx.executeWithoutResult(s -> service.saveEmbedding("k", id, input, values));
+        tx.executeWithoutResult(s -> service.publish("k", id, true));
+        assertEquals(
+                "📦cache72",
+                service.searchIntervals("k", "model", queryVector, 0.5, null, 5).get(0).content());
+        assertTrue(
+                service.searchIntervals("k", "other-model", queryVector, 0.5, null, 5).isEmpty());
+
+        var question = new Proposal(Kind.question, "demo", "retention", null, null, List.of(c));
+        String qid = tx.execute(s -> service.propose("k", question));
+        tx.executeWithoutResult(s -> service.publish("k", qid, true));
+        var catalog = mock(KnowledgeBaseCatalog.class);
+        org.mockito.Mockito.when(catalog.requireReady("k"))
+                .thenReturn(
+                        new KnowledgeBaseCatalog.Scope("k", "test", "space", null, false, true));
+        var props = new RagChatProperties();
+        var retrieval =
+                new RagRetrievalService(
+                        catalog,
+                        mock(EmbeddingService.class),
+                        mock(KnowledgeVectorSearchService.class),
+                        props,
+                        mock(ConfiguredReranker.class),
+                        service);
+        var targets = List.of(new RagRetrievalService.Target("k", List.of("retention"), 5));
+        assertTrue(retrieval.retrieveRouted(targets, () -> false).isEmpty());
+        var diag = new RetrievalDiagnostics();
+        var routed =
+                retrieval.retrieveRouted(targets, () -> false, List.of(Kind.question), null, diag);
+        var sent =
+                new RagPromptBuilder(props, new ObjectMapper())
+                        .build("retention", routed, null, List.of(), null)
+                        .citations();
+        assertEquals("limit", sent.get(0).snippet());
+        assertEquals("c", sent.get(0).chunkId());
+        assertEquals("c", diag.positions().get(0).chunkId());
+        assertEquals(1, diag.stages().get("k/feedback").size());
+        jdbc.update("UPDATE t_knowledge_document SET chunk_version=2 WHERE id='e'");
+        assertTrue(retrieval.retrieveRouted(targets, () -> false, List.of(Kind.question), null, diag).isEmpty());
+        jdbc.update("UPDATE t_knowledge_document SET chunk_version=1 WHERE id='e'");
+
+        var wiki = new Proposal(Kind.wiki, "demo", "offline", "Guide", "Retention", List.of(b, c));
+        String wid = tx.execute(s -> service.propose("k", wiki));
+        tx.executeWithoutResult(s -> service.publish("k", wid, true));
+        assertEquals(
+                List.of("che72", "limit"),
+                service.search("k", "offline", List.of(Kind.wiki), null, 5).stream()
+                        .map(KnowledgeVectorSearchService.Hit::content)
+                        .toList());
+        assertEquals(
+                2, jdbc.queryForObject("SELECT count(*) FROM t_wiki_page_source", Integer.class));
+        assertEquals(
+                1, jdbc.queryForObject("SELECT count(*) FROM t_wiki_page_revision", Integer.class));
+        jdbc.update("UPDATE t_knowledge_chunk SET content='other' WHERE id='c'");
+        assertTrue(service.search("k", "offline", List.of(Kind.wiki), null, 5).isEmpty());
+        assertEquals(
+                Boolean.TRUE, jdbc.queryForObject("SELECT dirty FROM t_wiki_page", Boolean.class));
+        assertTrue(service.search("other", "offline", List.of(Kind.interval), id, 5).isEmpty());
+        assertEquals(1, service.search("k", "offline", List.of(Kind.interval), null, 5).size());
+        tx.executeWithoutResult(s -> service.publish("k", id, false));
+        assertTrue(service.search("k", "offline", List.of(Kind.interval), null, 5).isEmpty());
     }
 
     @Test

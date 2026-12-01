@@ -3,12 +3,13 @@ package com.documind.rag.retrieval;
 import com.documind.foundation.exceptions.ClientException;
 import com.documind.kb.service.KnowledgeBaseCatalog;
 import com.documind.kb.service.KnowledgeVectorSearchService;
+import com.documind.kb.service.RetrievalPatchService;
+import com.documind.kb.service.RetrievalPatchService.Kind;
 import com.documind.rag.config.RagChatProperties;
 import com.documind.repository.embedding.EmbeddingService;
 import com.documind.repository.rerank.ConfiguredReranker;
 
-import lombok.RequiredArgsConstructor;
-
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 import java.util.ArrayList;
@@ -19,12 +20,12 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CancellationException;
 import java.util.function.BooleanSupplier;
 
 /** L3 连接已有能力，不另写一套向量 SQL，也不在模型调用外包数据库事务。 */
 @Service
-@RequiredArgsConstructor
 public class RagRetrievalService {
     private static final org.slf4j.Logger log =
             org.slf4j.LoggerFactory.getLogger(RagRetrievalService.class);
@@ -39,6 +40,33 @@ public class RagRetrievalService {
 
     private final ConfiguredReranker reranker;
 
+    private final RetrievalPatchService feedback;
+
+    @Autowired
+    public RagRetrievalService(
+            KnowledgeBaseCatalog catalog,
+            EmbeddingService embeddings,
+            KnowledgeVectorSearchService search,
+            RagChatProperties properties,
+            ConfiguredReranker reranker,
+            RetrievalPatchService feedback) {
+        this.catalog = catalog;
+        this.embeddings = embeddings;
+        this.search = search;
+        this.properties = properties;
+        this.reranker = reranker;
+        this.feedback = feedback;
+    }
+
+    public RagRetrievalService(
+            KnowledgeBaseCatalog catalog,
+            EmbeddingService embeddings,
+            KnowledgeVectorSearchService search,
+            RagChatProperties properties,
+            ConfiguredReranker reranker) {
+        this(catalog, embeddings, search, properties, reranker, null);
+    }
+
     private record EmbeddingKey(String model, String question) {}
 
     private record WeightedChannel(List<RagEvidence> items, double weight) {}
@@ -50,7 +78,10 @@ public class RagRetrievalService {
             List<String> questions,
             int recallTopK,
             BooleanSupplier cancelled,
-            Map<EmbeddingKey, float[]> queryVectors) {
+            Map<EmbeddingKey, float[]> queryVectors,
+            List<Kind> kinds,
+            String draft,
+            RetrievalDiagnostics diagnostics) {
         var bestVector = new HashMap<String, KnowledgeVectorSearchService.Hit>();
         var bestKeyword = new HashMap<String, KnowledgeVectorSearchService.Hit>();
         var bestEntity = new HashMap<String, KnowledgeVectorSearchService.Hit>();
@@ -112,12 +143,69 @@ public class RagRetrievalService {
                                         .thenComparing(KnowledgeVectorSearchService.Hit::chunkId))
                         .<RagEvidence>map(RagEvidence.Vector::new)
                         .toList();
-        return fuseWeightedChannels(
-                List.of(
-                        new WeightedChannel(vectors, properties.getRrfVectorWeight()),
-                        new WeightedChannel(byScore(bestKeyword), properties.getRrfKeywordWeight()),
-                        new WeightedChannel(byScore(bestEntity), properties.getRrfKeywordWeight())),
-                600);
+        var channels =
+                new ArrayList<>(
+                        List.of(
+                                new WeightedChannel(vectors, properties.getRrfVectorWeight()),
+                                new WeightedChannel(
+                                        byScore(bestKeyword), properties.getRrfKeywordWeight()),
+                                new WeightedChannel(
+                                        byScore(bestEntity), properties.getRrfKeywordWeight())));
+        if (diagnostics != null) {
+            diagnostics.record(scope.id() + "/vector", vectors);
+            diagnostics.record(scope.id() + "/keyword", channels.get(1).items());
+            diagnostics.record(scope.id() + "/entity", channels.get(2).items());
+        }
+        if (scope.keywordEnabled() && !kinds.isEmpty()) {
+            var best = new LinkedHashMap<String, KnowledgeVectorSearchService.Hit>();
+            for (String question : questions) {
+                checkCancelled(cancelled);
+                for (var hit : feedback.search(scope.id(), question, kinds, draft, recallTopK)) {
+                    best.merge(slot(hit), hit, (a, b) -> a.score() >= b.score() ? a : b);
+                }
+            }
+            var hits = byScore(best).stream().limit(recallTopK).toList();
+            if (diagnostics != null) diagnostics.record(scope.id() + "/feedback", hits);
+            var originals = new HashMap<>(bestEntity);
+            originals.putAll(bestKeyword);
+            originals.putAll(bestVector);
+            var votes =
+                    hits.stream()
+                            .map(
+                                    item -> {
+                                        var hit = ((RagEvidence.Vector) item).hit();
+                                        var original = originals.get(hit.chunkId());
+                                        return original != null
+                                                        && !"feedback_interval"
+                                                                .equals(hit.sourceType())
+                                                ? new RagEvidence.Vector(original)
+                                                : item;
+                                    })
+                            .toList();
+            channels.add(new WeightedChannel(votes, properties.getRrfKeywordWeight()));
+        }
+        if (scope.vectorEnabled() && kinds.contains(Kind.interval)) {
+            var intervals = new LinkedHashMap<String, KnowledgeVectorSearchService.Hit>();
+            for (String question : questions) {
+                checkCancelled(cancelled);
+                float[] vector =
+                        queryVectors.get(new EmbeddingKey(scope.embeddingModel(), question));
+                for (var hit :
+                        feedback.searchIntervals(
+                                scope.id(),
+                                scope.embeddingModel(),
+                                vector,
+                                properties.getMaxDistance(),
+                                draft,
+                                recallTopK)) {
+                    intervals.merge(slot(hit), hit, (a, b) -> a.score() >= b.score() ? a : b);
+                }
+            }
+            var hits = byScore(intervals).stream().limit(recallTopK).toList();
+            if (diagnostics != null) diagnostics.record(scope.id() + "/intervalVector", hits);
+            channels.add(new WeightedChannel(hits, properties.getRrfVectorWeight()));
+        }
+        return fuseWeightedChannels(channels, 600);
     }
 
     private List<RagEvidence> byScore(Map<String, KnowledgeVectorSearchService.Hit> hits) {
@@ -248,6 +336,15 @@ public class RagRetrievalService {
 
     public List<RagEvidence> retrieveRouted(
             List<Target> targets, BooleanSupplier cancelled) {
+        return retrieveRouted(targets, cancelled, properties.getFeedbackKinds(), null, null);
+    }
+
+    public List<RagEvidence> retrieveRouted(
+            List<Target> targets,
+            BooleanSupplier cancelled,
+            List<Kind> kinds,
+            String draft,
+            RetrievalDiagnostics diagnostics) {
         if (targets.isEmpty() || targets.size() > 6) throw new ClientException("检索范围不合法");
         var scopes = new LinkedHashMap<String, KnowledgeBaseCatalog.Scope>();
         for (var target : targets) {
@@ -273,7 +370,10 @@ public class RagRetrievalService {
                             target.questions(),
                             recallDepth,
                             cancelled,
-                            queryVectors);
+                            queryVectors,
+                            kinds,
+                            draft,
+                            diagnostics);
             if (targets.size() == 1) {
                 singleKbResult = perKb;
             } else {
@@ -281,22 +381,58 @@ public class RagRetrievalService {
             }
         }
         var fused = targets.size() == 1 ? singleKbResult : fuseChannels(channels, 600);
+        if (diagnostics != null) fused = fused.subList(0, diagnostics.admitted(fused.size()));
         var reranked = rerankCandidates(List.copyOf(questions), fused, resultLimit, cancelled);
-        var collapsed = expandAndCollapseParentSlots(scopes, reranked, cancelled);
-        return selectFinalTopK(collapsed, resultLimit).stream()
-                .filter(item -> item.content() != null && !item.content().isBlank()).toList();
+        var collapsed = expandAndCollapseParentSlots(scopes, reranked, cancelled, draft);
+        if (diagnostics != null) {
+            diagnostics.record("fused", fused.stream().map(ScoredEvidence::evidence).toList());
+            diagnostics.record(
+                    "reranked", reranked.stream().map(ScoredEvidence::evidence).toList());
+            diagnostics.record(
+                    "collapsed", collapsed.stream().map(ScoredEvidence::evidence).toList());
+        }
+        var selected =
+                selectFinalTopK(collapsed, resultLimit).stream()
+                        .filter(item -> item.content() != null && !item.content().isBlank())
+                        .toList();
+        if (diagnostics != null) {
+            diagnostics.record("selected", selected);
+            try {
+                diagnostics.resolve(feedback);
+            } catch (RuntimeException error) {
+                log.warn("无法读取诊断来源位置", error);
+            }
+        }
+        return selected;
     }
 
-    /** WeKnora ParentSlotAggregation: resolve parent/context chunks and collapse sibling slots before Top-K. */
+    /**
+     * WeKnora ParentSlotAggregation: resolve parent/context chunks and collapse sibling slots
+     * before Top-K.
+     */
     private List<ScoredEvidence> expandAndCollapseParentSlots(
             Map<String, KnowledgeBaseCatalog.Scope> scopes,
             List<ScoredEvidence> ranked,
-            BooleanSupplier cancelled) {
+            BooleanSupplier cancelled,
+            String draft) {
         if (ranked.isEmpty()) return List.of();
         var seedsByKb = new LinkedHashMap<String, List<KnowledgeVectorSearchService.Hit>>();
-        for (var item : ranked)
-            if (item.evidence() instanceof RagEvidence.Vector vector)
-                seedsByKb.computeIfAbsent(vector.kbId(), id -> new ArrayList<>()).add(vector.hit());
+        var patchesByKb = new HashMap<String, Set<String>>();
+        for (var item : ranked) {
+            if (item.evidence() instanceof RagEvidence.Vector vector) {
+                if (isFeedback(vector.hit())) {
+                    patchesByKb
+                            .computeIfAbsent(vector.kbId(), id -> new HashSet<>())
+                            .add(patchId(vector.hit()));
+                } else {
+                    seedsByKb
+                            .computeIfAbsent(vector.kbId(), id -> new ArrayList<>())
+                            .add(vector.hit());
+                }
+            }
+        }
+        var currentPatches = new HashSet<String>();
+        patchesByKb.forEach((kb, ids) -> currentPatches.addAll(feedback.validIds(kb, ids, draft)));
 
         var expandedBySeed = new HashMap<String, KnowledgeVectorSearchService.Hit>();
         for (var entry : seedsByKb.entrySet()) {
@@ -310,9 +446,14 @@ public class RagRetrievalService {
         var bySlot = new LinkedHashMap<String, ScoredEvidence>();
         for (var item : ranked) {
             if (item.evidence() instanceof RagEvidence.Vector seed) {
-                var hit = expandedBySeed.get(seed.hit().chunkId());
+                if (isFeedback(seed.hit()) && !currentPatches.contains(patchId(seed.hit())))
+                    continue;
+                var hit =
+                        isFeedback(seed.hit())
+                                ? seed.hit()
+                                : expandedBySeed.get(seed.hit().chunkId());
                 if (hit == null || hit.content() == null || hit.content().isBlank()) continue;
-                String slotKey = hit.kbId() + ":" + hit.chunkId();
+                String slotKey = slot(hit);
                 bySlot.merge(
                         slotKey,
                         new ScoredEvidence(new RagEvidence.Vector(hit), item.score(), item.tieBreaker()),
@@ -323,6 +464,23 @@ public class RagRetrievalService {
             }
         }
         return List.copyOf(bySlot.values());
+    }
+
+    private static String patchId(KnowledgeVectorSearchService.Hit hit) {
+        var locators = hit.sourceLocators();
+        return (String) locators.get(locators.size() - 1).get("patchId");
+    }
+
+    private static boolean isFeedback(KnowledgeVectorSearchService.Hit hit) {
+        return hit.sourceType() != null && hit.sourceType().startsWith("feedback_");
+    }
+
+    private static String slot(KnowledgeVectorSearchService.Hit hit) {
+        String key = hit.kbId() + ":" + hit.chunkId();
+        if ("feedback_interval".equals(hit.sourceType())) {
+            return key + ":" + hit.contextChunkIds() + ":" + hit.content();
+        }
+        return key;
     }
 
     private void checkCancelled(BooleanSupplier cancelled) {
@@ -381,7 +539,13 @@ public class RagRetrievalService {
 
     private record EvidenceKey(String kbId, String docId, String content) {
         static EvidenceKey of(RagEvidence item) {
-            return new EvidenceKey(item.kbId(), item.docId(), item.content());
+            return new EvidenceKey(
+                    item.kbId(),
+                    item.docId(),
+                    item instanceof RagEvidence.Vector v
+                                    && "feedback_interval".equals(v.hit().sourceType())
+                            ? slot(v.hit())
+                            : item.content());
         }
     }
 }

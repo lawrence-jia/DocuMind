@@ -1,10 +1,16 @@
 package com.documind.rag.config;
 
+import com.documind.kb.service.RetrievalPatchService.Kind;
+
 import jakarta.validation.constraints.*;
+
 import lombok.Data;
+
 import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.stereotype.Component;
 import org.springframework.validation.annotation.Validated;
+
+import java.util.List;
 
 @Data
 @Component
@@ -25,6 +31,11 @@ public class RagChatProperties {
     @Min(0) @Max(20_000) private int maxSummaryChars = 1600;
     @Min(2) @Max(200) private int summaryStartTurns = 9;
     @Min(1) @Max(5) private int maxSearchQuestions = 3;
+
+    /** Enabled feedback channels; leave empty to reproduce baseline rankings. */
+    private List<Kind> feedbackKinds = List.of();
+
+    private boolean retrievalDiagnosticsEnabled;
     private boolean queryRewriteEnabled = true;
     private boolean summaryEnabled = true;
     /** WeKnora 加权 RRF 融合参数（默认 k=60，向量权重 0.7，关键词权重 0.3）。 */
