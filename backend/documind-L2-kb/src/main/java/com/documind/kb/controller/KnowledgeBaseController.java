@@ -1,5 +1,6 @@
 package com.documind.kb.controller;
 
+import cn.dev33.satoken.stp.StpUtil;
 import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.documind.doc.chunk.blockaware.ChunkingMode;
 import com.documind.foundation.dto.Result;
@@ -10,6 +11,7 @@ import com.documind.kb.controller.dto.KnowledgeBaseUpdateDTO;
 import com.documind.kb.controller.vo.ChunkStrategyVO;
 import com.documind.kb.controller.vo.KnowledgeBaseVO;
 import com.documind.kb.service.KnowledgeBaseService;
+import com.documind.kb.service.impl.KbTermBackfillService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.web.bind.annotation.*;
 
@@ -21,6 +23,7 @@ import java.util.List;
 public class KnowledgeBaseController {
 
     private final KnowledgeBaseService knowledgeBaseService;
+    private final KbTermBackfillService kbTermBackfillService;
 
     @PostMapping("/knowledge-base")
     public Result<String> createKnowledgeBase(@RequestBody KnowledgeBaseCreateDTO requestParam){
@@ -68,5 +71,15 @@ public class KnowledgeBaseController {
                 .toList();
         return Results.success(list);
 
+    }
+
+    /**
+     * 管理员回填存量知识库的词表向量（表一）与自动同义词映射（表二）
+     */
+    @PostMapping("/knowledge-base/{kb-id}/terms/backfill")
+    public Result<KbTermBackfillService.BackfillResult> backfillTerms(
+            @PathVariable("kb-id") String kbId) {
+        StpUtil.checkRole("admin");
+        return Results.success(kbTermBackfillService.backfillKnowledgeBase(kbId));
     }
 }
