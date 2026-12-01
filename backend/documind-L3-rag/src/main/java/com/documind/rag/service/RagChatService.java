@@ -27,7 +27,6 @@ import java.util.concurrent.locks.ReentrantLock;
 @Service
 @Slf4j
 public class RagChatService {
-    private final IntentRoutingService routing;
     private final ChatTaskService tasks;
     private final RagRetrievalService retrieval;
     private final RagPromptBuilder prompts;
@@ -53,12 +52,11 @@ public class RagChatService {
     @Autowired(required = false)
     private RagTraceRecorder traceRecorder;
 
-    public RagChatService(IntentRoutingService routing, ChatTaskService tasks, RagRetrievalService retrieval, RagPromptBuilder prompts,
+    public RagChatService(ChatTaskService tasks, RagRetrievalService retrieval, RagPromptBuilder prompts,
                           RagHistoryStore history, QueryTermNormalizer terms, QueryRewriteService rewrite, ObjectMapper json,
                           ChatClient client, AiModelProperties models, RagChatProperties properties,
                           @Qualifier("ragChatExecutor") Executor executor,
                           @Qualifier("ragChatDeadlines") ScheduledExecutorService deadlines,com.documind.rag.attachment.ChatAttachmentService attachments) {
-        this.routing = routing;
         this.tasks = tasks;
         this.retrieval = retrieval;
         this.prompts = prompts;
@@ -321,13 +319,16 @@ public class RagChatService {
                 traceFinish(historyNode, "SUCCESS", null, historyExtra);
                 String question = request.question();
                 var attachmentContext=attachments.context(userId,registration.conversationId(),registration.userMessageId());
-                if (attachmentContext.present() && request.kbIds().isEmpty()) {
-                    answerAttachments(attachmentContext, summary, historyMessages);
-                    return;
-                }
-                if (Boolean.TRUE.equals(request.directChat())) {
-                    answerDirect("你是 DocuMind 助手。根据对话回答用户，明确表达不确定性。不要声称检索过知识库，也不要生成来源编号。",
-                            summary, historyMessages);
+                if (request.kbIds().isEmpty()) {
+                    if (attachmentContext.present()) {
+                        answerAttachments(attachmentContext, summary, historyMessages);
+                    } else if (Boolean.TRUE.equals(request.directChat())) {
+                        answerDirect("你是 DocuMind 助手。根据对话回答用户，明确表达不确定性。不要声称检索过知识库，也不要生成来源编号。",
+                                summary, historyMessages);
+                    } else {
+                        requestEnd(new Ending("FAILED", ChatTaskService.Failure.GENERATION_FAILED,
+                                "本轮附件没有可分析的内容，请重新上传"));
+                    }
                     return;
                 }
 
@@ -356,34 +357,11 @@ public class RagChatService {
                 if (ended.get() || requested.get() != null) return;
                 traceFinish(rewriteNode, "SUCCESS", null, Map.of("queries", queries));
 
-                // 【业务节点 4: 意图树路由决策】
-                // 根据意图分类判断：直答(reply)、专用Prompt分流(systemPrompt)或知识库检索
-                phase = "intent";
-                String routingNode = traceStart("LLM_ROUTING", "意图路由", "IntentRoutingService",
-                        "routing.route", Map.of("queries", queries));
-                var decision = attachmentContext.present() ? null : routing.route(request.kbIds(), queries, question, this::intermediate, models.getChat().getDefaultModel());
-                if (ended.get() || requested.get() != null) return;
-                Map<String, Object> routingExtra = new LinkedHashMap<>();
-                if (decision == null) {
-                    routingExtra.put("type", "SKIPPED");
-                } else {
-                    routingExtra.put("type", decision.reply() != null ? "REPLY"
-                            : decision.systemPrompt() != null ? "SYSTEM_PROMPT" : "RETRIEVAL");
-                    routingExtra.put("targetKbIds", decision.targets().stream()
-                            .map(RagRetrievalService.Target::kbId).toList());
-                }
-                traceFinish(routingNode, "SUCCESS", null, routingExtra);
-                if (decision != null && decision.reply() != null) { delta(decision.reply()); succeed(); return; }
-                if (decision != null && decision.systemPrompt() != null) {
-                    answerDirect(decision.systemPrompt(), summary, historyMessages);
-                    return;
-                }
-
-                // 【业务节点 5: 混合检索与证据召回】
+                // 【业务节点 4: 在用户指定的知识库中检索】
                 // 向量相似度检索 (pgvector) + 知识图谱召回 (LightRAG) + 倒数排名融合 (RRF)
                 phase = "retrieval";
                 progress("retrieve");
-                var targets = decision != null ? decision.targets() : request.kbIds().stream()
+                var targets = request.kbIds().stream()
                         .distinct().map(id -> new RagRetrievalService.Target(id, queries, 0)).toList();
                 String retrievalNode = traceStart("RETRIEVAL", "混合检索与重排", "RagRetrievalService",
                         "retrieval.retrieveRouted", Map.of("kbIds", targets.stream()
@@ -398,19 +376,19 @@ public class RagChatService {
                     return;
                 }
 
-                // 【业务节点 6: 上下文组装与溯源引用构建】
+                // 【业务节点 5: 上下文组装与溯源引用构建】
                 // 拼接证据片段、历史摘要并计算 Token 预算，生成结构化引用源 (Citations)
                 phase = "prompt";
                 String promptNode = traceStart("PROMPT", "上下文构建", "RagPromptBuilder",
                         "prompts.build", Map.of("evidenceCount", result.size()));
-                var prepared = prompts.build(request.question(), result, summary, historyMessages, decision == null ? "" : decision.instructions(),attachmentContext.text());
+                var prepared = prompts.build(request.question(), result, summary, historyMessages, attachmentContext.text());
                 sources = prepared.citations();
                 Map<String, Object> promptExtra = new LinkedHashMap<>();
                 promptExtra.put("citationCount", prepared.citations().size());
                 promptExtra.put("messageCount", prepared.messages().size());
                 traceFinish(promptNode, "SUCCESS", null, promptExtra);
 
-                // 【业务节点 7: 大模型流式推断与 SSE 实时输出】
+                // 【业务节点 6: 大模型流式推断与 SSE 实时输出】
                 // 调用 ChatClient 流式获取模型 Token 并通过 SseEmitter 实时推送前端打字机效果
                 phase = "model";
                 progress("answer");

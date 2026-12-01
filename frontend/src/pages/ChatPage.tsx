@@ -6,6 +6,7 @@ import { ChatInput } from "@/components/chat/ChatInput";
 import { MessageList } from "@/components/chat/MessageList";
 import { SourcesPanel } from "@/components/chat/SourcesPanel";
 import { MainLayout } from "@/components/layout/MainLayout";
+import { cn } from "@/lib/utils";
 import { useChatStore } from "@/stores/chatStore";
 
 export function ChatPage() {
@@ -35,7 +36,12 @@ export function ChatPage() {
     enableDirectChat
   } = useChatStore();
   const showWelcome = messages.length === 0 && !isLoading;
-  const [sessionsReady, setSessionsReady] = React.useState(false);
+  const selectedNames = knowledgeBases
+    .filter((kb) => selectedKnowledgeBaseIds.includes(String(kb.id)))
+    .map((kb) => kb.name);
+  const scopeLabel = directChat ? "直接对话" : selectedKnowledgeBaseIds.length
+    ? selectedNames.join("、") || "所选知识库不可用"
+    : "选择知识库";
   const [sourceSelection, setSourceSelection] = React.useState<{ messageId: string; index?: number; key: number } | null>(null);
   const sourceOpener = React.useRef<HTMLElement | null>(null);
   const openSources = React.useCallback((messageId: string, index?: number) => {
@@ -56,44 +62,24 @@ export function ChatPage() {
   React.useEffect(() => setSourceSelection(null), [currentSessionId]);
   React.useEffect(() => {
     void fetchKnowledgeBases();
+    void fetchSessions();
     return () => disposeChat();
-  }, [fetchKnowledgeBases, disposeChat]);
-
-  React.useEffect(() => {
-    let active = true;
-    fetchSessions()
-      .catch(() => null)
-      .finally(() => {
-        if (active) {
-          setSessionsReady(true);
-        }
-      });
-    return () => {
-      active = false;
-    };
-  }, [fetchSessions]);
+  }, [fetchKnowledgeBases, fetchSessions, disposeChat]);
 
   React.useEffect(() => {
     if (sessionId) {
       selectSession(sessionId).catch(() => null);
       return;
     }
-    if (!sessionsReady || sessionNavigation) {
-      return;
-    }
-    if (isCreatingNew) {
-      return;
-    }
+    if (sessionNavigation || isCreatingNew) return;
     createSession().catch(() => null);
   }, [
     sessionId,
-    sessionsReady,
     sessionNavigation,
     isCreatingNew,
     currentSessionId,
     selectSession,
-    createSession,
-    navigate
+    createSession
   ]);
 
   React.useEffect(() => {
@@ -114,14 +100,14 @@ export function ChatPage() {
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
               <button type="button" disabled={knowledgeBasesLoading || isStreaming} aria-label="选择检索知识库"
-                className="rounded-md border border-border bg-background px-3 py-1.5 text-sm disabled:opacity-50">
-                {knowledgeBasesLoading ? "加载中…" : selectedKnowledgeBaseIds.length
-                  ? `已选 ${selectedKnowledgeBaseIds.length} 个知识库` : directChat ? "直接对话" : "自动路由"}
+                title={scopeLabel}
+                className="min-w-0 truncate rounded-md border border-border bg-background px-3 py-1.5 text-sm disabled:opacity-50">
+                {knowledgeBasesLoading ? "加载中…" : scopeLabel}
               </button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="start" className="max-h-72 min-w-56 overflow-y-auto">
-              <DropdownMenuItem onSelect={clearKnowledgeBases}>自动路由</DropdownMenuItem>
               <DropdownMenuItem onSelect={enableDirectChat}>直接对话</DropdownMenuItem>
+              <DropdownMenuItem onSelect={clearKnowledgeBases} disabled={!directChat && !selectedKnowledgeBaseIds.length}>清除选择</DropdownMenuItem>
               <DropdownMenuSeparator />
               {knowledgeBases.map(kb => {
                 const id = String(kb.id);
@@ -139,22 +125,22 @@ export function ChatPage() {
             <button type="button" onClick={() => void refreshCurrentSession()} disabled={isLoading} className="shrink-0 text-xs text-muted-foreground" aria-label="刷新消息状态">刷新后台状态</button>
           ) : null}
         </div>
-        <div className="flex-1 min-h-0">
-          <MessageList
-            messages={messages}
-            isLoading={isLoading}
-            isStreaming={isStreaming}
-            sessionKey={currentSessionId}
-            onOpenSources={openSources}
-          />
-        </div>
-        {showWelcome ? null : (
-          <div className="relative z-20 bg-background">
+        <div className={cn("flex min-h-0 flex-1 flex-col", showWelcome && "overflow-y-auto")}>
+          <div className={showWelcome ? "mt-auto shrink-0" : "min-h-0 flex-1"}>
+            <MessageList
+              messages={messages}
+              isLoading={isLoading}
+              isStreaming={isStreaming}
+              sessionKey={currentSessionId}
+              onOpenSources={openSources}
+            />
+          </div>
+          <div className={cn("relative z-20 shrink-0 bg-background", showWelcome && "mb-auto")}>
             <div className="mx-auto max-w-[800px] px-4 pt-2 pb-4 sm:px-6">
               <ChatInput />
             </div>
           </div>
-        )}
+        </div>
         </div>
         {sourceSelection && selectedSources.length ? (
           <SourcesPanel

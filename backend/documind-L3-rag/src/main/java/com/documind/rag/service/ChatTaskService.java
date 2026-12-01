@@ -52,11 +52,14 @@ public class ChatTaskService {
     public Registration begin(String userId, RagChatRequest request) {
         var violations = validator.validate(request);
         if (!violations.isEmpty()) throw new ClientException(violations.iterator().next().getMessage());
-        if (Boolean.TRUE.equals(request.directChat()) && !request.kbIds().isEmpty())
+        boolean directChat = Boolean.TRUE.equals(request.directChat());
+        if (directChat && !request.kbIds().isEmpty())
             throw new ClientException("直接对话不能同时选择知识库");
         String fingerprint = DigestUtil.sha256Hex(encode(request));
         if (tasks.findRequest(userId, request.requestId()) != null)
             return transactions.execute(tx -> replay(userId, request.requestId(), fingerprint));
+        if (!directChat && request.kbIds().isEmpty() && request.attachmentIds().isEmpty())
+            throw new ClientException("请选择知识库，或切换到直接对话");
         request.kbIds().stream().distinct().forEach(catalog::requireReady);
         try {
             return transactions.execute(tx -> {

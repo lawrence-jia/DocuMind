@@ -2,16 +2,22 @@ package com.documind.rag;
 
 import com.documind.foundation.context.*;
 import com.documind.kb.service.KnowledgeBaseCatalog;
+import com.documind.rag.attachment.ChatAttachmentService;
 import com.documind.rag.controller.RagChatController;
+import com.documind.rag.controller.dto.RagChatRequest;
+import com.documind.rag.retrieval.RagRetrievalService;
 import com.documind.rag.service.*;
 import com.documind.rag.stream.RagEvents;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.*;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 import java.util.List;
+import java.util.stream.Stream;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
@@ -78,45 +84,75 @@ class RagFrameworkWebTest {
         body = json.writeValueAsString(java.util.Map.of("question", "😀".repeat(2001), "kbIds", List.of("kb"), "requestId", "id"));
         mvc.perform(post("/rag/v3/chat").contentType(MediaType.APPLICATION_JSON).content(body)).andExpect(status().isBadRequest());
     }
-    @Test void directChatUsesConversationHistoryAndNeverEntersRetrieval() {
+    static Stream<RagChatRequest> chatScopes() {
+        return Stream.of(
+                new RagChatRequest("Explain this", List.of(), "conv", "direct", List.of(), true),
+                new RagChatRequest("Explain this", List.of(), "conv", "attachment", List.of("file")),
+                new RagChatRequest("Explain this", List.of("kb1"), "conv", "one-kb"),
+                new RagChatRequest("Explain this", List.of("kb1", "kb2"), "conv", "two-kbs"),
+                new RagChatRequest("Explain this", List.of("kb1"), "conv", "kb-and-file", List.of("file")));
+    }
+
+    @ParameterizedTest
+    @MethodSource("chatScopes")
+    void chatUsesTheExplicitScope(RagChatRequest request) {
         var json = new ObjectMapper();
         var tasks = mock(ChatTaskService.class);
-        var routing = mock(IntentRoutingService.class);
-        var retrieval = mock(com.documind.rag.retrieval.RagRetrievalService.class);
+        var retrieval = mock(RagRetrievalService.class);
         var history = mock(com.documind.rag.history.RagHistoryStore.class);
         var terms = mock(QueryTermNormalizer.class);
         var rewrite = mock(QueryRewriteService.class);
-        var attachments = mock(com.documind.rag.attachment.ChatAttachmentService.class);
+        var attachments = mock(ChatAttachmentService.class);
         var client = mock(com.documind.repository.chat.ChatClient.class);
         var models = new com.documind.repository.embedding.config.AiModelProperties();
         var properties = new com.documind.rag.config.RagChatProperties();
         var prompts = new com.documind.rag.prompt.RagPromptBuilder(properties, json);
-        var request = new com.documind.rag.controller.dto.RagChatRequest("Explain this", List.of(), "conv", "id", List.of(), true);
+        var attachmentText = request.attachmentIds().isEmpty() ? "" : "Sample attachment contents";
+        var expectedTargets = request.kbIds().stream()
+                .map(id -> new RagRetrievalService.Target(id, List.of("rephrased question"), 0)).toList();
+        var modelAnswer = "Model answer";
         models.getChat().setDefaultModel("test-model");
         when(tasks.begin("user1", request)).thenReturn(new ChatTaskService.Registration(
                 "conv", "task", "question", "answer", "RUNNING", true));
         when(tasks.state("user1", "task")).thenReturn(new ChatTaskService.State(
                 "conv", "task", "answer", "RUNNING", System.currentTimeMillis() + 30000));
-        when(tasks.complete("user1", "task", "Direct answer", List.of())).thenReturn(true);
+        when(tasks.complete(eq("user1"), eq("task"), anyString(), eq(List.of()))).thenReturn(true);
         when(attachments.context("user1", "conv", "question")).thenReturn(
-                new com.documind.rag.attachment.ChatAttachmentService.Context("", List.of()));
+                new ChatAttachmentService.Context(attachmentText, List.of()));
+        when(attachments.withImages(anyList(), any())).thenAnswer(call -> call.getArgument(0));
         when(history.load(eq("user1"), eq("conv"), eq("task"), anyInt())).thenReturn(
                 new com.documind.rag.history.RagHistoryStore.History(List.of(), null, List.of(), false));
         when(client.newCall(any())).thenReturn(new com.documind.repository.chat.ChatClient.Call() {
             public void execute(com.documind.repository.chat.ChatClient.DeltaListener listener) {
-                listener.onDelta("Direct answer");
+                listener.onDelta(modelAnswer);
             }
             public void cancel() {}
         });
+        when(terms.normalize("Explain this")).thenReturn("normalized question");
+        when(rewrite.rewrite(eq("normalized question"), anyList(), eq("test-model"), any()))
+                .thenReturn(List.of("rephrased question"));
+        when(retrieval.retrieveRouted(eq(expectedTargets), any())).thenReturn(List.of());
         var scheduler = java.util.concurrent.Executors.newSingleThreadScheduledExecutor();
         try {
-            var service = new RagChatService(routing, tasks, retrieval, prompts, history, terms, rewrite,
+            var service = new RagChatService(tasks, retrieval, prompts, history, terms, rewrite,
                     json, client, models, properties, Runnable::run, scheduler, attachments);
             service.start("user1", request);
-            verify(client).newCall(argThat(call -> call.modelId().equals("test-model")
-                    && call.messages().stream().anyMatch(message -> message.content().contains("Explain this"))));
-            verify(tasks).complete("user1", "task", "Direct answer", List.of());
-            verifyNoInteractions(routing, retrieval, terms, rewrite);
+            if (expectedTargets.isEmpty()) {
+                verifyNoInteractions(retrieval, terms, rewrite);
+            } else {
+                verify(retrieval).retrieveRouted(eq(expectedTargets), any());
+                verifyNoMoreInteractions(retrieval);
+            }
+            if (expectedTargets.isEmpty() || !attachmentText.isEmpty()) {
+                verify(client).newCall(argThat(call -> call.modelId().equals("test-model")
+                        && call.messages().stream().anyMatch(message -> message.content().contains("Explain this"))
+                        && (attachmentText.isEmpty() || call.messages().stream()
+                                .anyMatch(message -> message.content().contains(attachmentText)))));
+                verify(tasks).complete("user1", "task", modelAnswer, List.of());
+            } else {
+                verifyNoInteractions(client);
+                verify(tasks).complete("user1", "task", "知识库暂无足够依据回答这个问题，请尝试补充资料或调整问题。", List.of());
+            }
         } finally {
             scheduler.shutdownNow();
         }
