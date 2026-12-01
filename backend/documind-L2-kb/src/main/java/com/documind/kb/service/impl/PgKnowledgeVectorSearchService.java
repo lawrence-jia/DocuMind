@@ -212,116 +212,66 @@ public class PgKnowledgeVectorSearchService implements KnowledgeVectorSearchServ
             if (kbId == null || kbId.isBlank()) {
                 return List.of();
             }
-            var primary = new java.util.LinkedHashMap<String, KnowledgeChunkMapper.VectorHit>();
+            var merged = new java.util.LinkedHashMap<String, KnowledgeChunkMapper.VectorHit>();
             var primaryRows = chunks.searchKeywordsBm25(kbId, collectionName, question, topK);
-            double primaryFloor = Double.POSITIVE_INFINITY;
             if (primaryRows != null) {
                 for (var row : primaryRows) {
-                    if (primary.putIfAbsent(row.id(), row) == null) {
-                        primaryFloor = Math.min(primaryFloor, row.distance());
+                    merged.putIfAbsent(row.id(), row);
+                }
+            }
+            if (hasExtra) {
+                int perTermLimit = Math.max(5, Math.min(25, topK));
+                List<String> excludedIds = List.copyOf(merged.keySet());
+                var validTerms =
+                        extraTermWeights.entrySet().stream()
+                                .filter(
+                                        e ->
+                                                e.getKey() != null
+                                                        && !e.getKey().isBlank()
+                                                        && e.getValue() != null
+                                                        && e.getValue() > 0.0)
+                                .toList();
+                var futures =
+                        validTerms.stream()
+                                .map(
+                                        entry ->
+                                                java.util.concurrent.CompletableFuture.supplyAsync(
+                                                        () -> {
+                                                            var rows =
+                                                                    chunks.searchKeywordByTermBm25(
+                                                                            kbId,
+                                                                            collectionName,
+                                                                            entry.getKey(),
+                                                                            excludedIds,
+                                                                            perTermLimit);
+                                                            return rows == null
+                                                                    ? List.<KnowledgeChunkMapper.VectorHit>of()
+                                                                    : rows;
+                                                        },
+                                                        EXPANSION_EXECUTOR))
+                                .toList();
+                for (var future : futures) {
+                    for (var row : future.join()) {
+                        merged.putIfAbsent(row.id(), row);
+                        if (merged.size() >= topK * 3) {
+                            break;
+                        }
+                    }
+                    if (merged.size() >= topK * 3) {
+                        break;
                     }
                 }
             }
-            var orderedPrimary =
-                    primary.values().stream()
-                            .sorted(
-                                    java.util.Comparator.comparingDouble(
-                                                    KnowledgeChunkMapper.VectorHit::distance)
-                                            .reversed())
-                            .limit(topK)
-                            .map(row -> lexicalHit(row, "keyword", row.distance()))
-                            .toList();
-            if (!hasExtra) {
-                return orderedPrimary;
+            if (merged.isEmpty()) {
+                return List.of();
             }
-            int perTermLimit = Math.max(5, Math.min(20, topK));
-            List<String> excludedIds = List.copyOf(primary.keySet());
-            var validTerms =
-                    extraTermWeights.entrySet().stream()
-                            .filter(
-                                    e ->
-                                            e.getKey() != null
-                                                    && !e.getKey().isBlank()
-                                                    && e.getValue() != null
-                                                    && e.getValue() > 0.0)
-                            .toList();
-            if (validTerms.isEmpty()) {
-                return orderedPrimary;
-            }
-            record TermRows(double weight, List<KnowledgeChunkMapper.VectorHit> rows) {}
-            var futures =
-                    validTerms.stream()
-                            .map(
-                                    entry ->
-                                            java.util.concurrent.CompletableFuture.supplyAsync(
-                                                    () -> {
-                                                        var rows =
-                                                                chunks.searchKeywordByTermBm25(
-                                                                        kbId,
-                                                                        collectionName,
-                                                                        entry.getKey(),
-                                                                        excludedIds,
-                                                                        perTermLimit);
-                                                        return new TermRows(
-                                                                entry.getValue(),
-                                                                rows == null ? List.of() : rows);
-                                                    },
-                                                    EXPANSION_EXECUTOR))
-                            .toList();
-            // Discount expanded-term hits so they never displace primary exact-query hits on incomparable BM25 scales.
-            double effectiveFloor = primary.isEmpty() ? 1.0 : primaryFloor;
-            var supplementalById =
-                    new java.util.LinkedHashMap<String, KnowledgeChunkMapper.VectorHit>();
-            for (var future : futures) {
-                var tr = future.join();
-                double discountFactor =
-                        primary.isEmpty() ? tr.weight() : Math.min(0.95, tr.weight());
-                for (var row : tr.rows()) {
-                    if (primary.containsKey(row.id())) {
-                        continue;
-                    }
-                    double discountedScore =
-                            primary.isEmpty()
-                                    ? row.distance() * discountFactor
-                                    : Math.min(
-                                            row.distance() * tr.weight(),
-                                            effectiveFloor * discountFactor);
-                    var discountedRow =
-                            new KnowledgeChunkMapper.VectorHit(
-                                    row.id(),
-                                    row.docId(),
-                                    row.kbId(),
-                                    row.content(),
-                                    row.docName(),
-                                    row.fileType(),
-                                    discountedScore,
-                                    row.sourceLocators());
-                    supplementalById.merge(
-                            row.id(),
-                            discountedRow,
-                            (a, b) -> a.distance() >= b.distance() ? a : b);
-                }
-            }
-            int supplementalCap = primary.isEmpty() ? topK : Math.max(5, Math.min(15, topK / 2));
-            var orderedSupplemental =
-                    supplementalById.values().stream()
-                            .sorted(
-                                    java.util.Comparator.comparingDouble(
-                                                    KnowledgeChunkMapper.VectorHit::distance)
-                                            .reversed())
-                            .limit(supplementalCap)
-                            .map(row -> lexicalHit(row, "keyword", row.distance()))
-                            .toList();
-            if (orderedPrimary.isEmpty()) {
-                return orderedSupplemental;
-            }
-            if (orderedSupplemental.isEmpty()) {
-                return orderedPrimary;
-            }
-            var combined = new java.util.ArrayList<Hit>(orderedPrimary.size() + orderedSupplemental.size());
-            combined.addAll(orderedPrimary);
-            combined.addAll(orderedSupplemental);
-            return List.copyOf(combined);
+            return merged.values().stream()
+                    .sorted(
+                            java.util.Comparator.comparingDouble(KnowledgeChunkMapper.VectorHit::distance)
+                                    .reversed())
+                    .limit(topK)
+                    .map(row -> lexicalHit(row, "keyword", row.distance()))
+                    .toList();
         }
         int candidateLimit = Math.min(200, Math.max(topK * 5, 50));
         List<String> queryTerms = Sag2LexicalTokenizer.tokenizeQuery(question);

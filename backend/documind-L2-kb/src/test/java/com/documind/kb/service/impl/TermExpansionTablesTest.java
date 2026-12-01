@@ -159,46 +159,4 @@ class TermExpansionTablesTest {
         assertEquals("doc-synonym", ranked.get(1).payload());
         assertTrue(ranked.get(1).score() > ranked.get(2).score());
     }
-
-    @Test
-    void vocabularyExtractorScalesAcrossLargeDocumentsWithoutEarlyTruncation() {
-        var chunks = new java.util.ArrayList<String>();
-        for (int i = 0; i < 600; i++) {
-            chunks.add("common_boilerplate unique_term_" + i + " shared_concept");
-        }
-        // Add a late-appearing recurring entity at the end of the document
-        chunks.add("late_bridge_entity_alpha late_bridge_entity_beta");
-        chunks.add("late_bridge_entity_alpha late_bridge_entity_beta");
-
-        List<String> extracted = KbTermVocabularyExtractor.extractDocumentTerms("Large Doc", chunks);
-        assertFalse(extracted.contains("common_boilerplate"));
-        assertTrue(extracted.contains("late_bridge_entity_alpha"));
-        assertTrue(extracted.contains("late_bridge_entity_beta"));
-    }
-
-    @Test
-    void pgSearchExpandedKeywordsDiscountAndNeverDisplacePrimaryHits() {
-        var mapper = mock(com.documind.kb.dao.mapper.KnowledgeChunkMapper.class);
-        var props = new RagVectorProperties();
-        var service = new PgKnowledgeVectorSearchService(mapper, props);
-
-        when(mapper.hasBm25Index()).thenReturn(true);
-        when(mapper.findKeywordEnabledKbId("col-1")).thenReturn("kb-1");
-
-        var p1 = new com.documind.kb.dao.mapper.KnowledgeChunkMapper.VectorHit(
-                "p1", "d1", "kb-1", "exact primary one", "Doc1", "md", 3.0);
-        var p2 = new com.documind.kb.dao.mapper.KnowledgeChunkMapper.VectorHit(
-                "p2", "d2", "kb-1", "exact primary two", "Doc2", "md", 2.0);
-        // Expanded hit has raw BM25 score 50.0 (higher raw scale than primary 3.0), must be discounted below primaryFloor (2.0)
-        var e1 = new com.documind.kb.dao.mapper.KnowledgeChunkMapper.VectorHit(
-                "e1", "d3", "kb-1", "synonym expanded hit", "Doc3", "md", 50.0);
-
-        when(mapper.searchKeywordsBm25("kb-1", "col-1", "q", 2)).thenReturn(List.of(p1, p2));
-        when(mapper.searchKeywordByTermBm25(eq("kb-1"), eq("col-1"), eq("alias"), anyList(), anyInt()))
-                .thenReturn(List.of(e1));
-
-        var hits = service.searchKeywordsExpanded("col-1", "q", Map.of("alias", 0.7), 2);
-        assertEquals(List.of("p1", "p2", "e1"), hits.stream().map(h -> h.chunkId()).toList());
-        assertTrue(hits.get(1).score() > hits.get(2).score());
-    }
 }

@@ -49,6 +49,8 @@ public class RagChatProperties {
     private boolean termVectorExpansionEnabled = true;
     @DecimalMin("0.5") @DecimalMax("0.99") private double termVectorMinSimilarity = 0.85;
     @Min(1) @Max(20) private int termVectorMaxExpansions = 4;
+    /** 首轮精排 Top-1 分数低于该阈值（或空召回/候选过少）时触发 Table 1 词表向量扩词兜底；0 表示关闭。 */
+    @DecimalMin("0.0") @DecimalMax("1.0") private double termVectorFallbackThreshold = 0.45;
     @Min(0) @Max(2) private int multihopMaxHops = 1;
     /** 首轮真实精排（JEV/Rerank）Top-1 分数不低于该阈值且无多子问题时跳过多跳扩展；0 表示关闭门控。 */
     @DecimalMin("0.0") @DecimalMax("1.0") private double multihopSkipThreshold = 0.85;
