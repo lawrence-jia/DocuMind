@@ -65,7 +65,9 @@ try {
  await until('Array.from(document.images).some(image=>image.alt==="远程图" && image.complete && image.naturalWidth>0)');
  await evaluate('document.querySelector("[role=dialog] button.absolute").click()');
  await until('!document.querySelector("[role=dialog]")');
- // Drop a Markdown file onto the actual composer, then paste a PNG through ClipboardEvent.
+ // Send attachments as the first message of a new chat.
+ await evaluate("Array.from(document.querySelectorAll('button')).find(button=>button.textContent.trim()==='新建对话').click()");
+ await until("location.pathname === '/chat' && Boolean(document.querySelector('.message-composer'))");
  await evaluate(`(()=>{const data=new DataTransfer();data.items.add(new File(['合同金额 12345'],'合同.md',{type:'text/markdown'}));document.querySelector('.message-composer').dispatchEvent(new DragEvent('drop',{bubbles:true,dataTransfer:data}));})()`);
  await until('document.querySelector("[aria-label=待发送附件]")?.innerText.includes("已就绪")');
  await evaluate(`(()=>{const data=new DataTransfer();data.items.add(new File([Uint8Array.from(atob('${png}'),x=>x.charCodeAt(0))],'粘贴.png',{type:'image/png'}));document.querySelector('[aria-label=聊天输入框]').dispatchEvent(new ClipboardEvent('paste',{bubbles:true,clipboardData:data}));})()`);
@@ -73,6 +75,7 @@ try {
  await evaluate('document.querySelector("[aria-label=发送消息]").click()');
  await until('document.body.innerText.includes("已分析附件")');
  assert.deepEqual(chatBody.attachmentIds,['upload-1','upload-2']);assert.equal(chatBody.question,'请分析附件内容');
+ assert.deepEqual(chatBody.kbIds,[]);assert.equal(chatBody.directChat,undefined);assert.equal(chatBody.conversationId,undefined);
  assert.equal(JSON.stringify(chatBody).includes('resource://'),false);assert.equal(JSON.stringify(chatBody).includes('base64'),false);
  // A failed upload stays visible and cannot be sent accidentally.
  failUpload=true;

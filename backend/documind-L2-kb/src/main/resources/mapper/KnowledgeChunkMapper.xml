@@ -77,6 +77,69 @@
         </constructor>
     </resultMap>
 
+    <!-- ParadeDB pg_search BM25 support detection & TopKScanExecState query -->
+    <select id="hasBm25Index" resultType="boolean">
+        SELECT to_regclass('public.idx_chunk_bm25') IS NOT NULL
+    </select>
+    <select id="findKeywordEnabledKbId" resultType="string">
+        SELECT id
+        FROM t_knowledge_base
+        WHERE collection_name = #{collectionName}
+          AND deleted = 0
+          AND keyword_enabled = TRUE
+        LIMIT 1
+    </select>
+    <select id="searchKeywordsBm25" resultMap="vectorHit">
+        WITH bm25_hits AS MATERIALIZED (
+            SELECT c.id, c.doc_id, c.kb_id, pdb.score(c.id) AS distance
+            FROM t_knowledge_chunk c
+            WHERE c.kb_id = #{kbId}
+              AND c.deleted = 0
+              AND c.enabled = 1
+              AND c.published = TRUE
+              AND c.chunk_type &lt;&gt; 'parent_text'
+              AND c.index_content ||| #{question}
+            ORDER BY distance DESC
+            LIMIT LEAST(1000, GREATEST(#{limit} * 2, 60))
+        )
+        SELECT c.id, c.doc_id, c.kb_id, <include refid="displayContent"/> AS content,
+               c.source_locators::text AS source_locators, d.doc_name, d.file_type, s.distance
+        FROM bm25_hits s
+        JOIN t_knowledge_chunk c ON c.id = s.id AND c.doc_id = s.doc_id AND c.kb_id = s.kb_id
+        JOIN t_knowledge_document d ON d.id = s.doc_id AND d.kb_id = s.kb_id
+        JOIN t_knowledge_base kb ON kb.id = s.kb_id
+        WHERE <include refid="eligible"/> AND kb.keyword_enabled = TRUE AND c.chunk_type &lt;&gt; 'parent_text'
+        ORDER BY s.distance DESC, c.id
+        LIMIT #{limit}
+    </select>
+    <select id="searchKeywordByTermBm25" resultMap="vectorHit">
+        WITH bm25_hits AS MATERIALIZED (
+            SELECT c.id, c.doc_id, c.kb_id, pdb.score(c.id) AS distance
+            FROM t_knowledge_chunk c
+            WHERE c.kb_id = #{kbId}
+              AND c.deleted = 0
+              AND c.enabled = 1
+              AND c.published = TRUE
+              AND c.chunk_type &lt;&gt; 'parent_text'
+              AND c.index_content &amp;&amp;&amp; #{term}
+            ORDER BY distance DESC
+            LIMIT LEAST(400, GREATEST(#{limit} * 4, 40))
+        )
+        SELECT c.id, c.doc_id, c.kb_id, <include refid="displayContent"/> AS content,
+               c.source_locators::text AS source_locators, d.doc_name, d.file_type, s.distance
+        FROM bm25_hits s
+        JOIN t_knowledge_chunk c ON c.id = s.id AND c.doc_id = s.doc_id AND c.kb_id = s.kb_id
+        JOIN t_knowledge_document d ON d.id = s.doc_id AND d.kb_id = s.kb_id
+        JOIN t_knowledge_base kb ON kb.id = s.kb_id
+        WHERE <include refid="eligible"/> AND kb.keyword_enabled = TRUE AND c.chunk_type &lt;&gt; 'parent_text'
+        <if test="excludedIds != null and !excludedIds.isEmpty()">
+          AND c.id NOT IN
+          <foreach collection="excludedIds" item="id" open="(" separator="," close=")">#{id}</foreach>
+        </if>
+        ORDER BY s.distance DESC, c.id
+        LIMIT #{limit}
+    </select>
+
     <!-- Field-weighted PostgreSQL GIN recall (A: title, B: heading, C: body) fed into Java BM25F. -->
     <select id="searchKeywords" resultMap="vectorHit">
         WITH q AS (
@@ -182,38 +245,6 @@
         JOIN matches m ON m.chunk_id=c.id AND m.doc_id=c.doc_id AND m.kb_id=c.kb_id
         WHERE <include refid="eligible"/> AND c.chunk_type&lt;&gt;'parent_text'
         ORDER BY m.score DESC,m.longest DESC,c.id LIMIT #{limit}
-    </select>
-    <select id="searchWikiSources" resultMap="vectorHit">
-        WITH terms AS (SELECT documind_keyword_query(#{question}) AS q),
-        ranked_pages AS MATERIALIZED (
-            SELECT p.id, ts_rank_cd(body.vector, terms.q) AS rank
-            FROM t_wiki_page p JOIN t_knowledge_base kb ON kb.id=p.kb_id
-            CROSS JOIN terms
-            CROSS JOIN LATERAL (SELECT to_tsvector('simple', documind_lexical_text(p.title || ' ' || p.content)) AS vector) body
-            WHERE kb.collection_name=#{collectionName} AND kb.deleted=0 AND p.dirty=FALSE
-              AND body.vector @@ terms.q
-              AND EXISTS (SELECT 1 FROM t_wiki_page_source s WHERE s.page_id=p.id)
-              AND NOT EXISTS (
-                SELECT 1 FROM t_wiki_page_source s
-                LEFT JOIN t_knowledge_document d ON d.id=s.doc_id
-                WHERE s.page_id=p.id AND (d.id IS NULL OR d.kb_id&lt;&gt;p.kb_id OR d.deleted&lt;&gt;0
-                    OR d.enabled&lt;&gt;1 OR d.chunk_version IS DISTINCT FROM s.parse_version))
-            ORDER BY rank DESC,p.id LIMIT #{limit}
-        ),
-        ranked_sources AS (
-            SELECT s.doc_id,s.parse_version,max(p.rank) AS rank
-            FROM ranked_pages p JOIN t_wiki_page_source s ON s.page_id=p.id
-            GROUP BY s.doc_id,s.parse_version
-        )
-        SELECT c.id,c.doc_id,c.kb_id,<include refid="displayContent"/> AS content,
-               c.source_locators::text AS source_locators,d.doc_name,d.file_type,
-               rs.rank * ts_rank_cd(c.search_vector, terms.q) AS distance
-        <include refid="scope"/>
-        JOIN ranked_sources rs ON rs.doc_id=d.id AND rs.parse_version=c.parse_version
-        CROSS JOIN terms
-        WHERE <include refid="eligible"/> AND c.chunk_type IN ('text','image_ocr','image_caption')
-          AND c.search_vector @@ terms.q
-        ORDER BY distance DESC,c.id LIMIT #{limit}
     </select>
     <resultMap id="contextChunk" type="com.documind.kb.dao.entity.KnowledgeChunkDO" autoMapping="true">
         <id column="id" property="id"/>

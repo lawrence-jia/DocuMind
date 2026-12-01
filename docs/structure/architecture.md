@@ -22,7 +22,7 @@ flowchart TB
     subgraph LayerApp["③ 核心业务编排层 (Application Engines)"]
         direction TB
         subgraph RAGCore["RAG 检索问答引擎 (L3)"]
-            Router["意图识别与库路由"]
+            Router["用户指定知识库范围"]
             Retrieval["多路召回 (向量 + 图谱)"]
             RRF["RRF 排名融合与上下文重排"]
             Prompt["结构化 Prompt 组装"]
@@ -104,7 +104,7 @@ flowchart TD
     end
 
     subgraph L3["L3 问答与检索编排层 (documind-L3-rag)"]
-        RAG["会话生命周期 / 意图识别 / 多库路由 / Prompt 组装 / SSE 推流 / 异步反馈"]
+        RAG["会话生命周期 / 知识库范围校验 / Prompt 组装 / SSE 推流 / 异步反馈"]
     end
 
     subgraph L2["L2 知识库领域层 (documind-L2-kb)"]
@@ -157,7 +157,7 @@ Controller 处理权限和 HTTP 请求，Service 管理业务、缓存和事务�
 ```mermaid
 flowchart LR
     Q["用户发起提问<br/>(POST /rag/v3/chat)"] --> Auth["鉴权与会话校验<br/>(绑定 UserContext)"]
-    Auth --> Router["意图识别与库路由<br/>(确定目标知识库集合)"]
+    Auth --> Router["用户指定知识库范围<br/>(校验所选知识库)"]
 
     subgraph MultiRecall["多路并行检索与融合"]
         Router --> VSearch["pgvector 向量检索<br/>(余弦相似度 Top-K)"]
@@ -255,20 +255,19 @@ flowchart LR
     end
 ```
 
-### 6. 意图识别、术语归一化与动态路由流
+### 6. 显式选库与问答模式
 
-在正式发起向量与图谱多路检索之前，对输入 Query 开展词法规范、指代消解与意图收敛：
+用户可以选择最多六个就绪的知识库。后端在创建问答任务前校验选择范围；无知识库、无附件且未开启直接对话时拒绝请求。
 
 ```mermaid
 flowchart TD
-    UserQuery["用户原始提问 Query"] --> TermMapping["领域术语归一化 (L4 Mappings)<br/>(根据词表执行同义词/行话精确或模糊替换)"]
-    TermMapping --> Rewrite["基于近期对话历史的 Query 改写<br/>(补齐指代与上下文信息)"]
-    Rewrite --> IntentMatch["意图树语义匹配 (L3 IntentTree)<br/>(层级匹配: DOMAIN → CATEGORY → TOPIC)"]
-
-    IntentMatch --> RouteDecision{"意图路由判定"}
-    RouteDecision -->|系统/直答类意图| DirectReply["直接调用系统预设 Prompt 响应<br/>(无需进入检索链路，节省算力)"]
-    RouteDecision -->|知识库检索意图| FilterKB["自动收敛目标知识库范围<br/>(只圈定该意图绑定的有效知识库)"]
-    RouteDecision -->|意图模糊不清| Clarify["触发智能反问与澄清引导"]
-
-    FilterKB --> EnterRAG["进入 RAG 多路检索与 RRF 融合流"]
+    Input["用户提问"] --> Scope{"本轮问答范围"}
+    Scope -->|选择知识库| Normalize["术语归一化"]
+    Normalize --> Rewrite["结合会话历史改写查询"]
+    Rewrite --> Retrieval["只在所选库内检索与融合"]
+    Retrieval --> Answer["用检索证据和本轮附件回答"]
+    Scope -->|只上传附件| Attachments["按会话历史和附件回答"]
+    Scope -->|直接对话| Direct["按会话历史回答"]
 ```
+
+检索结果为空时，本轮有附件则按附件回答。检索追踪节点记录实际使用的知识库 ID 和证据数量。历史意图树数据仍保存在 `t_intent_node`。

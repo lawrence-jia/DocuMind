@@ -1,10 +1,11 @@
 // Start Vite on 15173 and a disposable Chrome CDP session on 19222.
-// This test serves its SSE fixture on the Vite proxy target, localhost:9090.
+// Set DOCUMIND_TEST_BACKEND_PORT to the Vite proxy target if localhost:9090 is in use.
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 
-const vite = "http://127.0.0.1:15173";
-const cdp = "http://127.0.0.1:19222";
+const vite = process.env.DOCUMIND_BROWSER_URL || "http://127.0.0.1:15173";
+const cdp = process.env.DOCUMIND_BROWSER_CDP || "http://127.0.0.1:19222";
+const backendPort = Number(process.env.DOCUMIND_TEST_BACKEND_PORT || 9090);
 let chatBody, stream, target, socket;
 const event = (name, data) => stream.write(`event: ${name}\ndata: ${JSON.stringify(data)}\n\n`);
 const server = createServer(async (req, res) => {
@@ -31,7 +32,7 @@ const server = createServer(async (req, res) => {
 });
 const listening = new Promise((resolve, reject) => {
   server.once("error", reject);
-  server.listen(9090, resolve);
+  server.listen(backendPort, resolve);
 });
 try {
   await listening;
@@ -61,7 +62,7 @@ try {
   const until = async (expression) => {
     const deadline = Date.now() + 12000;
     while (Date.now() < deadline) {
-      if (await evaluate(expression)) return;
+      if (await evaluate(`Boolean(${expression})`)) return;
       await new Promise(resolve => setTimeout(resolve, 100));
     }
     assert.fail(`Timed out: ${expression}\n${await evaluate("document.body.innerText")}`);
@@ -70,24 +71,31 @@ try {
   await send("Page.addScriptToEvaluateOnNewDocument", {
     source: "localStorage.setItem('documind_token','rag-test');localStorage.setItem('documind_user',JSON.stringify({userId:'member',username:'member',role:'user'}));"
   });
-  await send("Page.navigate", { url: `${vite}/chat/chat` });
+  await send("Page.navigate", { url: `${vite}/chat` });
   const trigger = "document.querySelector('[aria-label=选择检索知识库]')";
-  await until(`${trigger} && !${trigger}.disabled`);
+  const sendButton = "document.querySelector('button[aria-label=发送消息]')";
+  await until(`${trigger} && !${trigger}.disabled && ${sendButton}`);
+  await evaluate("document.querySelector('textarea').focus()");
+  await send("Input.insertText", { text: "比较两个知识库的内容" });
+  assert.equal(await evaluate(`${sendButton}.disabled`), true);
+  await send("Input.dispatchKeyEvent", { type: "keyDown", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 });
+  await send("Input.dispatchKeyEvent", { type: "keyUp", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 });
+  assert.equal(await evaluate("document.querySelector('textarea').value"), "比较两个知识库的内容");
   await evaluate(`${trigger}.focus()`);
   await send("Input.dispatchKeyEvent", { type: "keyDown", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 });
   await send("Input.dispatchKeyEvent", { type: "keyUp", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 });
   await until("document.querySelectorAll('[role=menuitemcheckbox]').length === 2");
   await evaluate("document.querySelectorAll('[role=menuitemcheckbox]')[0].click()");
   await evaluate("document.querySelectorAll('[role=menuitemcheckbox]')[1].click()");
-  await until(`${trigger}.innerText.includes('已选 2')`);
+  await until(`${trigger}.innerText.includes('甲知识库、乙知识库')`);
   await send("Input.dispatchKeyEvent", { type: "keyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
   await send("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
-  await evaluate("document.querySelector('textarea').focus()");
-  await send("Input.insertText", { text: "比较两个知识库的内容" });
   await until("!document.querySelector('button[aria-label=发送消息]').disabled");
   await evaluate("document.querySelector('button[aria-label=发送消息]').click()");
   await until("document.body.innerText.includes('正在理解问题')");
   assert.deepEqual(chatBody.kbIds, ["alpha", "beta"]);
+  assert.equal(chatBody.conversationId, undefined);
+  await until(`location.pathname === '/chat/chat' && ${trigger}.innerText.includes('甲知识库、乙知识库')`);
   event("progress", { stage: "retrieve" });
   await until("document.body.innerText.includes('正在检索知识库')");
   event("progress", { stage: "answer" });
@@ -119,7 +127,9 @@ try {
   event("finish", {});
   stream.end();
   await until("document.body.innerText.includes('这是直接对话回答。')");
-  console.log("PASS: explicit scope, direct chat, live pipeline progress, and cross-library citations.");
+  await evaluate("Array.from(document.querySelectorAll('button')).find(button => button.textContent.trim() === '新建对话').click()");
+  await until(`location.pathname === '/chat' && ${trigger}.innerText.includes('选择知识库')`);
+  console.log("PASS: empty scope blocked, explicit scope retained after first send, direct chat, cross-library citations, and new-chat reset.");
 } finally {
   stream?.end();
   socket?.close();

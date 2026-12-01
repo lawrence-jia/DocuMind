@@ -27,9 +27,12 @@ export function ChatInput() {
   const fileInput = React.useRef<HTMLInputElement>(null);
   const [dragging, setDragging] = React.useState(false);
   const uploading = attachments.pending.some((file) => file.status !== "ready");
+  const hasContent = value.trim().length > 0 || attachments.pending.length > 0;
+  const needsScope = !directChat && selectedKnowledgeBaseIds.length === 0 && attachments.pending.length === 0;
   const hasBackgroundTask =
     !isStreaming &&
     messages.some((message) => message.role === "assistant" && message.status === "streaming");
+  const sendDisabled = !hasContent || needsScope || uploading || isLoading || hasBackgroundTask;
 
   const focusInput = React.useCallback(() => {
     const el = textareaRef.current;
@@ -60,13 +63,7 @@ export function ChatInput() {
       focusInput();
       return;
     }
-    if (
-      (!value.trim() && !attachments.pending.length) ||
-      uploading ||
-      isLoading ||
-      hasBackgroundTask
-    )
-      return;
+    if (sendDisabled) return;
     const next = value.trim() || "请分析附件内容";
     const selected = attachments.pending;
     const revision = attachments.revision();
@@ -83,8 +80,6 @@ export function ChatInput() {
     }
     focusInput();
   };
-
-  const hasContent = value.trim().length > 0 || attachments.pending.length > 0;
 
   return (
     <div className="space-y-3">
@@ -226,11 +221,7 @@ export function ChatInput() {
           <button
             type="button"
             onClick={handleSubmit}
-            disabled={
-              isStreaming
-                ? cancelRequested
-                : !hasContent || uploading || isLoading || hasBackgroundTask
-            }
+            disabled={isStreaming ? cancelRequested : sendDisabled}
             aria-label={isStreaming ? "停止生成" : "发送消息"}
             className="composer-send"
             data-streaming={isStreaming}
@@ -239,9 +230,9 @@ export function ChatInput() {
           </button>
         </div>
       </div>
-      {!directChat && selectedKnowledgeBaseIds.length === 0 ? (
+      {needsScope ? (
         <p className="text-xs text-muted-foreground">
-          自动路由会按意图匹配知识库，也可在上方手动选库。
+          请选择知识库，或切换到直接对话。
         </p>
       ) : null}
       <p className="text-center text-[11px] text-muted-foreground">

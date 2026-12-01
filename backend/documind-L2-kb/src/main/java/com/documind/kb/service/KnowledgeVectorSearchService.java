@@ -37,8 +37,6 @@ public interface KnowledgeVectorSearchService {
     }
     /** Native graph entity matches return original chunks with source coordinates. */
     default List<Hit> searchEntities(String collectionName, String question, int topK) { return List.of(); }
-    /** Wiki may guide recall to valid source chunks, which supply the answer evidence. */
-    default List<Hit> searchWikiSources(String collectionName, String question, int topK) { return List.of(); }
     /** Called only after ranking; returns current, scoped source bodies and provenance. */
     default List<Hit> expand(String collectionName,List<Hit> ranked){return ranked;}
 

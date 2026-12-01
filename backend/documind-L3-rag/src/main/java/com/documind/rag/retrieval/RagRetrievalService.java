@@ -30,13 +30,15 @@ import java.util.function.BooleanSupplier;
 public class RagRetrievalService {
     private static final org.slf4j.Logger log =
             org.slf4j.LoggerFactory.getLogger(RagRetrievalService.class);
-    private static final int RRF_K = 60;
-    private static final double SYNONYM_EXPANSION_WEIGHT = 0.85;
+    private static final double RERANK_DEGRADE_FLOOR = 0.30;
+    private static final double RERANK_DEGRADE_FACTOR = 0.70;
+    private static final int MAX_RERANK_CANDIDATES = 200;
+    private static final double SYNONYM_EXPANSION_WEIGHT = 0.70;
+
     private final KnowledgeBaseCatalog catalog;
     private final EmbeddingService embeddings;
     private final KnowledgeVectorSearchService search;
     private final RagChatProperties properties;
-    private final Optional<GraphSearchChannel> graph;
     private final ConfiguredReranker reranker;
     private final Optional<JevDecisionClient> jevClient;
     private final Optional<QueryTermNormalizer> termNormalizer;
@@ -47,14 +49,12 @@ public class RagRetrievalService {
             EmbeddingService embeddings,
             KnowledgeVectorSearchService search,
             RagChatProperties properties,
-            Optional<GraphSearchChannel> graph,
             ConfiguredReranker reranker) {
         this(
                 catalog,
                 embeddings,
                 search,
                 properties,
-                graph,
                 reranker,
                 Optional.empty(),
                 Optional.empty(),
@@ -66,7 +66,6 @@ public class RagRetrievalService {
             EmbeddingService embeddings,
             KnowledgeVectorSearchService search,
             RagChatProperties properties,
-            Optional<GraphSearchChannel> graph,
             ConfiguredReranker reranker,
             Optional<JevDecisionClient> jevClient) {
         this(
@@ -74,7 +73,6 @@ public class RagRetrievalService {
                 embeddings,
                 search,
                 properties,
-                graph,
                 reranker,
                 jevClient,
                 Optional.empty(),
@@ -87,7 +85,6 @@ public class RagRetrievalService {
             EmbeddingService embeddings,
             KnowledgeVectorSearchService search,
             RagChatProperties properties,
-            Optional<GraphSearchChannel> graph,
             ConfiguredReranker reranker,
             Optional<JevDecisionClient> jevClient,
             Optional<QueryTermNormalizer> termNormalizer,
@@ -96,28 +93,29 @@ public class RagRetrievalService {
         this.embeddings = embeddings;
         this.search = search;
         this.properties = properties;
-        this.graph = graph;
         this.reranker = reranker;
         this.jevClient = jevClient;
         this.termNormalizer = termNormalizer;
         this.termExpansion = termExpansion;
     }
 
-    private record ScoredEvidence(RagEvidence evidence, double score) {}
-
     private record EmbeddingKey(String model, String question) {}
 
-    private List<RagEvidence> candidates(
+    private record WeightedChannel(List<RagEvidence> items, double weight) {}
+
+    private record ScoredEvidence(RagEvidence evidence, double score, double modelScore) {}
+
+    private record Ranking(List<ScoredEvidence> items, boolean modelScored) {}
+
+    private List<ScoredEvidence> candidates(
             KnowledgeBaseCatalog.Scope scope,
             List<String> questions,
-            int topK,
+            int recallTopK,
             BooleanSupplier cancelled,
             Map<EmbeddingKey, float[]> queryVectors) {
         var bestVector = new HashMap<String, KnowledgeVectorSearchService.Hit>();
         var bestKeyword = new HashMap<String, KnowledgeVectorSearchService.Hit>();
-        var bestWikiSource = new HashMap<String, KnowledgeVectorSearchService.Hit>();
         var bestEntity = new HashMap<String, KnowledgeVectorSearchService.Hit>();
-        var bestGraph = new HashMap<EvidenceKey, RagEvidence.Graph>();
         for (String question : questions) {
             checkCancelled(cancelled);
             if (scope.vectorEnabled()) {
@@ -133,7 +131,7 @@ public class RagRetrievalService {
                                     return result;
                                 });
                 checkCancelled(cancelled);
-                for (var hit : search.search(scope.collectionName(), vector, topK)) {
+                for (var hit : search.search(scope.collectionName(), vector, recallTopK)) {
                     if (hit.distance() != null
                             && Double.isFinite(hit.distance())
                             && hit.distance() <= properties.getMaxDistance())
@@ -145,20 +143,37 @@ public class RagRetrievalService {
                 Map<String, Double> extraTermWeights = collectLexicalExpansions(scope, question);
                 var keywordHits =
                         extraTermWeights.isEmpty()
-                                ? search.searchKeywords(scope.collectionName(), question, topK)
+                                ? search.searchKeywords(scope.collectionName(), question, recallTopK)
                                 : search.searchKeywordsExpanded(
-                                        scope.collectionName(), question, extraTermWeights, topK);
+                                        scope.collectionName(),
+                                        question,
+                                        extraTermWeights,
+                                        recallTopK);
                 for (var hit : keywordHits)
                     bestKeyword.merge(hit.chunkId(), hit, (a, b) -> a.score() >= b.score() ? a : b);
             }
-            for (var hit : search.searchEntities(scope.collectionName(), question, topK))
+            for (var hit : search.searchEntities(scope.collectionName(), question, recallTopK))
                 bestEntity.merge(hit.chunkId(), hit, (a, b) -> a.score() >= b.score() ? a : b);
-            for (var hit : search.searchWikiSources(scope.collectionName(), question, topK))
-                bestWikiSource.merge(hit.chunkId(), hit, (a, b) -> a.score() >= b.score() ? a : b);
-            checkCancelled(cancelled);
-            for (var hit :
-                    graph.map(channel -> channel.search(scope, question)).orElseGet(List::of))
-                bestGraph.merge(EvidenceKey.of(hit), hit, (a, b) -> a.score() >= b.score() ? a : b);
+        }
+
+        // WeKnora low-recall local keyword query expansion
+        if (scope.keywordEnabled() && properties.isQueryExpansionEnabled()) {
+            var recalled = new HashSet<String>(bestVector.keySet());
+            recalled.addAll(bestKeyword.keySet());
+            if (recalled.size() < recallTopK) {
+                int expTopK = Math.min(200, Math.max(recallTopK * 2, properties.getTopK() * 2));
+                var seenVariants = new HashSet<String>();
+                for (String question : questions) {
+                    for (String variant : WeKnoraQueryExpander.expand(question)) {
+                        if (!seenVariants.add(variant.toLowerCase())) continue;
+                        checkCancelled(cancelled);
+                        for (var hit : search.searchKeywords(scope.collectionName(), variant, expTopK)) {
+                            bestKeyword.merge(
+                                    hit.chunkId(), hit, (a, b) -> a.score() >= b.score() ? a : b);
+                        }
+                    }
+                }
+            }
         }
 
         var vectors =
@@ -169,21 +184,11 @@ public class RagRetrievalService {
                                         .thenComparing(KnowledgeVectorSearchService.Hit::chunkId))
                         .<RagEvidence>map(RagEvidence.Vector::new)
                         .toList();
-        var graphs =
-                bestGraph.values().stream()
-                        .sorted(
-                                Comparator.comparingDouble(RagEvidence.Graph::score)
-                                        .reversed()
-                                        .thenComparing(RagEvidence.Graph::evidenceId))
-                        .<RagEvidence>map(item -> item)
-                        .toList();
-        return fuseChannels(
+        return fuseWeightedChannels(
                 List.of(
-                        vectors,
-                        byScore(bestKeyword),
-                        byScore(bestEntity),
-                        byScore(bestWikiSource),
-                        graphs),
+                        new WeightedChannel(vectors, properties.getRrfVectorWeight()),
+                        new WeightedChannel(byScore(bestKeyword), properties.getRrfKeywordWeight()),
+                        new WeightedChannel(byScore(bestEntity), properties.getRrfKeywordWeight())),
                 600);
     }
 
@@ -233,14 +238,20 @@ public class RagRetrievalService {
                 .toList();
     }
 
-    private List<ScoredEvidence> scoreAndRank(
+    private Ranking scoreAndRank(
             List<String> questions,
-            List<RagEvidence> candidates,
+            List<ScoredEvidence> candidates,
             List<ScoredEvidence> previousEvidence,
+            int resultLimit,
             BooleanSupplier cancelled) {
         checkCancelled(cancelled);
-        if (candidates.isEmpty()) return List.of();
-        if (candidates.size() < 2) return List.of(new ScoredEvidence(candidates.get(0), 1.0));
+        if (candidates.isEmpty()) return new Ranking(List.of(), false);
+        int cap = Math.min(candidates.size(), Math.max(MAX_RERANK_CANDIDATES, resultLimit));
+        List<ScoredEvidence> pool = candidates.subList(0, cap);
+
+        if (pool.size() < 2) {
+            return new Ranking(pool, false);
+        }
 
         String combinedQuery = String.join("\n", questions);
         List<ConfiguredReranker.Rank> order = List.of();
@@ -249,8 +260,12 @@ public class RagRetrievalService {
         if (jevClient.isPresent() && jevClient.get().isEnabled()) {
             try {
                 var jevCandidates =
-                        candidates.stream()
-                                .map(c -> new JevDecisionClient.Candidate(c.docName(), c.content()))
+                        pool.stream()
+                                .map(
+                                        c ->
+                                                new JevDecisionClient.Candidate(
+                                                        c.evidence().docName(),
+                                                        c.evidence().content()))
                                 .toList();
                 var jevContext =
                         previousEvidence.stream()
@@ -273,7 +288,7 @@ public class RagRetrievalService {
                 order =
                         reranker.rank(
                                 combinedQuery,
-                                candidates.stream().map(RagEvidence::content).toList());
+                                pool.stream().map(c -> rerankPassage(c.evidence())).toList());
             } catch (RuntimeException error) {
                 log.warn("Rerank 未完成，使用 RRF 候选排序");
             }
@@ -281,26 +296,114 @@ public class RagRetrievalService {
         checkCancelled(cancelled);
 
         if (order.isEmpty()) {
-            var fallback = new ArrayList<ScoredEvidence>(candidates.size());
-            for (int i = 0; i < candidates.size(); i++) {
-                fallback.add(new ScoredEvidence(candidates.get(i), 1.0 / (1.0 + i)));
-            }
-            return List.copyOf(fallback);
+            int preCollapseCap = Math.min(pool.size(), Math.max(resultLimit * 4, 20));
+            return new Ranking(pool.subList(0, preCollapseCap), false);
         }
 
-        var result = new ArrayList<ScoredEvidence>(candidates.size());
-        var seen = new HashSet<Integer>();
-        for (var row : order) {
-            if (row.index() >= 0 && row.index() < candidates.size() && seen.add(row.index())) {
-                result.add(new ScoredEvidence(candidates.get(row.index()), row.score()));
+        var valid =
+                order.stream()
+                        .filter(r -> r.index() >= 0 && r.index() < pool.size())
+                        .toList();
+        // JEV 判别式打分呈强两极分布，不能套用常规 Cross-Encoder 的 0.20 硬阈值过滤，否则会误杀二跳桥接句甚至导致 0 召回。
+        var passing = usedJev ? valid : applyWeKnoraThreshold(valid);
+        if (passing.isEmpty()) {
+            return new Ranking(List.of(), true);
+        }
+
+        boolean crossHop = previousEvidence != null && !previousEvidence.isEmpty();
+        var blended = new ArrayList<ScoredEvidence>(passing.size());
+        var seenIdx = new HashSet<Integer>();
+        for (var row : passing) {
+            if (!seenIdx.add(row.index())) continue;
+            var base = pool.get(row.index());
+            double finalScore =
+                    crossHop ? row.score() : compositeScore(row.score(), base.score());
+            blended.add(new ScoredEvidence(base.evidence(), finalScore, row.score()));
+        }
+        // JEV 只返回部分候选时，补齐剩余候选（模型分记 0.0）确保 Top-K 预算不被截断
+        if (usedJev && blended.size() < resultLimit) {
+            for (int i = 0; i < pool.size(); i++) {
+                if (seenIdx.add(i)) {
+                    var base = pool.get(i);
+                    double finalScore = crossHop ? 0.0 : compositeScore(0.0, base.score());
+                    blended.add(new ScoredEvidence(base.evidence(), finalScore, 0.0));
+                }
             }
         }
-        for (int i = 0; i < candidates.size(); i++) {
-            if (seen.add(i)) {
-                result.add(new ScoredEvidence(candidates.get(i), 0.0));
-            }
+        blended.sort(
+                Comparator.comparingDouble(ScoredEvidence::score)
+                        .reversed()
+                        .thenComparing(
+                                Comparator.comparingDouble(ScoredEvidence::modelScore).reversed()));
+        int preCollapseCap = Math.min(blended.size(), Math.max(resultLimit * 4, 20));
+        return new Ranking(blended.subList(0, preCollapseCap), true);
+    }
+
+    /** WeKnora ModelPassage + fitPassages: prepend document title and trim overly long passages. */
+    private String rerankPassage(RagEvidence evidence) {
+        String content = evidence.content() == null ? "" : evidence.content().strip();
+        String title = evidence.docName() == null ? "" : evidence.docName().strip();
+        String passage =
+                title.isEmpty() || content.startsWith(title) ? content : title + "\n" + content;
+        int limit = properties.getRerankMaxPassageChars();
+        if (limit > 0 && passage.codePointCount(0, passage.length()) > limit) {
+            return passage.substring(0, passage.offsetByCodePoints(0, limit));
         }
-        return List.copyOf(result);
+        return passage;
+    }
+
+    private List<RagEvidence> selectFinalTopK(List<ScoredEvidence> collapsed, int resultLimit) {
+        if (collapsed.isEmpty() || resultLimit <= 0) return List.of();
+        if (properties.isDppDiversityEnabled() && collapsed.size() > 1) {
+            var ranked = collapsed.stream().map(ScoredEvidence::evidence).toList();
+            return LocalDppReranker.rank(ranked, RagEvidence::content, resultLimit).stream()
+                    .limit(resultLimit)
+                    .toList();
+        }
+        List<ScoredEvidence> selected =
+                properties.isMmrEnabled() && collapsed.size() > 1
+                        ? WeKnoraMmrSelector.select(
+                                collapsed,
+                                ScoredEvidence::score,
+                                item -> item.evidence().content(),
+                                resultLimit,
+                                properties.getMmrLambda())
+                        : collapsed.stream().limit(resultLimit).toList();
+        return selected.stream().map(ScoredEvidence::evidence).toList();
+    }
+
+    /** WeKnora 阈值过滤与阶梯降级：主阈值 -> 0.7x 降级（不低于 0.3）-> Top-1 兜底分（默认 0.15）。 */
+    private List<ConfiguredReranker.Rank> applyWeKnoraThreshold(
+            List<ConfiguredReranker.Rank> scores) {
+        if (scores.isEmpty()) return List.of();
+        double threshold = properties.getRerankThreshold();
+        var passing = filterByThreshold(scores, threshold);
+        if (!passing.isEmpty()) return passing;
+        if (threshold > RERANK_DEGRADE_FLOOR) {
+            double degraded = Math.max(threshold * RERANK_DEGRADE_FACTOR, RERANK_DEGRADE_FLOOR);
+            passing = filterByThreshold(scores, degraded);
+            if (!passing.isEmpty()) return passing;
+        }
+        ConfiguredReranker.Rank best = scores.get(0);
+        for (int i = 1; i < scores.size(); i++) {
+            if (scores.get(i).score() > best.score()) best = scores.get(i);
+        }
+        return best.score() >= properties.getRerankFallbackMinScore() ? List.of(best) : List.of();
+    }
+
+    private List<ConfiguredReranker.Rank> filterByThreshold(
+            List<ConfiguredReranker.Rank> scores, double threshold) {
+        var out = new ArrayList<ConfiguredReranker.Rank>();
+        for (var row : scores) {
+            if (row.score() >= threshold) out.add(row);
+        }
+        return out;
+    }
+
+    /** WeKnora CompositeScore: clamp(0.6 * modelScore + 0.3 * baseScore + 0.1 * 1.0, 0, 1). */
+    private static double compositeScore(double modelScore, double baseScore) {
+        double composite = 0.6 * modelScore + 0.3 * baseScore + 0.1;
+        return Math.min(1.0, Math.max(0.0, composite));
     }
 
     public record Target(String kbId, List<String> questions, int topK) {}
@@ -319,33 +422,51 @@ public class RagRetrievalService {
         var queryVectors = new HashMap<EmbeddingKey, float[]>();
         var questions = new LinkedHashSet<String>();
         var channels = new ArrayList<List<RagEvidence>>();
+        List<ScoredEvidence> singleKbResult = List.of();
         int resultLimit = properties.getTopK();
         for (var target : targets) {
             questions.addAll(target.questions());
             int limit = target.topK() <= 0 ? properties.getTopK() : Math.min(100, target.topK());
             if (targets.size() == 1) resultLimit = limit;
-            channels.add(candidates(scopes.get(target.kbId()), target.questions(),
-                    limit, cancelled, queryVectors));
+            int recallDepth = Math.min(200, Math.max(limit, properties.getEmbeddingTopK()));
+            var perKb =
+                    candidates(
+                            scopes.get(target.kbId()),
+                            target.questions(),
+                            recallDepth,
+                            cancelled,
+                            queryVectors);
+            if (targets.size() == 1) {
+                singleKbResult = perKb;
+            } else {
+                channels.add(perKb.stream().map(ScoredEvidence::evidence).toList());
+            }
         }
         var questionList = List.copyOf(questions);
-        var fused = fuseChannels(channels, 600);
-        var scored = scoreAndRank(questionList, fused, List.of(), cancelled);
-        scored = runMultihopExpansion(scopes, questionList, fused, scored, cancelled);
-
-        var ranked = scored.stream().map(ScoredEvidence::evidence).toList();
-        if (properties.isDppDiversityEnabled()) {
-            ranked = LocalDppReranker.rank(ranked, RagEvidence::content, resultLimit);
-        }
-        var finalists = ranked.stream().limit(resultLimit).toList();
-        return expand(scopes, finalists, cancelled).stream()
-                .filter(item -> item.content() != null && !item.content().isBlank()).toList();
+        var fused = targets.size() == 1 ? singleKbResult : fuseChannels(channels, 600);
+        var initialRanking = scoreAndRank(questionList, fused, List.of(), resultLimit, cancelled);
+        var scored =
+                shouldSkipMultihop(questionList, initialRanking)
+                        ? initialRanking.items()
+                        : runMultihopExpansion(
+                                scopes,
+                                questionList,
+                                fused,
+                                initialRanking.items(),
+                                resultLimit,
+                                cancelled);
+        var collapsed = expandAndCollapseParentSlots(scopes, scored, cancelled);
+        return selectFinalTopK(collapsed, resultLimit).stream()
+                .filter(item -> item.content() != null && !item.content().isBlank())
+                .toList();
     }
 
     private List<ScoredEvidence> runMultihopExpansion(
             Map<String, KnowledgeBaseCatalog.Scope> scopes,
             List<String> questions,
-            List<RagEvidence> initialFused,
+            List<ScoredEvidence> initialFused,
             List<ScoredEvidence> currentScored,
+            int resultLimit,
             BooleanSupplier cancelled) {
         int maxHops = Math.min(2, properties.getMultihopMaxHops());
         if (!properties.isMultihopExpansionEnabled() || maxHops <= 0 || currentScored.isEmpty()) {
@@ -353,17 +474,15 @@ public class RagRetrievalService {
         }
         String primaryQuestion = String.join(" ", questions);
         var protectedHits =
-                currentScored.subList(0, Math.min(5, currentScored.size())).stream()
-                        .map(ScoredEvidence::evidence)
-                        .toList();
+                currentScored.subList(0, Math.min(5, currentScored.size()));
         var seenChunkIds = new HashSet<String>();
         for (var item : initialFused) {
-            if (item instanceof RagEvidence.Vector v) {
+            if (item.evidence() instanceof RagEvidence.Vector v) {
                 seenChunkIds.add(v.hit().chunkId());
             }
         }
         var expandedSeedIds = new HashSet<String>();
-        var carried = new LinkedHashMap<EvidenceKey, RagEvidence>();
+        var carried = new LinkedHashMap<EvidenceKey, ScoredEvidence>();
         var scored = currentScored;
 
         for (int hop = 1; hop <= maxHops; hop++) {
@@ -380,13 +499,13 @@ public class RagRetrievalService {
                             .add(
                                     new KnowledgeVectorSearchService.ExpansionSeed(
                                             v.hit().chunkId(), v.content(), item.score()));
-                    carried.putIfAbsent(EvidenceKey.of(v), v);
+                    carried.putIfAbsent(EvidenceKey.of(v), item);
                     picked++;
                 }
             }
             if (seedsByKb.isEmpty()) break;
 
-            var newHits = new ArrayList<RagEvidence>();
+            var newHits = new ArrayList<ScoredEvidence>();
             for (var entry : seedsByKb.entrySet()) {
                 checkCancelled(cancelled);
                 var scope = scopes.get(entry.getKey());
@@ -400,36 +519,70 @@ public class RagRetrievalService {
                                 properties.getMultihopTermLimit(),
                                 properties.getMultihopCandidateLimit());
                 if (expanded == null) continue;
+                int rank = 0;
                 for (var hit : expanded) {
                     if (seenChunkIds.add(hit.chunkId())) {
-                        newHits.add(new RagEvidence.Vector(hit));
+                        double basePrior = 0.5 / (1.0 + rank);
+                        newHits.add(new ScoredEvidence(new RagEvidence.Vector(hit), basePrior, 0.0));
+                        rank++;
                     }
                 }
             }
             if (newHits.isEmpty()) break;
 
-            var poolMap = new LinkedHashMap<EvidenceKey, RagEvidence>();
-            for (var item : protectedHits) poolMap.putIfAbsent(EvidenceKey.of(item), item);
-            for (var item : carried.values()) poolMap.putIfAbsent(EvidenceKey.of(item), item);
+            var poolMap = new LinkedHashMap<EvidenceKey, ScoredEvidence>();
+            for (var item : protectedHits) poolMap.putIfAbsent(EvidenceKey.of(item.evidence()), item);
+            for (var entry : carried.entrySet()) poolMap.putIfAbsent(entry.getKey(), entry.getValue());
             for (var item : scored) {
                 if (poolMap.size() >= 20) break;
-                poolMap.putIfAbsent(EvidenceKey.of(item.evidence()), item.evidence());
+                poolMap.putIfAbsent(EvidenceKey.of(item.evidence()), item);
             }
-            for (var item : newHits) poolMap.putIfAbsent(EvidenceKey.of(item), item);
+            for (var item : newHits) poolMap.putIfAbsent(EvidenceKey.of(item.evidence()), item);
 
             var contextEvidence = scored.subList(0, Math.min(10, scored.size()));
-            scored = scoreAndRank(questions, List.copyOf(poolMap.values()), contextEvidence, cancelled);
+            var nextRanking =
+                    scoreAndRank(
+                            questions,
+                            List.copyOf(poolMap.values()),
+                            contextEvidence,
+                            resultLimit,
+                            cancelled);
+            if (!nextRanking.items().isEmpty()) {
+                scored = nextRanking.items();
+            }
         }
         return scored;
     }
 
-    private List<RagEvidence> expand(
-            Map<String, KnowledgeBaseCatalog.Scope> scopes, List<RagEvidence> finalists,
+    private boolean shouldSkipMultihop(List<String> questions, Ranking initialRanking) {
+        double threshold = properties.getMultihopSkipThreshold();
+        if (threshold <= 0.0 || !initialRanking.modelScored() || initialRanking.items().isEmpty()) {
+            return false;
+        }
+        if (questions.size() > 1) {
+            return false;
+        }
+        double topModelScore = initialRanking.items().get(0).modelScore();
+        boolean skip = Double.isFinite(topModelScore) && topModelScore >= threshold;
+        if (skip) {
+            log.debug(
+                    "跳过多跳词项扩展：单问题首轮精排 Top-1 分数 {} >= 门控阈值 {}",
+                    topModelScore,
+                    threshold);
+        }
+        return skip;
+    }
+
+    /** WeKnora ParentSlotAggregation: resolve parent/context chunks and collapse sibling slots before Top-K. */
+    private List<ScoredEvidence> expandAndCollapseParentSlots(
+            Map<String, KnowledgeBaseCatalog.Scope> scopes,
+            List<ScoredEvidence> ranked,
             BooleanSupplier cancelled) {
+        if (ranked.isEmpty()) return List.of();
         var seedsByKb = new LinkedHashMap<String, List<KnowledgeVectorSearchService.Hit>>();
-        for (var item : finalists)
-            if (item instanceof RagEvidence.Vector vector)
-                seedsByKb.computeIfAbsent(item.kbId(), id -> new ArrayList<>()).add(vector.hit());
+        for (var item : ranked)
+            if (item.evidence() instanceof RagEvidence.Vector vector)
+                seedsByKb.computeIfAbsent(vector.kbId(), id -> new ArrayList<>()).add(vector.hit());
 
         var expandedBySeed = new HashMap<String, KnowledgeVectorSearchService.Hit>();
         for (var entry : seedsByKb.entrySet()) {
@@ -439,36 +592,51 @@ public class RagRetrievalService {
                 for (String id : hit.matchedChunkIds()) expandedBySeed.put(id, hit);
         }
 
-        var output = new ArrayList<RagEvidence>();
-        var emitted = new HashSet<String>();
-        for (var item : finalists) {
-            if (item instanceof RagEvidence.Vector seed) {
+        // Collapse hits that resolve to the same parent/canonical chunkId, keeping the highest score.
+        var bySlot = new LinkedHashMap<String, ScoredEvidence>();
+        for (var item : ranked) {
+            if (item.evidence() instanceof RagEvidence.Vector seed) {
                 var hit = expandedBySeed.get(seed.hit().chunkId());
-                if (hit != null && emitted.add(hit.chunkId())) output.add(new RagEvidence.Vector(hit));
+                if (hit == null || hit.content() == null || hit.content().isBlank()) continue;
+                String slotKey = hit.kbId() + ":" + hit.chunkId();
+                bySlot.merge(
+                        slotKey,
+                        new ScoredEvidence(new RagEvidence.Vector(hit), item.score(), item.modelScore()),
+                        (existing, incoming) ->
+                                incoming.score() > existing.score() ? incoming : existing);
             } else {
-                output.add(item);
+                bySlot.putIfAbsent("raw:" + System.identityHashCode(item), item);
             }
         }
-        return output;
+        return List.copyOf(bySlot.values());
     }
 
     private void checkCancelled(BooleanSupplier cancelled) {
         if (cancelled.getAsBoolean()) throw new CancellationException("任务已结束");
     }
 
-    /** RRF 合并通道名次，保留原始分数。 */
-    private List<RagEvidence> fuseChannels(List<List<RagEvidence>> channels, int topK) {
+    /** RRF 合并通道名次，保留归一化检索分（[0, 1]）。 */
+    private List<ScoredEvidence> fuseChannels(List<List<RagEvidence>> channels, int topK) {
+        return fuseWeightedChannels(
+                channels.stream().map(c -> new WeightedChannel(c, 1.0)).toList(), topK);
+    }
+
+    /** WeKnora 加权 RRF：score += weight / (rrfK + rank)，并归一化到 [0, 1] 供 CompositeScore 融合。 */
+    private List<ScoredEvidence> fuseWeightedChannels(List<WeightedChannel> channels, int topK) {
+        int rrfK = Math.max(1, properties.getRrfK());
         var candidates = new LinkedHashMap<EvidenceKey, RagEvidence>();
         var scores = new HashMap<EvidenceKey, Double>();
         for (var channel : channels) {
+            if (channel.weight() <= 0.0) continue;
             var seen = new HashSet<EvidenceKey>();
-            for (int i = 0; i < channel.size(); i++) {
-                var item = channel.get(i);
+            var items = channel.items();
+            for (int i = 0; i < items.size(); i++) {
+                var item = items.get(i);
                 var key = EvidenceKey.of(item);
                 if (!seen.add(key)) continue; // 同一路的重复正文不能额外投票。
                 // 仅同库同文档且正文完全一致才合并；先放向量，保留真实业务块及原 distance。
                 candidates.putIfAbsent(key, item);
-                scores.merge(key, 1.0 / (RRF_K + i + 1), Double::sum);
+                scores.merge(key, channel.weight() / (rrfK + i + 1), Double::sum);
             }
         }
         var ranked = new ArrayList<>(candidates.entrySet());
@@ -478,7 +646,16 @@ public class RagRetrievalService {
                                 (Map.Entry<EvidenceKey, RagEvidence> entry) ->
                                         scores.get(entry.getKey()))
                         .reversed());
-        return ranked.stream().limit(topK).map(Map.Entry::getValue).toList();
+        double maxScore = ranked.isEmpty() ? 0.0 : scores.getOrDefault(ranked.get(0).getKey(), 0.0);
+        return ranked.stream()
+                .limit(topK)
+                .map(
+                        entry -> {
+                            double raw = scores.getOrDefault(entry.getKey(), 0.0);
+                            double normalized = maxScore > 0.0 ? raw / maxScore : 0.0;
+                            return new ScoredEvidence(entry.getValue(), normalized, raw);
+                        })
+                .toList();
     }
 
     private void validateQuestion(String question) {

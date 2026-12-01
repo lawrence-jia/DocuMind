@@ -25,6 +25,23 @@ public interface KnowledgeChunkMapper extends BaseMapper<KnowledgeChunkDO> {
 
     String enableHnswIterativeScan();
 
+    boolean hasBm25Index();
+
+    String findKeywordEnabledKbId(@Param("collectionName") String collectionName);
+
+    List<VectorHit> searchKeywordsBm25(
+            @Param("kbId") String kbId,
+            @Param("collectionName") String collectionName,
+            @Param("question") String question,
+            @Param("limit") int limit);
+
+    List<VectorHit> searchKeywordByTermBm25(
+            @Param("kbId") String kbId,
+            @Param("collectionName") String collectionName,
+            @Param("term") String term,
+            @Param("excludedIds") List<String> excludedIds,
+            @Param("limit") int limit);
+
     List<VectorHit> searchKeywords(@Param("collectionName") String collectionName,@Param("question") String question,@Param("limit") int limit);
     List<VectorHit> searchKeywordByTerm(
             @Param("collectionName") String collectionName,
@@ -36,8 +53,6 @@ public interface KnowledgeChunkMapper extends BaseMapper<KnowledgeChunkDO> {
     List<TermDocFreq> countKeywordTermDocs(@Param("collectionName") String collectionName, @Param("terms") List<String> terms);
     List<VectorHit> searchEntities(@Param("collectionName") String collectionName,
             @Param("names") List<String> names, @Param("limit") int limit);
-    List<VectorHit> searchWikiSources(@Param("collectionName") String collectionName,
-            @Param("question") String question, @Param("limit") int limit);
     List<KnowledgeChunkDO> eligibleChunks(@Param("collectionName") String collectionName,@Param("ids") List<String> ids);
 
     record TermDocFreq(String term, long docCount) {}

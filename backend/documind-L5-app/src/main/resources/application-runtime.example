@@ -100,8 +100,6 @@ rag:
     temporary-hours: ${CHAT_ATTACHMENT_HOURS:24}
     orphan-grace-minutes: ${RESOURCE_ORPHAN_GRACE_MINUTES:60}
     keep-image-hosts: ${IMAGE_HOST_KEEP_URL:}
-  guidance:
-    enabled: ${RAG_GUIDANCE_ENABLED:true}
 ai:
   embedding:
     default-model: snowflake-arctic-embed-768
