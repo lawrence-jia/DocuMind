@@ -1,11 +1,9 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ComponentType, type KeyboardEvent } from "react";
 import { Link, Outlet, useLocation, useNavigate } from "react-router-dom";
 import {
   ChevronDown,
-  ChevronRight,
   ChevronsLeft,
   ChevronsRight,
-  ClipboardList,
   Database,
   LayoutDashboard,
   LogOut,
@@ -15,9 +13,7 @@ import {
   Search,
   ShieldCheck,
   Settings,
-  Upload,
   Users,
-  FolderKanban,
   Workflow
 } from "lucide-react";
 import { useAuthStore } from "@/stores/authStore";
@@ -42,20 +38,10 @@ import { useDrawerFocus } from "@/components/layout/useDrawerFocus";
 import { BrandMark } from "@/components/common/BrandMark";
 import { Avatar } from "@/components/common/Avatar";
 
-type MenuChild = {
-  path: string;
-  label: string;
-  icon: any;
-  search?: string;
-};
-
 type MenuItem = {
-  id?: string;
   path: string;
   label: string;
-  icon: any;
-  search?: string;
-  children?: MenuChild[];
+  icon: ComponentType<{ className?: string }>;
 };
 
 type MenuGroup = {
@@ -76,26 +62,6 @@ const menuGroups: MenuGroup[] = [
         path: "/admin/knowledge",
         label: "知识库管理",
         icon: Database
-      },
-      {
-        id: "ingestion",
-        path: "/admin/ingestion",
-        label: "数据通道（未开放）",
-        icon: Upload,
-        children: [
-          {
-            path: "/admin/ingestion",
-            label: "流水线管理（未开放）",
-            icon: FolderKanban,
-            search: "?tab=pipelines"
-          },
-          {
-            path: "/admin/ingestion",
-            label: "流水线任务（未开放）",
-            icon: ClipboardList,
-            search: "?tab=tasks"
-          }
-        ]
       },
       {
         path: "/admin/mappings",
@@ -134,7 +100,6 @@ const menuGroups: MenuGroup[] = [
 const breadcrumbMap: Record<string, string> = {
   dashboard: "工作台概览",
   knowledge: "知识库管理",
-  ingestion: "数据通道",
   traces: "链路追踪",
   "change-logs": "审计日志",
   mappings: "关键词映射",
@@ -154,7 +119,6 @@ export function AdminLayout() {
   const closeMobile = useCallback(() => setMobileOpen(false), []);
   useDrawerFocus(mobileOpen, drawerRef, closeMobile);
   const [accountMode, setAccountMode] = useState<"profile" | "password" | "preferences" | null>(null);
-  const [openGroups, setOpenGroups] = useState<Record<string, boolean>>({ ingestion: true });
   const [kbQuery, setKbQuery] = useState("");
   const [kbOptions, setKbOptions] = useState<KnowledgeBase[]>([]);
   const [docOptions, setDocOptions] = useState<KnowledgeDocumentSearchItem[]>([]);
@@ -227,18 +191,12 @@ export function AdminLayout() {
       });
     }
 
-    if (section === "ingestion") {
-      const searchParams = new URLSearchParams(location.search);
-      const tab = searchParams.get("tab");
-      if (tab === "tasks") {
-        items.push({ label: "流水线任务（未开放）" });
-      } else if (tab === "pipelines") {
-        items.push({ label: "流水线管理（未开放）" });
-      }
+    if (section === "knowledge" && segments.length > 2) {
+      items.push({ label: "文档管理", to: `/admin/knowledge/${segments[2]}` });
     }
 
-    if (section === "knowledge" && segments.length > 2) {
-      items.push({ label: "文档管理" });
+    if (section === "knowledge" && segments[3] === "data-sources") {
+      items.push({ label: "数据源" });
     }
 
     if (section === "knowledge" && segments.includes("docs")) {
@@ -250,16 +208,11 @@ export function AdminLayout() {
     }
 
     return items;
-  }, [location.pathname, location.search]);
+  }, [location.pathname]);
 
   const avatarUrl = user?.avatar?.trim();
   const showAvatar = Boolean(avatarUrl);
   const roleLabel = user?.role === "admin" ? "管理员" : "成员";
-  const isIngestionActive = location.pathname.startsWith("/admin/ingestion");
-  useEffect(() => {
-    if (isIngestionActive) setOpenGroups((prev) => ({ ...prev, ingestion: true }));
-  }, [isIngestionActive]);
-
   const handleSearchSelect = (kb: KnowledgeBase) => {
     searchInputRef.current?.blur();
     navigate(`/admin/knowledge/${kb.id}`);
@@ -319,16 +272,6 @@ export function AdminLayout() {
     }
   };
 
-  const isLeafActive = (path: string, search?: string) => {
-    if (location.pathname !== path && !location.pathname.startsWith(`${path}/`)) {
-      return false;
-    }
-    if (search) {
-      return location.search === search;
-    }
-    return true;
-  };
-
   const hasQuery = kbQuery.trim().length > 0;
   const showSuggest = searchFocused && hasQuery;
 
@@ -355,117 +298,15 @@ export function AdminLayout() {
                 <p className="admin-sidebar__group-title">{group.title}</p>
               )}
               <div className="space-y-1">
-                {group.items.flatMap((item) => {
-                  if (!item.children || item.children.length === 0) {
-                    const Icon = item.icon;
-                    const isActive = isLeafActive(item.path, item.search);
-                    return (
-                      <Link
-                        key={item.path}
-                        to={item.path}
-                        title={collapsed && !mobileOpen ? item.label : undefined}
-                        className={cn(
-                          "admin-sidebar__item",
-                          isActive && "admin-sidebar__item--active",
-                          collapsed && !mobileOpen && "justify-center"
-                        )}
-                      >
-                        <span
-                          className={cn(
-                            "admin-sidebar__item-indicator",
-                            isActive && "is-active"
-                          )}
-                        />
-                        <Icon className="admin-sidebar__item-icon" />
-                        {collapsed && !mobileOpen ? <span className="sr-only">{item.label}</span> : <span>{item.label}</span>}
-                      </Link>
-                    );
-                  }
-
-                  const isGroupActive = item.children.some((child) => isLeafActive(child.path, child.search));
-                  const groupId = item.id as string;
-                  const isOpen = openGroups[groupId];
-
-                  if (collapsed && !mobileOpen) {
-                    return item.children.map((child) => {
-                      const ChildIcon = child.icon;
-                      const isActive = isLeafActive(child.path, child.search);
-                      return (
-                        <Link
-                          key={child.label}
-                          to={`${child.path}${child.search || ""}`}
-                          title={child.label}
-                          className={cn(
-                            "admin-sidebar__item",
-                            isActive && "admin-sidebar__item--active",
-                            "justify-center"
-                          )}
-                        >
-                          <span
-                            className={cn(
-                              "admin-sidebar__item-indicator",
-                              isActive && "is-active"
-                            )}
-                          />
-                          <ChildIcon className="admin-sidebar__item-icon" />
-                          <span className="sr-only">{child.label}</span>
-                        </Link>
-                      );
-                    });
-                  }
-
-                      return (
-                        <div key={item.label} className="space-y-1">
-                          <button
-                            type="button"
-                            onClick={() => setOpenGroups((prev) => ({ ...prev, [groupId]: !prev[groupId] }))}
-                            className={cn(
-                              "admin-sidebar__item admin-sidebar__item--group w-full text-muted-foreground",
-                              isGroupActive && "admin-sidebar__item--group-active"
-                            )}
-                          >
-                            <span
-                              className={cn(
-                                "admin-sidebar__item-indicator",
-                                isGroupActive && "is-group-active"
-                              )}
-                            />
-                        <item.icon className="admin-sidebar__item-icon" />
-                        <span className="flex-1 text-left">{item.label}</span>
-                        {isOpen ? (
-                          <ChevronDown className="h-4 w-4 text-muted-foreground" />
-                        ) : (
-                          <ChevronRight className="h-4 w-4 text-muted-foreground" />
-                        )}
-                      </button>
-                      {isOpen ? (
-                        <div className="ml-6 space-y-1">
-                          {item.children.map((child) => {
-                            const ChildIcon = child.icon;
-                            const isActive = isLeafActive(child.path, child.search);
-                            return (
-                              <Link
-                                key={child.label}
-                                to={`${child.path}${child.search || ""}`}
-                                className={cn(
-                                  "admin-sidebar__item text-[13px]",
-                                  isActive && "admin-sidebar__item--active"
-                                )}
-                              >
-                                <span
-                                  className={cn(
-                                    "admin-sidebar__item-indicator",
-                                    isActive && "is-active"
-                                  )}
-                                />
-                                <ChildIcon className="admin-sidebar__item-icon" />
-                                <span>{child.label}</span>
-                              </Link>
-                            );
-                          })}
-                        </div>
-                      ) : null}
-                    </div>
+                {group.items.map(({ path, label, icon: Icon }) => {
+                  const active = location.pathname === path || location.pathname.startsWith(`${path}/`);
+                  return (
+                    <Link key={path} to={path} title={collapsed && !mobileOpen ? label : undefined}
+                      className={cn("admin-sidebar__item", active && "admin-sidebar__item--active", collapsed && !mobileOpen && "justify-center")}>
+                      <span className={cn("admin-sidebar__item-indicator", active && "is-active")} />
+                      <Icon className="admin-sidebar__item-icon" />
+                      <span className={collapsed && !mobileOpen ? "sr-only" : undefined}>{label}</span>
+                    </Link>
                   );
                 })}
               </div>

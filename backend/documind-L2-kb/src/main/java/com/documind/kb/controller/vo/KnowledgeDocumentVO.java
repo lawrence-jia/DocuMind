@@ -35,6 +35,8 @@ public class KnowledgeDocumentVO {
      */
     private String sourceLocation;
 
+    private String dataSourceId;
+
     /**
      * 是否开启定时拉取
      */

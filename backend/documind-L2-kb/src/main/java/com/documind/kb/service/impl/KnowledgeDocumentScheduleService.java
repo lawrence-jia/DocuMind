@@ -62,14 +62,16 @@ public class KnowledgeDocumentScheduleService {
     public void sync(KnowledgeDocumentDO before, KnowledgeDocumentDO after) {
         var schedule = scheduleMapper.selectOne(Wrappers.lambdaQuery(KnowledgeDocumentScheduleDO.class)
                 .eq(KnowledgeDocumentScheduleDO::getDocId, after.getId()).last("FOR UPDATE"));
-        boolean configured = "url".equals(after.getSourceType()) && Integer.valueOf(1).equals(after.getScheduleEnabled());
+        boolean managed = after.getDataSourceId() != null;
+        boolean configured = "url".equals(after.getSourceType())
+                && (managed || Integer.valueOf(1).equals(after.getScheduleEnabled()));
         boolean active = configured && Integer.valueOf(1).equals(after.getEnabled());
-        if (active) normalize(after.getSourceType(), after.getSourceLocation(), 1, after.getScheduleCron());
+        if (active && !managed) normalize(after.getSourceType(), after.getSourceLocation(), 1, after.getScheduleCron());
         if (schedule == null) {
             if (!configured) return;
             schedule = KnowledgeDocumentScheduleDO.builder().docId(after.getId()).kbId(after.getKbId())
                     .cronExpr(after.getScheduleCron()).enabled(active ? 1 : 0)
-                    .nextRunTime(active ? next(after) : null).build();
+                    .nextRunTime(active && !managed ? next(after) : null).build();
             scheduleMapper.insert(schedule);
             return;
         }
@@ -78,13 +80,13 @@ public class KnowledgeDocumentScheduleService {
                 || !Objects.equals(schedule.getEnabled(), active ? 1 : 0)
                 || before != null && (!Objects.equals(before.getScheduleEnabled(), after.getScheduleEnabled())
                     || !Objects.equals(before.getEnabled(), after.getEnabled()));
-        if (!changed && (!active || schedule.getNextRunTime() != null)) return;
+        if (!changed && (!active || managed || schedule.getNextRunTime() != null)) return;
 
         var update = Wrappers.lambdaUpdate(KnowledgeDocumentScheduleDO.class)
                 .eq(KnowledgeDocumentScheduleDO::getId, schedule.getId())
                 .set(KnowledgeDocumentScheduleDO::getCronExpr, after.getScheduleCron())
                 .set(KnowledgeDocumentScheduleDO::getEnabled, active ? 1 : 0)
-                .set(KnowledgeDocumentScheduleDO::getNextRunTime, active ? next(after) : null)
+                .set(KnowledgeDocumentScheduleDO::getNextRunTime, active && !managed ? next(after) : null)
                 // 使旧 URL/旧 Cron 的在途拉取失去写回资格，不能把旧基线写回来。
                 .set(KnowledgeDocumentScheduleDO::getLockOwner, null)
                 .set(KnowledgeDocumentScheduleDO::getLockUntil, null)
