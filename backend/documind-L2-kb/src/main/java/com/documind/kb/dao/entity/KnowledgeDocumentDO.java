@@ -44,6 +44,8 @@ public class KnowledgeDocumentDO {
      */
     private String sourceLocation;
 
+    private String dataSourceId;
+
     /**
      * 是否开启定时拉取：1-启用，0-禁用
      */

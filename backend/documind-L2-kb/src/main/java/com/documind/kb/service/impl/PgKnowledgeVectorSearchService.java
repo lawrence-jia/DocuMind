@@ -358,7 +358,7 @@ public class PgKnowledgeVectorSearchService implements KnowledgeVectorSearchServ
                                             row.distance());
                                 })
                         .toList();
-        return Sag2Bm25Scorer.rank(question, candidates, totalDocs, docFrequencies, extraTermWeights)
+        return Sag2Bm25Scorer.rank(question, extraTermWeights, candidates, totalDocs, docFrequencies)
                 .stream()
                 .limit(topK)
                 .map(scored -> lexicalHit(scored.payload(), "keyword", scored.score()))

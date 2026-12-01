@@ -30,6 +30,7 @@ export interface KnowledgeDocument {
   parserConfig?: string;
   sourceType?: string | null;
   sourceLocation?: string | null;
+  dataSourceId?: string | null;
   scheduleEnabled?: number | null;
   scheduleCron?: string | null;
   enabled?: boolean | null;

@@ -6,8 +6,8 @@ import { useResourceRequest } from "@/hooks/useResourceRequest";
 import { useDefaultPageSize } from "@/hooks/useDefaultPageSize";
 import { EmptyState } from "@/components/common/EmptyState";
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
-import { useLocation, useNavigate, useParams } from "react-router-dom";
-import { Check, FileUp, FileImage, PlayCircle, RefreshCw, Trash2, Pencil, FileBarChart, X, Eye, MoreHorizontal, FileText, FileSpreadsheet, Link as LinkIcon, Download } from "lucide-react";
+import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
+import { Check, FileUp, FileImage, PlayCircle, RefreshCw, Trash2, Pencil, FileBarChart, X, Eye, MoreHorizontal, FileText, FileSpreadsheet, Link as LinkIcon, Download, Rss } from "lucide-react";
 import { toast } from "sonner";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useForm } from "react-hook-form";
@@ -517,7 +517,7 @@ export function KnowledgeDocumentsPage() {
         data.chunkConfig = JSON.stringify(buildChunkConfig(detailChunkStrategy, { ...defaults, ...detailConfigValues }));
       }
       // 添加定时调度相关字段（仅 URL 类型）
-      if (detailTarget.sourceType?.toLowerCase() === "url") {
+      if (detailTarget.sourceType?.toLowerCase() === "url" && !detailTarget.dataSourceId) {
         data.sourceLocation = detailSourceLocation.trim();
         data.scheduleEnabled = detailScheduleEnabled ? 1 : 0;
         // 空字符串明确表示清空；省略/null 表示保留后端值。
@@ -687,6 +687,9 @@ export function KnowledgeDocumentsPage() {
         <div className="admin-page-actions">
           <Button variant="outline" onClick={() => navigate("/admin/knowledge")}>
             返回知识库
+          </Button>
+          <Button variant="outline" asChild>
+            <Link to={`/admin/knowledge/${kbId}/data-sources`}><Rss className="mr-2 h-4 w-4" />数据源</Link>
           </Button>
           <Button className="admin-primary-gradient" onClick={() => setUploadOpen(true)}>
             <FileUp className="mr-2 h-4 w-4" />
@@ -1083,7 +1086,14 @@ export function KnowledgeDocumentsPage() {
                 <p className="text-xs text-muted-foreground">保存后可在“提取结果”查看新配置的解析结果。</p>
               </div>
 
-              {detailIsUrlSource ? (
+              {detailTarget.dataSourceId ? (
+                <div className="space-y-2">
+                  <p className="break-all text-sm">{detailSourceLocation}</p>
+                  <Link to={`/admin/knowledge/${kbId}/data-sources`} className="text-sm text-brand-700 underline">
+                    在数据源中管理同步
+                  </Link>
+                </div>
+              ) : detailIsUrlSource ? (
                 <>
                   <div>
                     <div className="text-sm font-medium mb-2">来源地址</div>

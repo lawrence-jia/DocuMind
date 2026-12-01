@@ -97,6 +97,21 @@ public class KnowledgeDocumentServiceImpl implements KnowledgeDocumentService {
     @Transactional(propagation = Propagation.NOT_SUPPORTED)
     @LogRecord(type="KNOWLEDGE_DOCUMENT", subType="CREATE", bizNo="{{#_ret.id}}", success="创建文档", fail="业务操作失败", extra=BizChangeLogContext.SNAPSHOT_EXPRESSION)
     public KnowledgeDocumentVO upload(String kbId, KnowledgeDocumentUploadDTO requestParam, MultipartFile file) {
+        return upload(kbId, requestParam, file, null);
+    }
+
+    @Override
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
+    public KnowledgeDocumentVO importFromDataSource(String kbId, String dataSourceId, String url) {
+        var request = new KnowledgeDocumentUploadDTO();
+        request.setSourceType("url");
+        request.setSourceLocation(url);
+        return upload(kbId, request, null, dataSourceId);
+    }
+
+    private KnowledgeDocumentVO upload(String kbId, KnowledgeDocumentUploadDTO requestParam,
+                                       MultipartFile file, String dataSourceId) {
+        String operator = dataSourceId == null ? UserContext.getUsername() : "system";
         // 1. 知识库前置校验：确认知识库存在且处于就绪状态
         KnowledgeBaseDO kbDO = knowledgeBaseMapper.selectById(kbId);
         Assert.notNull(kbDO, () -> new ClientException("知识库不存在"));
@@ -134,18 +149,18 @@ public class KnowledgeDocumentServiceImpl implements KnowledgeDocumentService {
                     .fileType(normalizedFileType)
                     .fileSize(stored.getSize()).fileHash(stored.getContentHash())
                     .status(DocumentStatus.PENDING.getCode())
-                    .sourceType(source.type()).sourceLocation(source.location())
+                    .sourceType(source.type()).sourceLocation(source.location()).dataSourceId(dataSourceId)
                     .scheduleEnabled(source.enabled()).scheduleCron(source.cron())
                     .processMode(processMode)
                     .chunkStrategy(chunkConfiguration.mode().getValue())
                     .chunkConfig(chunkConfiguration.json())
                     .pipelineId(requestParam.getPipelineId())
-                    .createdBy(UserContext.getUsername())
-                    .updatedBy(UserContext.getUsername())
+                    .createdBy(operator)
+                    .updatedBy(operator)
                     .build();
 
             // 4. 元数据落库与发布：与知识库删除操作互斥（FOR UPDATE），成功后确认文件正式生效
-            var event=taskService.prepare(documentDO,UserContext.getUsername());
+            var event=taskService.prepare(documentDO,operator);
             messageQueueProducer.sendInTransaction(chunkTopic,event.getTaskId(),"上传并处理文档",event,arg ->
             new TransactionTemplate(transactions).executeWithoutResult(status -> {
                 var current = knowledgeBaseMapper.selectOne(new LambdaQueryWrapper<KnowledgeBaseDO>()
@@ -167,7 +182,7 @@ public class KnowledgeDocumentServiceImpl implements KnowledgeDocumentService {
             documentDO.setStatus(DocumentStatus.RUNNING.getCode());
             documentDO.setChunkTaskId(event.getTaskId());documentDO.setChunkVersion(event.getTaskVersion());
 
-            audit.put(docId, null, documentDO);
+            if (dataSourceId == null) audit.put(docId, null, documentDO);
             log.info("文档上传成功，docId={}, docName={}, kbId={}", documentDO.getId(), documentDO.getDocName(), kbId);
             return toVO(documentDO);
         } catch (Exception e) {
@@ -397,6 +412,10 @@ public class KnowledgeDocumentServiceImpl implements KnowledgeDocumentService {
                 requestParam.getSourceLocation() == null ? documentDO.getSourceLocation() : requestParam.getSourceLocation(),
                 requestParam.getScheduleEnabled() == null ? documentDO.getScheduleEnabled() : requestParam.getScheduleEnabled(),
                 requestParam.getScheduleCron() == null ? documentDO.getScheduleCron() : requestParam.getScheduleCron());
+        if (documentDO.getDataSourceId() != null && (!Objects.equals(source.location(), documentDO.getSourceLocation())
+                || source.enabled() != 0 || source.cron() != null)) {
+            throw new ClientException("请在知识库的数据源设置中管理同步地址和频率");
+        }
         KnowledgeDocumentDO after = BeanUtil.copyProperties(documentDO, KnowledgeDocumentDO.class);
         after.setDocName(name);
         after.setParserEngine(documentExtractor.normalizeEngine(requestParam.getParserEngine() == null ? documentDO.getParserEngine() : requestParam.getParserEngine()));

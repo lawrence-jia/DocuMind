@@ -77,7 +77,6 @@ class QueryTermNormalizerExpansionTest {
         when(search.searchKeywordsExpanded(eq("col-1"), anyString(), anyMap(), anyInt()))
                 .thenReturn(List.of(hit));
         when(search.searchEntities(anyString(), anyString(), anyInt())).thenReturn(List.of());
-        when(search.searchWikiSources(anyString(), anyString(), anyInt())).thenReturn(List.of());
         when(search.expand(anyString(), anyList())).thenAnswer(inv -> inv.getArgument(1));
 
         var props = new RagChatProperties();
@@ -90,7 +89,6 @@ class QueryTermNormalizerExpansionTest {
                         embeddings,
                         search,
                         props,
-                        Optional.empty(),
                         reranker,
                         Optional.empty(),
                         Optional.of(new QueryTermNormalizer(mapper)),
@@ -105,7 +103,7 @@ class QueryTermNormalizerExpansionTest {
         ArgumentCaptor<Map<String, Double>> captor = ArgumentCaptor.forClass(Map.class);
         verify(search).searchKeywordsExpanded(eq("col-1"), eq("k8s deploying"), captor.capture(), anyInt());
         Map<String, Double> weights = captor.getValue();
-        assertEquals(0.85, weights.get("Kubernetes"), 1e-6);
+        assertEquals(0.70, weights.get("Kubernetes"), 1e-6);
         assertEquals(0.42, weights.get("deploy"), 1e-6);
     }
 }

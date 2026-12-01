@@ -37,18 +37,22 @@ public class ScheduleStateManager {
                 .oldFileUrl(document == null ? null : document.getFileUrl())
                 .deadline(new Date(now.getTime() + properties.getRunningTimeoutMinutes() * 60_000L)).build();
         execMapper.insert(exec);
+        boolean managed = document != null && document.getDataSourceId() != null;
         if (document == null || !Integer.valueOf(1).equals(document.getEnabled())
-                || !Integer.valueOf(1).equals(document.getScheduleEnabled()) || !"url".equalsIgnoreCase(document.getSourceType())) {
+                || (!managed && !Integer.valueOf(1).equals(document.getScheduleEnabled()))
+                || !"url".equalsIgnoreCase(document.getSourceType())) {
             disable(schedule, exec, "skipped", "文档不存在、已禁用或已关闭 URL 同步");
             return null;
         }
-        try {
-            exec.setNextRunTime(CronScheduleHelper.nextRunTime(document.getScheduleCron(), now));
-            if (exec.getNextRunTime() == null) throw new IllegalArgumentException();
-            execMapper.updateById(exec);
-        } catch (IllegalArgumentException e) {
-            disable(schedule, exec, "failed", "Cron 无效或没有下一执行时间");
-            return null;
+        if (!managed) {
+            try {
+                exec.setNextRunTime(CronScheduleHelper.nextRunTime(document.getScheduleCron(), now));
+                if (exec.getNextRunTime() == null) throw new IllegalArgumentException();
+                execMapper.updateById(exec);
+            } catch (IllegalArgumentException e) {
+                disable(schedule, exec, "failed", "Cron 无效或没有下一执行时间");
+                return null;
+            }
         }
         if ("running".equals(document.getStatus())) {
             markSkippedIfOwned(lease, context(exec, document.getScheduleCron()), "文档正在分块，跳过本次刷新");
@@ -204,7 +208,8 @@ public class ScheduleStateManager {
                 && (!unexpired || schedule.getLockUntil() != null && schedule.getLockUntil().after(new Date()));
     }
     private Date next(KnowledgeDocumentScheduleDO schedule) {
-        try { return Integer.valueOf(1).equals(schedule.getEnabled()) ? CronScheduleHelper.nextRunTime(schedule.getCronExpr(),new Date()) : null; }
+        try { return Integer.valueOf(1).equals(schedule.getEnabled()) && schedule.getCronExpr() != null
+                ? CronScheduleHelper.nextRunTime(schedule.getCronExpr(),new Date()) : null; }
         catch (IllegalArgumentException e) { return null; }
     }
     public static ScheduleStateContext context(KnowledgeDocumentScheduleExecDO exec, String cron) {

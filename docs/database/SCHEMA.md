@@ -396,7 +396,13 @@
 
 ---
 
-## 6. 数据通道流水线
+## 6. 知识库数据源
+
+- `t_knowledge_data_source` 保存知识库、接入类型、来源地址、同步间隔及下次运行时间。
+- `t_knowledge_data_source_run` 保存同步状态、统计和失败摘要。同一数据源最多有一个排队或运行中的任务。
+- `t_knowledge_document.data_source_id` 标记导入来源。同一数据源中的有效文档按 URL 去重。删除数据源会解除关联并保留文档。
+
+### 历史入库流水线表
 
 ### `t_ingestion_pipeline` 摄取流水线配置表
 | 字段 | 类型 | 约束 | 默认值 | 说明 |

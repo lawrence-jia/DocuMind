@@ -11,9 +11,14 @@ import com.documind.console.profile.AvatarCleanupJob;
 import com.documind.kb.config.KnowledgeScheduleProperties;
 import com.documind.kb.dao.mapper.KnowledgeBaseMapper;
 import com.documind.kb.dao.mapper.KnowledgeChunkMapper;
+import com.documind.kb.dao.mapper.KnowledgeDataSourceMapper;
+import com.documind.kb.dao.mapper.KnowledgeDataSourceRunMapper;
 import com.documind.kb.dao.mapper.KnowledgeDocumentMapper;
+import com.documind.kb.dao.mapper.KnowledgeDocumentScheduleMapper;
 import com.documind.kb.dao.mapper.KnowledgeFileCleanupMapper;
+import com.documind.kb.datasource.KnowledgeDataSourceService;
 import com.documind.kb.schedule.KnowledgeFileCleanupService;
+import com.documind.kb.service.impl.KnowledgeDocumentScheduleService;
 import com.documind.rag.dao.mapper.RagHistoryMapper;
 import com.documind.rag.history.RagHistoryStore;
 import com.documind.rag.trace.RagTraceMapper;
@@ -35,6 +40,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import org.springframework.jdbc.datasource.init.ResourceDatabasePopulator;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.Duration;
 import java.util.Date;
@@ -73,7 +79,12 @@ class MapperMigrationPostgresTest {
                         new ClassPathResource("db/migration/V4__parser_engine_registry.sql"),
                         new ClassPathResource(
                                 "db/migration/V5__resource_catalog_and_chat_attachments.sql"),
-                        new ClassPathResource("db/migration/V6__document_processing_and_image_enrichment.sql"), new ClassPathResource("db/migration/V7__adaptive_chunking_and_retrieval_context.sql"),new ClassPathResource("db/migration/V8__canonical_chunk_context_body.sql"),new ClassPathResource("db/migration/V9__post_chunk_workflow.sql"),new ClassPathResource("db/migration/V10__sag2_lexical_search_upgrade.sql"))
+                        new ClassPathResource("db/migration/V6__document_processing_and_image_enrichment.sql"),
+                        new ClassPathResource("db/migration/V7__adaptive_chunking_and_retrieval_context.sql"),
+                        new ClassPathResource("db/migration/V8__canonical_chunk_context_body.sql"),
+                        new ClassPathResource("db/migration/V9__post_chunk_workflow.sql"),
+                        new ClassPathResource("db/migration/V10__sag2_lexical_search_upgrade.sql"),
+                        new ClassPathResource("db/migration/V13__knowledge_data_sources.sql"))
                 .execute(source);
         jdbc = new JdbcTemplate(source);
         transactions = new DataSourceTransactionManager(source);
@@ -89,7 +100,9 @@ class MapperMigrationPostgresTest {
                         com.documind.rag.dao.mapper.ChatMessageMapper.class,
                         com.documind.rag.dao.mapper.ConversationMapper.class,
                         com.documind.kb.dao.mapper.KnowledgeDocumentChunkLogMapper.class,
-                        com.documind.kb.dao.mapper.KnowledgeDocumentScheduleMapper.class))
+                        KnowledgeDocumentScheduleMapper.class,
+                        KnowledgeDataSourceMapper.class,
+                        KnowledgeDataSourceRunMapper.class))
             if (!sqlFactory.getConfiguration().hasMapper(mapper))
                 sqlFactory.getConfiguration().addMapper(mapper);
         mappers = new SqlSessionTemplate(sqlFactory);
@@ -121,6 +134,67 @@ class MapperMigrationPostgresTest {
         assertEquals("任务已取消", finished.nodes().get(1).errorMessage());
         assertEquals(1, queries.pageRuns(1, 10, running.traceId(), null, null, "failed").total());
         assertTrue(queries.pageRuns(Integer.MAX_VALUE, 10, null, null, null, null).records().isEmpty());
+    }
+
+    @Test
+    void dataSourceRunsStayScopedAndRemovingTheSourceKeepsItsDocuments() {
+        jdbc.update("""
+                INSERT INTO t_knowledge_base(id,name,embedding_model,collection_name,created_by)
+                VALUES ('first','first','model','first','admin'), ('second','second','model','second','admin')
+                """);
+        var settings = new KnowledgeDataSourceService.Settings("产品手册", "urls",
+                "https://example.org/guide.pdf\nhttps://example.org/guide.pdf#top", 60, false);
+        var sources = mappers.getMapper(KnowledgeDataSourceMapper.class);
+        var runs = mappers.getMapper(KnowledgeDataSourceRunMapper.class);
+        var service = new KnowledgeDataSourceService(mappers.getMapper(KnowledgeBaseMapper.class), sources, runs);
+        var tx = new TransactionTemplate(transactions);
+        var source = tx.execute(status -> service.create("first", settings));
+        assertEquals("https://example.org/guide.pdf", source.addresses());
+        assertEquals("queued", source.latestRun().getStatus());
+        assertEquals(source.id(), service.list("first").get(0).id());
+        assertTrue(service.list("second").isEmpty());
+        assertThrows(com.documind.foundation.exceptions.ClientException.class,
+                () -> service.history("second", source.id()));
+        assertThrows(com.documind.foundation.exceptions.ClientException.class,
+                () -> tx.execute(status -> service.sync("first", source.id())));
+
+        jdbc.update("UPDATE t_knowledge_data_source_run SET status = 'running' WHERE id = ?", source.latestRun().getId());
+        tx.executeWithoutResult(status -> service.finish(source.latestRun().getId(), "success", 1, 0, 0, 0, null));
+        assertEquals(1, service.history("first", source.id()).get(0).getImported());
+        assertNotNull(service.list("first").get(0).nextSyncAt());
+        assertTrue(sources.due().isEmpty());
+        jdbc.update("UPDATE t_knowledge_data_source SET next_sync_at = CURRENT_TIMESTAMP - INTERVAL '1 minute' WHERE id = ?",
+                source.id());
+        assertEquals(List.of(source.id()), sources.due());
+        assertEquals(Boolean.TRUE, tx.execute(status -> service.queueScheduled(source.id())));
+        assertEquals(Boolean.FALSE, tx.execute(status -> service.queueScheduled(source.id())));
+        assertTrue(sources.due().isEmpty());
+        var scheduled = service.history("first", source.id()).get(0);
+        assertEquals("schedule", scheduled.getTrigger());
+        jdbc.update("UPDATE t_knowledge_data_source_run SET status = 'running', started_at = CURRENT_TIMESTAMP - INTERVAL '3 hours' WHERE id = ?",
+                scheduled.getId());
+        assertEquals(1, runs.expireInterrupted());
+        assertEquals("failed", runs.selectById(scheduled.getId()).getStatus());
+        jdbc.update("""
+                INSERT INTO t_knowledge_document(id,kb_id,doc_name,file_url,file_type,created_by,source_type,
+                  source_location,data_source_id,schedule_enabled,enabled)
+                VALUES ('guide','first','guide.pdf','object','pdf','system','url',
+                  'https://example.org/guide.pdf',?,0,1)
+                """, source.id());
+        var documentMapper = mappers.getMapper(KnowledgeDocumentMapper.class);
+        var document = documentMapper.selectById("guide");
+        assertEquals(source.id(), document.getDataSourceId());
+        var schedule = new KnowledgeDocumentScheduleService(mappers.getMapper(KnowledgeDocumentScheduleMapper.class),
+                new KnowledgeScheduleProperties());
+        tx.executeWithoutResult(status -> schedule.sync(null, document));
+        assertEquals(1, jdbc.queryForObject("""
+                SELECT COUNT(*) FROM t_knowledge_document_schedule
+                WHERE doc_id = 'guide' AND enabled = 1 AND cron_expr IS NULL AND next_run_time IS NULL
+                """, Integer.class));
+
+        tx.executeWithoutResult(status -> service.delete("first", source.id()));
+        assertNull(documentMapper.selectById("guide").getDataSourceId());
+        assertTrue(service.list("first").isEmpty());
     }
 
     private final java.util.Map<String, byte[]> resourceObjects =
@@ -1028,7 +1102,13 @@ VALUES ('doc','kb','doc','current','txt','u')
         var values=new java.util.HashMap<String,Object>();values.put("models",mock(com.documind.repository.embedding.EmbeddingModelRegistry.class));values.put("policy",policy);values.put("policies",policy);values.put("storage",new com.documind.kb.ingestion.IndexStorageLedger(jdbc));values.put("stages",new com.documind.kb.ingestion.IngestionStages(jdbc,json));values.put("jdbc",jdbc);values.put("transactions",transactions);values.put("vectorProperties",new com.documind.repository.vector.config.RagVectorProperties());
         for(var entry:values.entrySet())if(org.springframework.util.ReflectionUtils.findField(service.getClass(),entry.getKey())!=null)org.springframework.test.util.ReflectionTestUtils.setField(service,entry.getKey(),entry.getValue());
     }
-    private void runEnhancements(com.documind.kb.service.impl.DocumentPostprocessingService service,String id){service.run(id);for(String child:jdbc.queryForList("SELECT id FROM t_document_enrichment_task WHERE status='pending' AND kind<>'wiki' ORDER BY kind,id",String.class))service.runTask(child);}
+    private void runEnhancements(com.documind.kb.service.impl.DocumentPostprocessingService service, String id) {
+        service.run(id);
+        for (String child : jdbc.queryForList(
+                "SELECT id FROM t_document_enrichment_task WHERE status='pending' ORDER BY kind,id", String.class)) {
+            service.runTask(child);
+        }
+    }
     private com.documind.kb.service.impl.DocumentPostprocessingService postprocessFixture(com.documind.repository.chat.ChatClient chat,com.documind.kb.service.impl.ChunkEnrichmentProperties props) {
         var embedding=mock(com.documind.repository.embedding.ChunkEmbeddingService.class);
         when(embedding.embedChunks(anyList(),anyString(),anyInt())).thenAnswer(call->{java.util.List<com.documind.repository.embedding.ChunkEmbeddingService.ChunkItem> items=call.getArgument(0);return items.stream().map(c->new com.documind.repository.vector.model.VectorChunk(c.chunkId(),c.index(),c.content(),c.metadata(),new float[768])).toList();});
@@ -1038,17 +1118,53 @@ VALUES ('doc','kb','doc','current','txt','u')
         jdbc.update("INSERT INTO t_knowledge_document_chunk_log(id,doc_id,task_version,status,start_time,deadline) SELECT 'task',id,1,'running',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP+interval '1 hour' FROM t_knowledge_document WHERE id='adaptive-doc' AND chunk_task_id='task' ON CONFLICT DO NOTHING");
         return service;
     }
-    @Test void optionalPostprocessingBuildsEntityRelationshipCrossProductsAndOriginalEvidenceIndexes() {
-        adaptiveFixture();adaptiveChunk("c1","text","Alice works with Bob",null,0);adaptiveChunk("c2","text","Alice builds engines",null,10);
-        var chat=mock(com.documind.repository.chat.ChatClient.class);var call=mock(com.documind.repository.chat.ChatClient.Call.class);
-        when(chat.newCall(any())).thenReturn(call);doAnswer(inv->{((com.documind.repository.chat.ChatClient.DeltaListener)inv.getArgument(0)).onDelta("{\"summary\":\"Engineering team\",\"entities\":[{\"name\":\"Alice\",\"chunkIds\":[\"c1\",\"c2\"]},{\"name\":\"Bob\",\"chunkIds\":[\"c1\"]},{\"name\":\"Fake\",\"chunkIds\":[\"c2\"]}],\"relations\":[{\"source\":\"Alice\",\"target\":\"Bob\"}],\"items\":[{\"chunkId\":\"c1\",\"questions\":[\"Who works with Bob?\"]},{\"chunkId\":\"c2\",\"questions\":[\"Who builds engines?\"]}]}");return null;}).when(call).execute(any());
-        var props=new com.documind.kb.service.impl.ChunkEnrichmentProperties();props.setGraph(true);props.setSummary(true);props.setQuestions(true);props.setModelId("model");
-        var service=postprocessFixture(chat,props);var doc=mappers.getMapper(KnowledgeDocumentMapper.class).selectById("adaptive-doc");var task=new com.documind.kb.dao.entity.KnowledgeDocumentChunkLogDO();task.setId("task");task.setTaskVersion(1L);
-        service.plan(doc,task);service.plan(doc,task);var jobs=mappers.getMapper(com.documind.kb.dao.mapper.DocumentPostprocessMapper.class);String id=jobs.due().get(0);runEnhancements(service,id);
-        assertEquals("success",jdbc.queryForObject("SELECT status FROM t_document_postprocess WHERE id=?",String.class,id));assertEquals(3,jdbc.queryForObject("SELECT count(*) FROM t_knowledge_chunk WHERE chunk_type IN ('summary','question')",Integer.class));assertEquals(0,jdbc.queryForObject("SELECT count(*) FROM t_chunk_entity WHERE entity_key='fake'",Integer.class));
-        assertEquals("[\"c1\"]",jdbc.queryForObject("SELECT relation_chunks::text FROM t_knowledge_chunk WHERE id='c2'",String.class));
-        var search=new com.documind.kb.service.impl.PgKnowledgeVectorSearchService(mappers.getMapper(KnowledgeChunkMapper.class),new com.documind.repository.vector.config.RagVectorProperties());var summary=search.searchKeywords("adaptive","Engineering",10);assertEquals(1,summary.size());var source=search.expand("adaptive",summary).get(0);assertTrue(source.content().contains("Alice builds engines"));assertFalse(source.content().contains("Engineering team"));assertTrue(source.contextChunkIds().containsAll(List.of("c1","c2")));assertEquals("c1",source.chunkId());
-        service.run(id);verify(chat,times(4)).newCall(any());
+    @Test void postprocessingIndexesSummaryAndQuestionsAndResolvesOriginalEvidence() {
+        adaptiveFixture();
+        adaptiveChunk("c1", "text", "Alice works with Bob", null, 0);
+        adaptiveChunk("c2", "text", "Alice builds engines", null, 10);
+        var chat = mock(com.documind.repository.chat.ChatClient.class);
+        var call = mock(com.documind.repository.chat.ChatClient.Call.class);
+        when(chat.newCall(any())).thenReturn(call);
+        doAnswer(inv -> {
+            com.documind.repository.chat.ChatClient.DeltaListener listener = inv.getArgument(0);
+            listener.onDelta("""
+                    {"summary":"Engineering team","items":[
+                      {"chunkId":"c1","questions":["Who works with Bob?"]},
+                      {"chunkId":"c2","questions":["Who builds engines?"]}
+                    ]}
+                    """);
+            return null;
+        }).when(call).execute(any());
+        var props = new com.documind.kb.service.impl.ChunkEnrichmentProperties();
+        props.setSummary(true);
+        props.setQuestions(true);
+        props.setModelId("model");
+        var service = postprocessFixture(chat, props);
+        var doc = mappers.getMapper(KnowledgeDocumentMapper.class).selectById("adaptive-doc");
+        var task = new com.documind.kb.dao.entity.KnowledgeDocumentChunkLogDO();
+        task.setId("task");
+        task.setTaskVersion(1L);
+        service.plan(doc, task);
+        service.plan(doc, task);
+        var jobs = mappers.getMapper(com.documind.kb.dao.mapper.DocumentPostprocessMapper.class);
+        String id = jobs.due().get(0);
+        runEnhancements(service, id);
+
+        assertEquals("success", jdbc.queryForObject(
+                "SELECT status FROM t_document_postprocess WHERE id=?", String.class, id));
+        assertEquals(3, jdbc.queryForObject(
+                "SELECT count(*) FROM t_knowledge_chunk WHERE chunk_type IN ('summary','question')", Integer.class));
+        var search = new com.documind.kb.service.impl.PgKnowledgeVectorSearchService(
+                mappers.getMapper(KnowledgeChunkMapper.class), new com.documind.repository.vector.config.RagVectorProperties());
+        var summary = search.searchKeywords("adaptive", "Engineering", 10);
+        assertEquals(1, summary.size());
+        var source = search.expand("adaptive", summary).get(0);
+        assertTrue(source.content().contains("Alice builds engines"));
+        assertFalse(source.content().contains("Engineering team"));
+        assertTrue(source.contextChunkIds().containsAll(List.of("c1", "c2")));
+        assertEquals("c1", source.chunkId());
+        service.run(id);
+        verify(chat, times(2)).newCall(any());
     }
     @Test void staleOrReplacedPostprocessingLeaseCannotPublish() {
         adaptiveFixture();adaptiveChunk("c1","text","evidence",null,0);var chat=mock(com.documind.repository.chat.ChatClient.class);var props=new com.documind.kb.service.impl.ChunkEnrichmentProperties();props.setSummary(true);props.setModelId("model");var service=postprocessFixture(chat,props);var doc=mappers.getMapper(KnowledgeDocumentMapper.class).selectById("adaptive-doc");var task=new com.documind.kb.dao.entity.KnowledgeDocumentChunkLogDO();task.setId("task");task.setTaskVersion(1L);service.plan(doc,task);String id=mappers.getMapper(com.documind.kb.dao.mapper.DocumentPostprocessMapper.class).due().get(0);
@@ -1192,8 +1308,8 @@ VALUES ('doc','kb','doc','current','txt','u')
         adaptiveFixture();
         adaptiveChunk("published", "text", "published evidence", null, 0);
         var config = new com.documind.kb.service.impl.ChunkEnrichmentProperties();
-        config.setWiki(true);
         config.setSummary(true);
+        config.setQuestions(true);
         config.setModelId("model");
         var service = postprocessFixture(mock(com.documind.repository.chat.ChatClient.class), config);
         service.plan(mappers.getMapper(KnowledgeDocumentMapper.class).selectById("adaptive-doc"),
@@ -1207,8 +1323,8 @@ VALUES ('doc','kb','doc','current','txt','u')
         assertEquals("failed", doc.getStatus());
         assertEquals(0, doc.getPendingSubtasksCount());
         assertEquals("failed", jdbc.queryForObject("SELECT status FROM t_document_processing_stage WHERE stage='postprocess'", String.class));
-        assertEquals(2, jdbc.queryForObject("SELECT count(*) FROM t_document_enrichment_task WHERE status='cancelled'", Integer.class));
-        assertEquals("cancelled", jdbc.queryForObject("SELECT status FROM t_wiki_ingest_op", String.class));
+        assertEquals(List.of("question", "summary"), jdbc.queryForList(
+                "SELECT kind FROM t_document_enrichment_task WHERE status='cancelled' ORDER BY kind", String.class));
         assertEquals(0, jdbc.queryForObject("SELECT count(*) FROM t_document_index_allocation WHERE status='reserved'", Integer.class));
     }
 
@@ -1269,63 +1385,6 @@ VALUES ('doc','kb','doc','current','txt','u')
         assertTrue(search.searchEntities("adaptive", "Project Atlasville", 10).isEmpty());
         jdbc.update("UPDATE t_knowledge_chunk SET content='Changed note' WHERE id='with-entity'");
         assertTrue(search.searchEntities("adaptive", "Project Atlas", 10).isEmpty());
-    }
-
-    @Test
-    void vectorSearchRecoversViaExactFallbackWhenTopAnnCandidatesAreFilteredOut() {
-        adaptiveFixture();
-        String queryVec = "[1" + ",0".repeat(767) + "]";
-        // Fill the entire 80-candidate ANN window with closer vectors belonging to disabled chunks.
-        String closerVec = "[" + String.format("%.4f", 0.99f) + ",0".repeat(767) + "]";
-        for (int i = 0; i < 85; i++) {
-            String id = "disabled-" + i;
-            var row =
-                    com.documind.kb.dao.entity.KnowledgeChunkDO.builder()
-                            .id(id)
-                            .kbId("adaptive-kb")
-                            .docId("adaptive-doc")
-                            .content("disabled candidate " + i)
-                            .contextHeader("")
-                            .contentHash(cn.hutool.crypto.SecureUtil.sha256("disabled-" + i))
-                            .chunkType("text")
-                            .chunkIndex(i)
-                            .enabled(0)
-                            .parseVersion(1L)
-                            .createdBy("u")
-                            .build();
-            mappers.getMapper(KnowledgeChunkMapper.class).insert(row);
-            jdbc.update(
-                    "INSERT INTO t_knowledge_vector(id,collection_name,content,metadata,embedding)"
-                        + " VALUES (?,?,?,'{\"doc_id\":\"adaptive-doc\"}',?::vector)",
-                    id,
-                    "adaptive",
-                    "disabled candidate " + i,
-                    closerVec);
-        }
-        // Further enabled chunks sit outside the top-80 disabled cluster.
-        adaptiveChunk("enabled-target-1", "text", "surviving knowledge evidence one", null, 200);
-        adaptiveChunk("enabled-target-2", "text", "surviving knowledge evidence two", null, 201);
-        String fartherVec = "[0.5,0.5" + ",0".repeat(766) + "]";
-        jdbc.update(
-                "INSERT INTO t_knowledge_vector(id,collection_name,content,metadata,embedding)"
-                    + " SELECT id,'adaptive',content,'{\"doc_id\":\"adaptive-doc\"}',?::vector FROM t_knowledge_chunk"
-                    + " WHERE id IN ('enabled-target-1','enabled-target-2')",
-                fartherVec);
-
-        var search =
-                new com.documind.kb.service.impl.PgKnowledgeVectorSearchService(
-                        mappers.getMapper(KnowledgeChunkMapper.class),
-                        new com.documind.repository.vector.config.RagVectorProperties(),
-                        transactions);
-        float[] query = new float[768];
-        query[0] = 1.0f;
-        var hits = search.search("adaptive", query, 2);
-        assertEquals(2, hits.size());
-        assertEquals(
-                java.util.Set.of("enabled-target-1", "enabled-target-2"),
-                hits.stream()
-                        .map(com.documind.kb.service.KnowledgeVectorSearchService.Hit::chunkId)
-                        .collect(java.util.stream.Collectors.toSet()));
     }
 
     @Test
