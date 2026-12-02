@@ -18,6 +18,7 @@ import org.springframework.transaction.annotation.Transactional;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.List;
+import java.util.Set;
 
 @Service
 @RequiredArgsConstructor
@@ -25,6 +26,7 @@ public class KnowledgeDataSourceService {
     private final KnowledgeBaseMapper knowledgeBases;
     private final KnowledgeDataSourceMapper sources;
     private final KnowledgeDataSourceRunMapper runs;
+    private final KnowledgeDataSourceReconciliation reconciliation;
 
     public List<Source> list(String kbId) {
         requireKnowledgeBase(kbId);
@@ -63,8 +65,9 @@ public class KnowledgeDataSourceService {
 
     @Transactional
     public void delete(String kbId, String id) {
-        find(kbId, id, true);
+        var source = find(kbId, id, true);
         requireIdle(id);
+        reconciliation.withdraw(source, OffsetDateTime.now(ZoneOffset.UTC));
         sources.deleteById(id);
     }
 
@@ -93,6 +96,12 @@ public class KnowledgeDataSourceService {
 
     @Transactional
     public void finish(String id, String status, int imported, int updated, int skipped, int failed, String message) {
+        finish(id, status, imported, updated, skipped, failed, message, null);
+    }
+
+    @Transactional
+    public void finish(String id, String status, int imported, int updated, int skipped, int failed, String message,
+                       Set<String> discovered) {
         var run = runs.selectById(id);
         if (run == null) return;
         var source = sources.selectOne(Wrappers.lambdaQuery(KnowledgeDataSourceDO.class)
@@ -109,6 +118,7 @@ public class KnowledgeDataSourceService {
                 .set(KnowledgeDataSourceRunDO::getFailed, failed)
                 .set(KnowledgeDataSourceRunDO::getMessage, message));
         if (finished == 1) {
+            if ("success".equals(status) && discovered != null) reconciliation.reconcile(source, discovered, now);
             sources.update(Wrappers.lambdaUpdate(KnowledgeDataSourceDO.class)
                     .eq(KnowledgeDataSourceDO::getId, source.getId())
                     .set(KnowledgeDataSourceDO::getNextSyncAt, nextSync(source, now)));

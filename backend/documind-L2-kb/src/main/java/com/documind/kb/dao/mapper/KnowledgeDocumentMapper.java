@@ -25,6 +25,10 @@ public interface KnowledgeDocumentMapper extends BaseMapper<KnowledgeDocumentDO>
         @org.apache.ibatis.annotations.Result(
                 column = "summary_profile",
                 property = "summaryProfile",
+                typeHandler = com.documind.foundation.database.JsonbTypeHandler.class),
+        @org.apache.ibatis.annotations.Result(
+                column = "published_config",
+                property = "publishedConfig",
                 typeHandler = com.documind.foundation.database.JsonbTypeHandler.class)
     })
     KnowledgeDocumentDO lockCurrent(String id);

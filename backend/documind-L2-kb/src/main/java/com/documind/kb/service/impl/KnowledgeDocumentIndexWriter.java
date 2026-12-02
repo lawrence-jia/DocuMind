@@ -2,7 +2,7 @@ package com.documind.kb.service.impl;
 
 import cn.hutool.crypto.SecureUtil;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
-import com.documind.doc.parser.DocumentExtraction;
+import com.documind.foundation.exceptions.ClientException;
 import com.documind.kb.dao.entity.*;
 import com.documind.kb.dao.mapper.*;
 import com.documind.kb.ingestion.*;
@@ -14,6 +14,7 @@ import com.documind.repository.vector.model.VectorChunk;
 import lombok.RequiredArgsConstructor;
 
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
@@ -42,17 +43,20 @@ public class KnowledgeDocumentIndexWriter {
     @Autowired private IngestionStages stages;
     @Autowired private JdbcTemplate jdbc;
     @Autowired private PlatformTransactionManager transactions;
+    @Autowired private DocumentConfigFingerprints fingerprints;
+    @Autowired private ApplicationEventPublisher events;
 
     public void process(
             KnowledgeDocumentDO doc,
             KnowledgeBaseDO kb,
             List<KnowledgeChunkDO> rows,
             KnowledgeDocumentChunkLogDO task,
-            DocumentExtraction extraction) {
+            KnowledgeDocumentExtractionService.View extraction) {
         String stage = "preprocess";
         try {
             stages.record(task, stage, "running", Map.of(), null);
             validateScope(rows, doc, kb, task);
+            var configuration = fingerprints.target(doc, kb, extraction.id());
             sanitize(rows, doc);
             var enrichment = policy.enrichment(kb);
             if (policy.vector(kb)
@@ -133,7 +137,7 @@ public class KnowledgeDocumentIndexWriter {
                             indexed.size()),
                     null);
             stage = "multimodal";
-            tx(() -> publish(doc, kb, rows, task, extraction, enrichment));
+            tx(() -> publish(doc, kb, rows, task, extraction, enrichment, configuration));
         } catch (RuntimeException failure) {
             rollback(doc.getId(), task.getTaskVersion());
             stages.record(task, stage, "failed", Map.of(), failure.getMessage());
@@ -211,12 +215,41 @@ public class KnowledgeDocumentIndexWriter {
             KnowledgeBaseDO kb,
             List<KnowledgeChunkDO> rows,
             KnowledgeDocumentChunkLogDO task,
-            DocumentExtraction extraction,
-            ChunkEnrichmentProperties enrichment) {
+            KnowledgeDocumentExtractionService.View extraction,
+            ChunkEnrichmentProperties enrichment,
+            DocumentConfigFingerprints.Snapshot configuration) {
+        KnowledgeDocumentDO predecessor = null;
+        if (doc.getSupersedesDocId() != null && Objects.equals(doc.getPublishedParseVersion(), 0L)) {
+            // Use the same order as manual governance updates and source reconciliation.
+            var locked = documentMapper.selectList(Wrappers.lambdaQuery(KnowledgeDocumentDO.class)
+                    .in(KnowledgeDocumentDO::getId, doc.getId(), doc.getSupersedesDocId())
+                    .orderByAsc(KnowledgeDocumentDO::getId).last("FOR UPDATE"));
+            predecessor = locked.stream().filter(row -> doc.getSupersedesDocId().equals(row.getId()))
+                    .findFirst().orElse(null);
+        }
         var current = check(task, kb);
         long previousVersion = current.getPublishedParseVersion();
         long version = task.getTaskVersion();
         if (previousVersion == version) throw new IllegalStateException("分块版本已发布");
+        if (task.getReprocessStage() != null && !"active".equals(current.getLifecycleStatus()))
+            throw new ClientException("文档已失效，重跑结果未发布");
+        if (previousVersion == 0 && "active".equals(current.getLifecycleStatus())
+                && current.getSupersedesDocId() != null) {
+            if (predecessor == null || !doc.getKbId().equals(predecessor.getKbId())
+                    || !"active".equals(predecessor.getLifecycleStatus())
+                    || !Integer.valueOf(1).equals(predecessor.getEnabled())
+                    || predecessor.getPublishedParseVersion() == null || predecessor.getPublishedParseVersion() <= 0
+                    || !Objects.equals(current.getSupersedesDocId(), predecessor.getId())
+                    || !Objects.equals(current.getDocFamilyId(),
+                            Objects.requireNonNullElse(predecessor.getDocFamilyId(), predecessor.getId()))) {
+                throw new ClientException("被取代文档的状态或家族已变化，新版本未发布");
+            }
+            documentMapper.update(Wrappers.lambdaUpdate(KnowledgeDocumentDO.class)
+                    .eq(KnowledgeDocumentDO::getId, predecessor.getId())
+                    .set(KnowledgeDocumentDO::getLifecycleStatus, "superseded")
+                    .set(KnowledgeDocumentDO::getUpdatedBy, current.getUpdatedBy())
+                    .set(KnowledgeDocumentDO::getUpdateTime, new Date()));
+        }
         jdbc.update(
                 "UPDATE t_knowledge_chunk SET published=TRUE WHERE doc_id=? AND parse_version=? AND deleted=0",
                 doc.getId(),
@@ -229,6 +262,11 @@ public class KnowledgeDocumentIndexWriter {
                 Wrappers.lambdaUpdate(KnowledgeDocumentDO.class)
                         .eq(KnowledgeDocumentDO::getId, doc.getId())
                         .set(KnowledgeDocumentDO::getPublishedParseVersion, version)
+                        .set(KnowledgeDocumentDO::getParseFingerprint, configuration.parse())
+                        .set(KnowledgeDocumentDO::getChunkFingerprint, configuration.chunk())
+                        .set(KnowledgeDocumentDO::getIndexFingerprint, configuration.index())
+                        .set(KnowledgeDocumentDO::getPublishedConfig, configuration.config(),
+                                "typeHandler=com.documind.foundation.database.JsonbTypeHandler")
                         .set(KnowledgeDocumentDO::getFileUrl, doc.getFileUrl())
                         .set(KnowledgeDocumentDO::getDocName, doc.getDocName())
                         .set(KnowledgeDocumentDO::getFileType, doc.getFileType())
@@ -267,7 +305,7 @@ public class KnowledgeDocumentIndexWriter {
         taskService.publishSource(task, doc);
         taskService.recordProgress(task);
         stages.record(task, "multimodal", "running", Map.of(), null);
-        boolean pending = images.plan(doc, task, rows, extraction);
+        boolean pending = images.plan(doc, task, rows, extraction.document());
         if (pending) {
             jdbc.update(
                     "UPDATE t_knowledge_document_chunk_log SET deadline=GREATEST(deadline,CURRENT_TIMESTAMP+interval '6 hours') WHERE id=?",
@@ -276,6 +314,7 @@ public class KnowledgeDocumentIndexWriter {
             stages.record(task, "multimodal", "skipped", Map.of("images", 0), null);
             postprocessing.plan(doc, task);
         }
+        events.publishEvent(new KnowledgeDocumentServiceImpl.DocumentGovernanceChanged(kb.getCollectionName()));
     }
 
     private String modelSignature(String model) {

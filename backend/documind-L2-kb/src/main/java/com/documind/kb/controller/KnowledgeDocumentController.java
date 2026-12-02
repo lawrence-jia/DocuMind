@@ -1,5 +1,7 @@
 package com.documind.kb.controller;
 
+import cn.dev33.satoken.stp.StpUtil;
+
 import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.documind.foundation.dto.Result;
@@ -110,6 +112,20 @@ public class KnowledgeDocumentController {
     public Result<Void> startChunk(@PathVariable("doc-id") String docId) {
         documentService.startChunk(docId);
         return Results.success();
+    }
+
+    @GetMapping("/knowledge-base/{kbId}/docs/stale")
+    public Result<java.util.List<KnowledgeDocumentService.StaleDocument>> staleDocuments(
+            @PathVariable String kbId, @RequestParam(required = false) String stage) {
+        StpUtil.checkRole("admin");
+        return Results.success(documentService.staleDocuments(kbId, stage));
+    }
+
+    @PostMapping("/knowledge-base/docs/{docId}/reprocess")
+    public Result<KnowledgeDocumentService.ReprocessTask> reprocess(
+            @PathVariable String docId, @RequestParam(required = false) String stage) {
+        StpUtil.checkRole("admin");
+        return Results.success(documentService.reprocess(docId, stage));
     }
 
     /**

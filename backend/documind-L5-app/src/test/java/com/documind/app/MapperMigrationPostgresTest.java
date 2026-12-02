@@ -100,7 +100,8 @@ class MapperMigrationPostgresTest {
                         new ClassPathResource("db/migration/V13__knowledge_data_sources.sql"),
                         new ClassPathResource("db/migration/V14__search_feedback_index.sql"),
                         new ClassPathResource("db/migration/V15__document_serving_version_and_p0_governance.sql"),
-                        new ClassPathResource("db/migration/V16__document_governance_metadata.sql"))
+                        new ClassPathResource("db/migration/V16__document_governance_metadata.sql"),
+                        new ClassPathResource("db/migration/V17__config_fingerprints_and_reconciliation.sql"))
                 .execute(source);
         jdbc = new JdbcTemplate(source);
         transactions = new DataSourceTransactionManager(source);
@@ -256,6 +257,11 @@ VALUES ('a','k','d',0,'📦cache','u',0,6,NULL,1), ('b','k','d',1,'che72','u',3,
                 2, jdbc.queryForObject("SELECT count(*) FROM t_wiki_page_source", Integer.class));
         assertEquals(
                 1, jdbc.queryForObject("SELECT count(*) FROM t_wiki_page_revision", Integer.class));
+        jdbc.update("UPDATE t_knowledge_document SET lifecycle_status='archived' WHERE id='e'");
+        assertTrue(service.search("k", "offline", List.of(Kind.wiki), null, 5).isEmpty());
+        assertEquals(Boolean.TRUE, jdbc.queryForObject("SELECT dirty FROM t_wiki_page", Boolean.class));
+        jdbc.update("UPDATE t_knowledge_document SET lifecycle_status='active' WHERE id='e'");
+        jdbc.update("UPDATE t_wiki_page SET dirty=false");
         jdbc.update("UPDATE t_knowledge_chunk SET content='other' WHERE id='c'");
         assertTrue(service.search("k", "offline", List.of(Kind.wiki), null, 5).isEmpty());
         assertEquals(
@@ -276,7 +282,11 @@ VALUES ('a','k','d',0,'📦cache','u',0,6,NULL,1), ('b','k','d',1,'che72','u',3,
                 "https://example.org/guide.pdf\nhttps://example.org/guide.pdf#top", 60, false);
         var sources = mappers.getMapper(KnowledgeDataSourceMapper.class);
         var runs = mappers.getMapper(KnowledgeDataSourceRunMapper.class);
-        var service = new KnowledgeDataSourceService(mappers.getMapper(KnowledgeBaseMapper.class), sources, runs);
+        var bases = mappers.getMapper(KnowledgeBaseMapper.class);
+        var service = new KnowledgeDataSourceService(bases, sources, runs,
+                new com.documind.kb.datasource.KnowledgeDataSourceReconciliation(
+                        mappers.getMapper(KnowledgeDocumentMapper.class), bases,
+                        mock(org.springframework.context.ApplicationEventPublisher.class)));
         var tx = new TransactionTemplate(transactions);
         var source = tx.execute(status -> service.create("first", settings));
         assertEquals("https://example.org/guide.pdf", source.addresses());
@@ -323,7 +333,10 @@ VALUES ('a','k','d',0,'📦cache','u',0,6,NULL,1), ('b','k','d',1,'che72','u',3,
                 """, Integer.class));
 
         tx.executeWithoutResult(status -> service.delete("first", source.id()));
-        assertNull(documentMapper.selectById("guide").getDataSourceId());
+        var archived = documentMapper.selectById("guide");
+        assertNull(archived.getDataSourceId());
+        assertEquals("archived", archived.getLifecycleStatus());
+        assertNotNull(archived.getMissingSince());
         assertTrue(service.list("first").isEmpty());
     }
 
@@ -552,7 +565,7 @@ VALUES ('a','k','d',0,'📦cache','u',0,6,NULL,1), ('b','k','d',1,'che72','u',3,
             wirePipeline(writer,pipelineConfig);org.springframework.test.util.ReflectionTestUtils.setField(writer,"postprocessing",post);
             claim.document().setFileHash(sourceHash);
             org.springframework.test.util.ReflectionTestUtils.setField(writer, "embeddings", embedding);
-            writer.process(claim.document(), baseMapper.selectById("kb"), List.of(parent), claim.task(), result.document());
+            writer.process(claim.document(), baseMapper.selectById("kb"), List.of(parent), claim.task(), result);
             assertEquals("running",documents.selectById("doc").getStatus());
             assertEquals(1,jdbc.queryForObject("SELECT count(*) FROM t_knowledge_chunk WHERE deleted=0",Integer.class));
             var job=jobMapper.forDocument("doc").get(0);assertEquals("pending",job.getStatus());
@@ -1281,6 +1294,20 @@ VALUES ('doc','kb','doc','current','txt','u')
         when(registry.resolve("model")).thenReturn(
                 new com.documind.repository.embedding.EmbeddingModelRegistry.ResolvedModel(candidate, client));
         var values=new java.util.HashMap<String,Object>();values.put("models",registry);values.put("policy",policy);values.put("policies",policy);values.put("storage",new com.documind.kb.ingestion.IndexStorageLedger(jdbc));values.put("stages",new com.documind.kb.ingestion.IngestionStages(jdbc,json));values.put("jdbc",jdbc);values.put("transactions",transactions);values.put("vectorProperties",new com.documind.repository.vector.config.RagVectorProperties());
+        if (service instanceof com.documind.kb.service.impl.KnowledgeDocumentIndexWriter) {
+            var parser = mock(com.documind.doc.parser.DocumentExtractor.class);
+            when(parser.normalizeEngine(any())).thenReturn("auto");
+            when(parser.normalizeConfig(any())).thenReturn("{}");
+            when(parser.cacheIdentity()).thenReturn("test-v1");
+            var bases = mappers.getMapper(KnowledgeBaseMapper.class);
+            var extraction = new com.documind.kb.service.impl.KnowledgeDocumentExtractionService(
+                    mappers.getMapper(KnowledgeDocumentMapper.class), bases,
+                    mappers.getMapper(com.documind.kb.dao.mapper.KnowledgeDocumentExtractionMapper.class),
+                    mock(FileStorageService.class), parser, json, processor(), catalog(), transactions);
+            values.put("fingerprints", new com.documind.kb.service.impl.DocumentConfigFingerprints(extraction,
+                    new com.documind.doc.chunk.blockaware.DocumentChunkingService(json), policy, json, bases, registry));
+            values.put("events", mock(org.springframework.context.ApplicationEventPublisher.class));
+        }
         for(var entry:values.entrySet())if(org.springframework.util.ReflectionUtils.findField(service.getClass(),entry.getKey())!=null)org.springframework.test.util.ReflectionTestUtils.setField(service,entry.getKey(),entry.getValue());
     }
     private void runEnhancements(com.documind.kb.service.impl.DocumentPostprocessingService service, String id) {
@@ -1401,7 +1428,7 @@ VALUES ('doc','kb','doc','current','txt','u')
         var writer=new com.documind.kb.service.impl.KnowledgeDocumentIndexWriter(docs,mappers.getMapper(KnowledgeChunkMapper.class),new com.documind.repository.vector.pg.PgVectorStoreService(jdbc,new com.fasterxml.jackson.databind.ObjectMapper()),tasks,bases,mock(com.documind.kb.multimodal.ImageEnrichmentService.class));
         var cfg=new com.documind.kb.service.impl.ChunkEnrichmentProperties();wirePipeline(writer,cfg);org.springframework.test.util.ReflectionTestUtils.setField(writer,"embeddings",embedding);org.springframework.test.util.ReflectionTestUtils.setField(writer,"postprocessing",postprocessFixture(mock(com.documind.repository.chat.ChatClient.class),cfg));jdbc.update("UPDATE t_knowledge_document SET status='running' WHERE id='adaptive-doc'");return writer;
     }
-    private void executePipeline(com.documind.kb.service.impl.KnowledgeDocumentIndexWriter writer,List<com.documind.kb.dao.entity.KnowledgeChunkDO> rows){for(var row:rows)jdbc.update("DELETE FROM t_knowledge_chunk WHERE id=?",row.getId());writer.process(mappers.getMapper(KnowledgeDocumentMapper.class).selectById("adaptive-doc"),mappers.getMapper(KnowledgeBaseMapper.class).selectById("adaptive-kb"),rows,mappers.getMapper(com.documind.kb.dao.mapper.KnowledgeDocumentChunkLogMapper.class).selectById("task"),new com.documind.doc.parser.DocumentExtraction("source","simple",java.util.Map.of(),List.of(),List.of()));}
+    private void executePipeline(com.documind.kb.service.impl.KnowledgeDocumentIndexWriter writer,List<com.documind.kb.dao.entity.KnowledgeChunkDO> rows){for(var row:rows)jdbc.update("DELETE FROM t_knowledge_chunk WHERE id=?",row.getId());writer.process(mappers.getMapper(KnowledgeDocumentMapper.class).selectById("adaptive-doc"),mappers.getMapper(KnowledgeBaseMapper.class).selectById("adaptive-kb"),rows,mappers.getMapper(com.documind.kb.dao.mapper.KnowledgeDocumentChunkLogMapper.class).selectById("task"),new com.documind.kb.service.impl.KnowledgeDocumentExtractionService.View(null, new com.documind.doc.parser.DocumentExtraction("source","simple",java.util.Map.of(),List.of(),List.of())));}
     @Test void sourceChunksAreDurableBeforeEach200ItemEmbeddingWindowAndParentsAreNeverIndexed(){
         adaptiveFixture();var rows=new java.util.ArrayList<com.documind.kb.dao.entity.KnowledgeChunkDO>();rows.add(adaptiveChunk("large-parent","parent_text","parent source",null,0));for(int i=0;i<401;i++)rows.add(adaptiveChunk("window-"+i,"text","source "+i,"large-parent",i));
         var embedding=mock(com.documind.repository.embedding.ChunkEmbeddingService.class);var sizes=new java.util.ArrayList<Integer>();

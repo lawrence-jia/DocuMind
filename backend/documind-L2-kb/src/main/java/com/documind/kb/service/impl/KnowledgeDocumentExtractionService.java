@@ -1,5 +1,6 @@
 package com.documind.kb.service.impl;
 
+import cn.hutool.crypto.SecureUtil;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.documind.doc.parser.DocumentExtraction;
 import com.documind.doc.parser.DocumentExtractor;
@@ -18,8 +19,6 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
-import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
 import java.util.*;
 
 /** Extraction cache is keyed by immutable source and parser options, independently of indexing. */
@@ -41,41 +40,63 @@ public class KnowledgeDocumentExtractionService {
 
     public record View(String id, DocumentExtraction document) {}
 
+    record ParseInputs(String sourceKey, String fileType, String engine, String config,
+                       String cacheIdentity, boolean deferImageOcr) {
+        String cacheKey() {
+            return sourceKey + "\n" + fileType + "\n" + engine + "\n" + config + "\n"
+                    + cacheIdentity + ":resource-catalog-v2-image-tasks:" + deferImageOcr;
+        }
+
+        String fingerprint() {
+            return SecureUtil.sha256(cacheKey());
+        }
+    }
+
+    ParseInputs inputs(KnowledgeDocumentDO document) {
+        String sourceKey = document.getFileHash() == null
+                ? SecureUtil.sha256(document.getFileUrl()) : document.getFileHash();
+        return new ParseInputs(sourceKey, document.getFileType(),
+                extractor.normalizeEngine(document.getParserEngine()),
+                extractor.normalizeConfig(document.getParserConfig()), extractor.cacheIdentity(),
+                deferImageOcr);
+    }
+
+    View publishedExtraction(KnowledgeDocumentDO document) {
+        if (document.getPublishedConfig() == null) return null;
+        try {
+            String id = json.readTree(document.getPublishedConfig()).path("extractionId").asText(null);
+            if (id == null) return null;
+            var row = extractions.selectById(id);
+            return row != null && document.getId().equals(row.getDocId())
+                    ? new View(id, decode(row.getResultJson())) : null;
+        } catch (com.fasterxml.jackson.core.JsonProcessingException e) {
+            throw new IllegalStateException("无法读取已发布的解析配置", e);
+        }
+    }
+
     public View extract(KnowledgeDocumentDO document, boolean force) {
         if (bases.selectById(document.getKbId()) == null) throw new ClientException("知识库不存在");
-        String engine = extractor.normalizeEngine(document.getParserEngine());
-        String config = extractor.normalizeConfig(document.getParserConfig());
-        String sourceKey =
-                document.getFileHash() == null
-                        ? hash(document.getFileUrl())
-                        : document.getFileHash();
-        String id =
-                hash(
-                        document.getId()
-                                + "\n"
-                                + sourceKey
-                                + "\n"
-                                + document.getFileType()
-                                + "\n"
-                                + engine
-                                + "\n"
-                                + config
-                                + "\n"
-                                + extractor.cacheIdentity()
-                                + ":resource-catalog-v2-image-tasks:"+deferImageOcr);
+        var inputs = inputs(document);
+        String id = SecureUtil.sha256(document.getId() + "\n" + inputs.cacheKey());
         if (!force) {
+            if (inputs.fingerprint().equals(document.getParseFingerprint())) {
+                var published = publishedExtraction(document);
+                if (published != null) return published;
+            }
             var cached = extractions.selectById(id);
             if (cached != null) return new View(id, decode(cached.getResultJson()));
         }
+        // A forced parse must never overwrite the extraction used by the serving version.
+        String resultId = force ? SecureUtil.sha256(id + "\n" + UUID.randomUUID()) : id;
         DocumentExtraction extracted;
         try (var input = storage.openStream(document.getFileUrl())) {
             String name = document.getDocName();
             if (com.documind.foundation.file.FileFormats.TEXT.contains(document.getFileType())
                     && !com.documind.foundation.file.FileFormats.extension(name)
                             .equals(document.getFileType())) name += "." + document.getFileType();
-            if(deferImageOcr && "pdf".equals(document.getFileType()) && !"enhanced".equals(engine))
-                extracted=extractor.extract(input,name,engine,config,true);
-            else extracted=extractor.extract(input,name,engine,config);
+            if (inputs.deferImageOcr() && "pdf".equals(inputs.fileType()) && !"enhanced".equals(inputs.engine()))
+                extracted = extractor.extract(input, name, inputs.engine(), inputs.config(), true);
+            else extracted = extractor.extract(input, name, inputs.engine(), inputs.config());
         } catch (RuntimeException e) {
             throw e;
         } catch (Exception e) {
@@ -113,9 +134,9 @@ public class KnowledgeDocumentExtractionService {
                         result.assets());
         var persistedAssets = extracted.assets();
         var row = new KnowledgeDocumentExtractionDO();
-        row.setId(id);
+        row.setId(resultId);
         row.setDocId(document.getId());
-        row.setSourceKey(sourceKey);
+        row.setSourceKey(inputs.sourceKey());
         try {
             row.setResultJson(json.writeValueAsString(result));
         } catch (Exception e) {
@@ -150,7 +171,7 @@ public class KnowledgeDocumentExtractionService {
                                     publishedDocument,
                                     "knowledge_document",
                                     document.getId(),
-                                    id,
+                                    resultId,
                                     null);
                             extractions.saveResult(row);
                             var saved = new HashSet<String>();
@@ -161,9 +182,9 @@ public class KnowledgeDocumentExtractionService {
                                                         com.documind.repository.resource
                                                                 .ResourceCatalog.SCHEME))
                                     extractions.saveResourceAsset(
-                                            id, asset.id(), asset.mimeType(), asset.originalRef());
+                                            resultId, asset.id(), asset.mimeType(), asset.originalRef());
                         });
-        return new View(id, result);
+        return new View(resultId, result);
     }
 
     public KnowledgeDocumentExtractionMapper.AssetRow asset(
@@ -191,14 +212,4 @@ public class KnowledgeDocumentExtractionService {
         }
     }
 
-    private static String hash(String value) {
-        try {
-            return HexFormat.of()
-                    .formatHex(
-                            MessageDigest.getInstance("SHA-256")
-                                    .digest(value.getBytes(StandardCharsets.UTF_8)));
-        } catch (Exception e) {
-            throw new IllegalStateException(e);
-        }
-    }
 }

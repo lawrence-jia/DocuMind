@@ -7,6 +7,8 @@ public class KnowledgeDocumentUploadDTO {
 
     private String parserEngine;
     private String parserConfig;
+    private String docFamilyId;
+    private String supersedesDocId;
 
     /**
      * 来源类型：file / url

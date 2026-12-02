@@ -26,6 +26,7 @@ public class KnowledgeDocumentChunkEvent implements Serializable {
     private String docId;
     private String taskId;
     private Long taskVersion;
+    private String reprocessStage;
 
     /**
      * 知识库 ID

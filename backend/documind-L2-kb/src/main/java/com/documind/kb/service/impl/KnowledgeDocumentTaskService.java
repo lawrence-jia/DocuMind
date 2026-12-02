@@ -90,6 +90,7 @@ public class KnowledgeDocumentTaskService {
                         .docId(document.getId())
                         .taskVersion(event.getTaskVersion())
                         .status("pending")
+                        .reprocessStage(event.getReprocessStage())
                         .processMode(document.getProcessMode())
                         .chunkStrategy(document.getChunkStrategy())
                         .chunkCount(0)

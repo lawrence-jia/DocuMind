@@ -24,6 +24,18 @@ public class KnowledgeDocumentVO {
     private String docName;
 
     private Long publishedParseVersion;
+    private String parseFingerprint;
+    private String chunkFingerprint;
+    private String indexFingerprint;
+    private String publishedConfig;
+    private OffsetDateTime missingSince;
+    private String duplicateOfDocId;
+
+    public String getReconciliationStatus() {
+        if (missingSince == null) return null;
+        if ("archived".equals(lifecycleStatus)) return "archived";
+        return "active".equals(lifecycleStatus) ? "missing_pending" : null;
+    }
     private String docFamilyId;
     private String versionLabel;
     private String supersedesDocId;

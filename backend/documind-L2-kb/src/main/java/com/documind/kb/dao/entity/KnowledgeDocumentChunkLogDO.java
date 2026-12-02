@@ -43,6 +43,7 @@ public class KnowledgeDocumentChunkLogDO {
     private String status;
     /** validate / extract / chunk / embed / persist。 */
     private String stage;
+    private String reprocessStage;
 
     /**
      * 处理模式：chunk / pipeline

@@ -15,7 +15,9 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 
 import org.junit.jupiter.api.Test;
 import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.SimpleTransactionStatus;
 
+import java.io.ByteArrayInputStream;
 import java.util.List;
 import java.util.Map;
 
@@ -119,5 +121,47 @@ class KnowledgeDocumentExtractionServiceTest {
         assertEquals("cached OCR 12345", service.extract(doc, false).document().markdown());
         verifyNoInteractions(storage, documents);
         verify(extractor, never()).extract(any(), any(), any(), any());
+    }
+
+    @Test
+    void forcedReparseUsesACandidateWithoutReplacingThePublishedExtraction() throws Exception {
+        var documents = mock(KnowledgeDocumentMapper.class);
+        var bases = mock(com.documind.kb.dao.mapper.KnowledgeBaseMapper.class);
+        var base = com.documind.kb.dao.entity.KnowledgeBaseDO.builder().id("kb").build();
+        var cache = mock(KnowledgeDocumentExtractionMapper.class);
+        var storage = mock(FileStorageService.class);
+        var extractor = mock(DocumentExtractor.class);
+        var processor = mock(ResourceExtractionProcessor.class);
+        var transactions = mock(PlatformTransactionManager.class);
+        var json = new ObjectMapper();
+        var service = new KnowledgeDocumentExtractionService(documents, bases, cache, storage, extractor,
+                json, processor, mock(com.documind.repository.resource.ResourceCatalog.class), transactions);
+        var doc = KnowledgeDocumentDO.builder()
+                .id("doc").kbId("kb").fileUrl("source").docName("doc.txt").fileType("txt")
+                .publishedConfig("{\"extractionId\":\"previous\"}").build();
+        when(extractor.normalizeEngine(any())).thenReturn("auto");
+        when(extractor.normalizeConfig(any())).thenReturn("{}");
+        when(extractor.cacheIdentity()).thenReturn("service-v1");
+        doc.setParseFingerprint(service.inputs(doc).fingerprint());
+        var previous = new KnowledgeDocumentExtractionDO();
+        previous.setDocId("doc");
+        previous.setResultJson(json.writeValueAsString(new DocumentExtraction(
+                "published", "builtin", Map.of(), List.of(), List.of())));
+        when(cache.selectById("previous")).thenReturn(previous);
+        var candidate = new DocumentExtraction("candidate", "builtin", Map.of(), List.of(), List.of());
+        when(bases.selectById("kb")).thenReturn(base);
+        when(bases.selectOne(any())).thenReturn(base);
+        when(documents.selectOne(any())).thenReturn(doc);
+        when(transactions.getTransaction(any())).thenReturn(new SimpleTransactionStatus());
+        when(storage.openStream("source")).thenReturn(new ByteArrayInputStream(new byte[0]));
+        when(extractor.extract(any(), eq("doc.txt"), eq("auto"), eq("{}"))).thenReturn(candidate);
+        when(processor.prepare(candidate, "kb:kb", false)).thenReturn(candidate);
+
+        var forced = service.extract(doc, true);
+
+        assertNotEquals("previous", forced.id());
+        assertEquals("candidate", forced.document().markdown());
+        assertEquals("published", service.extract(doc, false).document().markdown());
+        verify(cache).saveResult(argThat(row -> forced.id().equals(row.getId())));
     }
 }

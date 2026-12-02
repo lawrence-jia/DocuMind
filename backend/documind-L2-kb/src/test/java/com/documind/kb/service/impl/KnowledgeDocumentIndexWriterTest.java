@@ -63,8 +63,10 @@ class KnowledgeDocumentIndexWriterTest {
             .id("kb").embeddingModel("model").collectionName("space").build();
     private final KnowledgeDocumentChunkLogDO task = KnowledgeDocumentChunkLogDO.builder()
             .id("task").docId("doc").taskVersion(2L).build();
-    private final DocumentExtraction extraction =
-            new DocumentExtraction("body", "test", Map.of(), List.of(), List.of());
+    private final KnowledgeDocumentExtractionService.View extraction = new KnowledgeDocumentExtractionService.View(
+            "extraction", new DocumentExtraction("body", "test", Map.of(), List.of(), List.of()));
+    private final org.springframework.context.ApplicationEventPublisher events =
+            mock(org.springframework.context.ApplicationEventPublisher.class);
 
     @BeforeAll
     static void initializeDocumentMapping() {
@@ -95,7 +97,8 @@ class KnowledgeDocumentIndexWriterTest {
         ReflectionTestUtils.setField(writer, "transactions", tx);
         ReflectionTestUtils.setField(writer, "jdbc", jdbc);
         ReflectionTestUtils.setField(writer, "vectorProperties", config);
-        ReflectionTestUtils.setField(writer, "policy", new IngestionPolicy(new ChunkEnrichmentProperties(), json));
+        var policy = new IngestionPolicy(new ChunkEnrichmentProperties(), json);
+        ReflectionTestUtils.setField(writer, "policy", policy);
         ReflectionTestUtils.setField(writer, "storage", new IndexStorageLedger(jdbc));
         ReflectionTestUtils.setField(writer, "stages", new IngestionStages(jdbc, json));
         var registry = mock(EmbeddingModelRegistry.class);
@@ -106,6 +109,12 @@ class KnowledgeDocumentIndexWriterTest {
         when(client.provider()).thenReturn("ollama");
         when(registry.resolve("model")).thenReturn(new EmbeddingModelRegistry.ResolvedModel(candidate, client));
         ReflectionTestUtils.setField(writer, "models", registry);
+        var extractions = mock(KnowledgeDocumentExtractionService.class);
+        when(extractions.inputs(any())).thenReturn(new KnowledgeDocumentExtractionService.ParseInputs(
+                "source", "txt", "auto", "{}", "test", false));
+        ReflectionTestUtils.setField(writer, "fingerprints", new DocumentConfigFingerprints(extractions,
+                new com.documind.doc.chunk.blockaware.DocumentChunkingService(json), policy, json, bases, registry));
+        ReflectionTestUtils.setField(writer, "events", events);
         ReflectionTestUtils.setField(writer, "embeddings", new ChunkEmbeddingService(model));
         ReflectionTestUtils.setField(writer, "postprocessing", post);
     }
@@ -143,6 +152,35 @@ class KnowledgeDocumentIndexWriterTest {
         assertEquals("工作区索引存储配额不足", error.getMessage());
         verifyNoInteractions(chunks, vectors, documents, model, post, images);
         verify(jdbc, never()).update(contains("DELETE FROM t_document_index_allocation WHERE doc_id=?"), eq("doc"), eq(1L));
+    }
+
+    @Test
+    void replacementPublishesItsFingerprintsTogetherWithPredecessorRetirement() {
+        doc.setPublishedParseVersion(0L);
+        doc.setLifecycleStatus("active");
+        doc.setDocFamilyId("family");
+        doc.setSupersedesDocId("prior");
+        var prior = KnowledgeDocumentDO.builder().id("prior").kbId("kb").lifecycleStatus("active")
+                .enabled(1).publishedParseVersion(1L).docFamilyId("family").build();
+        when(documents.selectList(any())).thenReturn(List.of(doc, prior));
+
+        writer.process(doc, kb, List.of(chunk("new", "replacement body", "", 0)), task, extraction);
+
+        @SuppressWarnings("unchecked")
+        var writes = org.mockito.ArgumentCaptor
+                .<com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper<KnowledgeDocumentDO>>captor();
+        var ordered = inOrder(documents, events);
+        ordered.verify(documents, times(2)).update(writes.capture());
+        var publication = writes.getAllValues().get(1);
+        for (String column : List.of("published_parse_version", "parse_fingerprint", "chunk_fingerprint",
+                "index_fingerprint", "published_config"))
+            assertTrue(publication.getSqlSet().contains(column), column);
+        assertTrue(publication.getParamNameValuePairs().values().stream()
+                .anyMatch(value -> value instanceof String text && text.contains("\"extractionId\":\"extraction\"")));
+        var retirement = writes.getAllValues().get(0);
+        assertTrue(retirement.getSqlSet().contains("lifecycle_status"));
+        assertTrue(retirement.getParamNameValuePairs().containsValue("superseded"));
+        ordered.verify(events).publishEvent(new KnowledgeDocumentServiceImpl.DocumentGovernanceChanged("space"));
     }
 
     @Test

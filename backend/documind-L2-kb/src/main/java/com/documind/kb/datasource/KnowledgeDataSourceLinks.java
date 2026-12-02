@@ -45,7 +45,9 @@ class KnowledgeDataSourceLinks {
         }
         var links = new LinkedHashSet<String>();
         if ("rss".equals(root.getLocalName())) {
-            children(root, "channel").stream().flatMap(channel -> children(channel, "item").stream())
+            var channels = children(root, "channel");
+            if (channels.isEmpty()) throw new ClientException("RSS 订阅源缺少频道");
+            channels.stream().flatMap(channel -> children(channel, "item").stream())
                     .flatMap(item -> children(item, "link").stream().limit(1))
                     .forEach(link -> add(links, base, link.getTextContent()));
         } else if ("feed".equals(root.getLocalName())) {
@@ -58,7 +60,7 @@ class KnowledgeDataSourceLinks {
         } else {
             throw new ClientException("地址返回的内容不是 RSS 或 Atom 订阅源");
         }
-        return links.stream().limit(MAX_LINKS).toList();
+        return List.copyOf(links);
     }
 
     private static List<Element> children(Element parent, String name) {

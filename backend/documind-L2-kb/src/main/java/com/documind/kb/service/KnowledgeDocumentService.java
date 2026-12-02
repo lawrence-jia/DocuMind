@@ -27,6 +27,15 @@ public interface KnowledgeDocumentService {
 
     KnowledgeDocumentVO importFromDataSource(String kbId, String dataSourceId, String url);
 
+    KnowledgeDocumentVO importFromDataSource(String kbId, String dataSourceId, KnowledgeDocumentUploadDTO request);
+
+    record StaleDocument(String docId, String docName, String stage) {}
+    record ReprocessTask(String taskId, String stage) {}
+
+    List<StaleDocument> staleDocuments(String kbId, String stage);
+
+    ReprocessTask reprocess(String docId, String stage);
+
     /**
      * 发送 MQ 异步分块任务
      */

@@ -120,6 +120,13 @@ public class KnowledgeDocumentDO {
     /** 当前对外服务的分块版本。 */
     private Long publishedParseVersion;
 
+    private String parseFingerprint;
+    private String chunkFingerprint;
+    private String indexFingerprint;
+    @TableField(typeHandler = JsonbTypeHandler.class)
+    private String publishedConfig;
+    private OffsetDateTime missingSince;
+
     private String docFamilyId;
     private String versionLabel;
     private String supersedesDocId;

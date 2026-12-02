@@ -51,6 +51,7 @@ import org.springframework.web.multipart.MultipartFile;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.core.type.TypeReference;
 
 import java.security.DigestInputStream;
 import java.security.MessageDigest;
@@ -67,11 +68,13 @@ public class KnowledgeDocumentServiceImpl implements KnowledgeDocumentService {
     private static final String CHUNK_MODE = "chunk";
     private static final Set<String> LIFECYCLE_STATUSES =
             Set.of("draft", "active", "superseded", "archived");
+    private static final List<String> REPROCESS_STAGES = List.of("parse", "chunk", "index");
 
     private final BizChangeLogContext audit;
 
     private final KnowledgeBaseMapper knowledgeBaseMapper;
     private final KnowledgeDocumentMapper documentMapper;
+    private final KnowledgeChunkMapper knowledgeChunkMapper;
     private final KnowledgeDocumentChunkLogMapper chunkLogMapper;
     private final KnowledgeDocumentScheduleMapper scheduleMapper;
     private final FileStorageService fileStorageService;
@@ -80,6 +83,7 @@ public class KnowledgeDocumentServiceImpl implements KnowledgeDocumentService {
     private final KnowledgeChunkService chunkService;
     private final DocumentExtractor documentExtractor;
     private final KnowledgeDocumentExtractionService extractionService;
+    private final DocumentConfigFingerprints fingerprints;
     private final DocumentPostprocessingService postprocessing;
     private final ObjectMapper json;
     private final DocumentChunkingService documentChunkingService;
@@ -112,6 +116,13 @@ public class KnowledgeDocumentServiceImpl implements KnowledgeDocumentService {
         var request = new KnowledgeDocumentUploadDTO();
         request.setSourceType("url");
         request.setSourceLocation(url);
+        return importFromDataSource(kbId, dataSourceId, request);
+    }
+
+    @Override
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
+    public KnowledgeDocumentVO importFromDataSource(String kbId, String dataSourceId, KnowledgeDocumentUploadDTO request) {
+        if (!"url".equals(request.getSourceType())) throw new ClientException("数据源导入需要 URL");
         return upload(kbId, request, null, dataSourceId);
     }
 
@@ -135,6 +146,8 @@ public class KnowledgeDocumentServiceImpl implements KnowledgeDocumentService {
         if (sourceType == SourceType.FILE && (file == null || file.isEmpty())) throw new ClientException("上传文件不能为空");
         String parserEngine = documentExtractor.normalizeEngine(requestParam.getParserEngine());
         String parserConfig = documentExtractor.normalizeConfig(requestParam.getParserConfig());
+        String family = governanceText(requestParam.getDocFamilyId());
+        String supersedes = governanceText(requestParam.getSupersedesDocId());
         String docId = IdUtil.getSnowflakeNextIdStr();
         String key = fileCleanup.stageUpload(docId, kbDO.getCollectionName());
         try {
@@ -145,7 +158,8 @@ public class KnowledgeDocumentServiceImpl implements KnowledgeDocumentService {
             String normalizedFileType = normalizeFileType(stored.getOriginalFilename(), rawType);
 
             KnowledgeDocumentDO documentDO = KnowledgeDocumentDO.builder()
-                    .id(docId).kbId(kbId).docFamilyId(docId).lifecycleStatus("active").authorityTier(2)
+                    .id(docId).kbId(kbId).docFamilyId(family == null ? docId : family)
+                    .supersedesDocId(supersedes).lifecycleStatus("active").authorityTier(2)
                     .parserEngine(parserEngine).parserConfig(parserConfig)
                     .docName(stored.getOriginalFilename())
                     .enabled(1)
@@ -165,18 +179,38 @@ public class KnowledgeDocumentServiceImpl implements KnowledgeDocumentService {
 
             // 4. 元数据落库与发布：与知识库删除操作互斥（FOR UPDATE），成功后确认文件正式生效
             var event=taskService.prepare(documentDO,operator);
+            var result = toVO(documentDO);
             messageQueueProducer.sendInTransaction(chunkTopic,event.getTaskId(),"上传并处理文档",event,arg ->
             new TransactionTemplate(transactions).executeWithoutResult(status -> {
+                if (supersedes != null) {
+                    var predecessor = documentMapper.lockCurrent(supersedes);
+                    if (predecessor == null || !kbId.equals(predecessor.getKbId()) || !isPublishedActive(predecessor)) {
+                        throw new ClientException("被取代文档必须是同一知识库中已发布的有效文档");
+                    }
+                    String inherited = Objects.requireNonNullElse(predecessor.getDocFamilyId(), predecessor.getId());
+                    if (family != null && !family.equals(inherited))
+                        throw new ClientException("文档家族必须和被取代文档一致");
+                    documentDO.setDocFamilyId(inherited);
+                }
                 var current = knowledgeBaseMapper.selectOne(new LambdaQueryWrapper<KnowledgeBaseDO>()
                         .eq(KnowledgeBaseDO::getId, kbId).last("FOR UPDATE"));
                 Assert.notNull(current, () -> new ClientException("知识库已删除"));
                 requireReady(current);
-                if (sourceType == SourceType.FILE && stored.getContentHash() != null
+                if (supersedes == null && sourceType == SourceType.FILE && stored.getContentHash() != null
                         && documentMapper.selectCount(new LambdaQueryWrapper<KnowledgeDocumentDO>()
                         .eq(KnowledgeDocumentDO::getKbId, kbId).eq(KnowledgeDocumentDO::getSourceType, "file")
                         .eq(KnowledgeDocumentDO::getDocName, documentDO.getDocName())
+                        .eq(KnowledgeDocumentDO::getLifecycleStatus, "active").eq(KnowledgeDocumentDO::getEnabled, 1)
                         .eq(KnowledgeDocumentDO::getFileHash, stored.getContentHash())) > 0) {
                     throw new ClientException("该知识库已存在内容相同的同名文件，请编辑已有文档或更换文件");
+                }
+                if (stored.getContentHash() != null) {
+                    var matches = documentMapper.selectList(new LambdaQueryWrapper<KnowledgeDocumentDO>()
+                            .select(KnowledgeDocumentDO::getId)
+                            .eq(KnowledgeDocumentDO::getKbId, kbId).eq(KnowledgeDocumentDO::getLifecycleStatus, "active")
+                            .eq(KnowledgeDocumentDO::getEnabled, 1).eq(KnowledgeDocumentDO::getFileHash, stored.getContentHash())
+                            .orderByAsc(KnowledgeDocumentDO::getId).last("LIMIT 1"));
+                    if (!matches.isEmpty()) result.setDuplicateOfDocId(matches.get(0).getId());
                 }
                 documentMapper.insert(documentDO);
                 documentScheduleService.sync(null, documentDO);
@@ -188,7 +222,8 @@ public class KnowledgeDocumentServiceImpl implements KnowledgeDocumentService {
 
             if (dataSourceId == null) audit.put(docId, null, documentDO);
             log.info("文档上传成功，docId={}, docName={}, kbId={}", documentDO.getId(), documentDO.getDocName(), kbId);
-            return toVO(documentDO);
+            BeanUtil.copyProperties(documentDO, result);
+            return result;
         } catch (Exception e) {
             try { fileCleanup.retire(docId, key); }
             catch (Exception cleanupError) { e.addSuppressed(cleanupError); }
@@ -214,6 +249,52 @@ public class KnowledgeDocumentServiceImpl implements KnowledgeDocumentService {
         messageQueueProducer.sendInTransaction(chunkTopic, event.getTaskId(), "文档分块", event,
                 arg -> taskService.accept(event));
         log.info("文档分块任务已提交, docId={}, taskId={}", docId, event.getTaskId());
+    }
+
+    @Override
+    public List<StaleDocument> staleDocuments(String kbId, String stage) {
+        validateReprocessStage(stage);
+        var base = knowledgeBaseMapper.selectById(kbId);
+        Assert.notNull(base, () -> new ClientException("知识库不存在"));
+        return documentMapper.selectList(new LambdaQueryWrapper<KnowledgeDocumentDO>()
+                        .eq(KnowledgeDocumentDO::getKbId, kbId).eq(KnowledgeDocumentDO::getEnabled, 1)
+                        .eq(KnowledgeDocumentDO::getLifecycleStatus, "active")
+                        .gt(KnowledgeDocumentDO::getPublishedParseVersion, 0)
+                        .orderByAsc(KnowledgeDocumentDO::getId))
+                .stream().map(doc -> new StaleDocument(doc.getId(), doc.getDocName(),
+                        fingerprints.target(doc, base, null).staleStage(doc)))
+                .filter(doc -> doc.stage() != null && (stage == null || stage.equals(doc.stage())))
+                .toList();
+    }
+
+    @Override
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
+    public ReprocessTask reprocess(String docId, String stage) {
+        validateReprocessStage(stage);
+        var doc = documentMapper.selectById(docId);
+        if (doc == null || !isPublishedActive(doc)) throw new ClientException("只有已发布的有效文档可以定向重跑");
+        var base = knowledgeBaseMapper.selectById(doc.getKbId());
+        Assert.notNull(base, () -> new ClientException("知识库不存在"));
+        requireReady(base);
+        fingerprints.requireSameEmbeddingModel(doc, base);
+        String stale = fingerprints.target(doc, base, null).staleStage(doc);
+        if (stage == null && stale == null) throw new ClientException("文档配置已是最新，请指定需要重跑的阶段");
+        if (stage != null && stale != null && REPROCESS_STAGES.indexOf(stage) > REPROCESS_STAGES.indexOf(stale))
+            throw new ClientException("文档需要从 " + stale + " 阶段开始重跑");
+        var event = taskService.prepare(doc, UserContext.getUsername());
+        event.setReprocessStage(stage == null ? stale : stage);
+        messageQueueProducer.sendInTransaction(chunkTopic, event.getTaskId(), "文档定向重跑", event,
+                arg -> taskService.accept(event));
+        return new ReprocessTask(event.getTaskId(), event.getReprocessStage());
+    }
+
+    private static void validateReprocessStage(String stage) {
+        if (stage != null && !REPROCESS_STAGES.contains(stage)) throw new ClientException("阶段必须为 parse、chunk 或 index");
+    }
+
+    private static boolean isPublishedActive(KnowledgeDocumentDO doc) {
+        return "active".equals(doc.getLifecycleStatus()) && Integer.valueOf(1).equals(doc.getEnabled())
+                && doc.getPublishedParseVersion() != null && doc.getPublishedParseVersion() > 0;
     }
 
     @Override
@@ -262,14 +343,33 @@ public class KnowledgeDocumentServiceImpl implements KnowledgeDocumentService {
                     configuration.mode().getValue(), configuration.json());
 
             // 节点 2 [extract]: 按格式提取、逐页 OCR、图片绑定与来源定位；完整结果独立缓存。
-            var extraction = timedPhase(chunkLog, "extract", () -> extractionService.extract(documentDO, false));
+            String stage = chunkLog.getReprocessStage();
+            KnowledgeDocumentExtractionService.View reusable = null;
+            if (stage != null) {
+                if (!isPublishedActive(documentDO)) throw new ClientException("文档已失效，不能定向重跑");
+                fingerprints.requireSameEmbeddingModel(documentDO, kbDO);
+                String stale = fingerprints.target(documentDO, kbDO, null).staleStage(documentDO);
+                if (stale != null && REPROCESS_STAGES.indexOf(stale) < REPROCESS_STAGES.indexOf(stage)) stage = stale;
+                if (!"parse".equals(stage)) {
+                    reusable = extractionService.publishedExtraction(documentDO);
+                }
+            }
+            var publishedExtraction = reusable;
+            boolean forceParse = "parse".equals(stage);
+            var extraction = timedPhase(chunkLog, "extract", () -> publishedExtraction != null ? publishedExtraction
+                    : extractionService.extract(documentDO, forceParse));
             taskService.finishPreparationStage(chunkLog, Map.of("engine", extraction.document().engine(), "images", extraction.document().assets().size()));
             if(documentDO.getFileHash()==null && extraction.document().metadata().get("source_sha256") instanceof String hash)
                 documentDO.setFileHash(hash); // Published with this source snapshot only after downstream success.
 
             // 节点 3 [chunk]: 智能切块（根据标题感知/定长滑动窗口将整篇文档切分为 Chunk 列表）
             final var chunkLogForDiagnostics=chunkLog;
+            boolean reuseChunks = "index".equals(stage);
             List<KnowledgeChunkDO> chunks = timedPhase(chunkLog, "chunk", () -> {
+                if (reuseChunks) {
+                    chunkLogForDiagnostics.setChunkingDiagnostics(documentDO.getChunkingDiagnostics());
+                    return copyPublishedChunks(documentDO);
+                }
                 var split = documentChunkingService.splitDocument(extraction.document(), configuration.options());
                 if (split.slices().isEmpty()) throw new ClientException("文档没有可用于分块的正文，请检查文件内容");
                 String diagnostics = encode(split.diagnostics());
@@ -279,12 +379,45 @@ public class KnowledgeDocumentServiceImpl implements KnowledgeDocumentService {
             });
 
             taskService.finishPreparationStage(chunkLog, Map.of("chunks", chunks.size()));
-            indexWriter.process(documentDO,kbDO,chunks,chunkLog,extraction.document());
+            indexWriter.process(documentDO, kbDO, chunks, chunkLog, extraction);
             log.info("文档分块与向量化处理全部完成，docId={}, 生成切片数={}", docId, chunks.size());
             return true;
         } catch (Exception e) {
             log.error("文档分块失败，不自动重试, docId={}, taskId={}, reason={}", docId, event.getTaskId(), com.documind.kb.schedule.KnowledgeLogSanitizer.sanitize(e.getMessage()));
             return taskService.fail(event, e.getMessage(), chunkLog);
+        }
+    }
+
+    private List<KnowledgeChunkDO> copyPublishedChunks(KnowledgeDocumentDO document) {
+        var rows = knowledgeChunkMapper.selectList(new LambdaQueryWrapper<KnowledgeChunkDO>()
+                .eq(KnowledgeChunkDO::getDocId, document.getId())
+                .eq(KnowledgeChunkDO::getParseVersion, document.getPublishedParseVersion())
+                .eq(KnowledgeChunkDO::getPublished, true).in(KnowledgeChunkDO::getChunkType, "text", "parent_text")
+                .orderByAsc(KnowledgeChunkDO::getChunkIndex, KnowledgeChunkDO::getId));
+        if (rows.isEmpty()) throw new ClientException("文档没有已发布的分块，请从 chunk 阶段重跑");
+        var ids = new HashMap<String, String>();
+        for (var row : rows) ids.put(row.getId(), IdUtil.getSnowflakeNextIdStr());
+        return rows.stream().map(row -> {
+            var copy = BeanUtil.copyProperties(row, KnowledgeChunkDO.class);
+            copy.setId(ids.get(row.getId()));
+            copy.setGenerationTaskId(null);
+            copy.setParseVersion(document.getChunkVersion());
+            copy.setParentChunkId(ids.get(row.getParentChunkId()));
+            copy.setPreChunkId(ids.get(row.getPreChunkId()));
+            copy.setNextChunkId(ids.get(row.getNextChunkId()));
+            copy.setRelationChunks(remapChunkIds(row.getRelationChunks(), ids));
+            copy.setEvidenceChunkIds(remapChunkIds(row.getEvidenceChunkIds(), ids));
+            return copy;
+        }).toList();
+    }
+
+    private String remapChunkIds(String value, Map<String, String> ids) {
+        if (value == null) return null;
+        try {
+            List<String> oldIds = json.readValue(value, new TypeReference<>() {});
+            return oldIds == null ? null : encode(oldIds.stream().map(ids::get).filter(Objects::nonNull).toList());
+        } catch (JsonProcessingException failure) {
+            throw new IllegalStateException("无法读取分块关联", failure);
         }
     }
 
@@ -502,7 +635,8 @@ public class KnowledgeDocumentServiceImpl implements KnowledgeDocumentService {
                 .set(KnowledgeDocumentDO::getAuthorityTier, after.getAuthorityTier())
                 .set(KnowledgeDocumentDO::getUpdatedBy, operator)
                 .set(KnowledgeDocumentDO::getUpdateTime, updated));
-        if ("active".equals(status) && replaced != null && !"superseded".equals(replaced.getLifecycleStatus())) {
+        if ("active".equals(status) && document.getPublishedParseVersion() != null && document.getPublishedParseVersion() > 0
+                && replaced != null && "active".equals(replaced.getLifecycleStatus())) {
             documentMapper.update(new LambdaUpdateWrapper<KnowledgeDocumentDO>()
                     .eq(KnowledgeDocumentDO::getId, replaced.getId())
                     .set(KnowledgeDocumentDO::getLifecycleStatus, "superseded")
@@ -522,7 +656,7 @@ public class KnowledgeDocumentServiceImpl implements KnowledgeDocumentService {
         return text;
     }
 
-    record DocumentGovernanceChanged(String collectionName) {}
+    public record DocumentGovernanceChanged(String collectionName) {}
 
     @Override
     public IPage<KnowledgeDocumentVO> page(String kbId, KnowledgeDocumentPageRequest requestParam) {

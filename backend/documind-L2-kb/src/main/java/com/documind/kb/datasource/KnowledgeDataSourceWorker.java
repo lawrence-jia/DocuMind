@@ -24,6 +24,7 @@ import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.Date;
+import java.util.Set;
 import java.util.concurrent.Executor;
 import java.util.concurrent.RejectedExecutionException;
 
@@ -88,16 +89,15 @@ class KnowledgeDataSourceWorker {
         int skipped = 0;
         int failed = 0;
         var messages = new ArrayList<String>();
+        Set<String> discovered = null;
         try {
             var source = sources.selectById(run.getSourceId());
             var kb = knowledgeBases.selectById(source.getKbId());
             if (kb == null || !"ready".equals(kb.getInitStatus())) throw new ClientException("知识库不可用");
-            for (String address : links.fetch(source.getKind(), source.getAddresses())) {
-                if (Thread.currentThread().isInterrupted() || OffsetDateTime.now(ZoneOffset.UTC).isAfter(startedAt.plusMinutes(90))) {
-                    failed++;
-                    messages.add("同步超时，剩余文档将在下一次同步时处理");
-                    break;
-                }
+            var addresses = links.fetch(source.getKind(), source.getAddresses());
+            discovered = Set.copyOf(addresses);
+            for (String address : addresses.stream().limit(KnowledgeDataSourceLinks.MAX_LINKS).toList()) {
+                requireWithinDeadline(startedAt);
                 try {
                     switch (syncDocument(source, address)) {
                         case IMPORTED -> imported++;
@@ -110,13 +110,30 @@ class KnowledgeDataSourceWorker {
                             + describe(failure));
                 }
             }
+            requireWithinDeadline(startedAt);
         } catch (RuntimeException failure) {
             failed++;
             messages.add(describe(failure));
         }
         String status = failed == 0 ? "success" : imported + updated + skipped == 0 ? "failed" : "partial";
+        if (failed == 0) {
+            try {
+                service.finish(run.getId(), status, imported, updated, skipped, 0, null, discovered);
+                return;
+            } catch (RuntimeException failure) {
+                failed++;
+                status = "partial";
+                messages.add(describe(failure));
+            }
+        }
         service.finish(run.getId(), status, imported, updated, skipped, failed,
                 messages.isEmpty() ? null : String.join("\n", messages));
+    }
+
+    private static void requireWithinDeadline(OffsetDateTime startedAt) {
+        if (Thread.currentThread().isInterrupted() || OffsetDateTime.now(ZoneOffset.UTC).isAfter(startedAt.plusMinutes(90))) {
+            throw new ClientException("同步超时，剩余文档将在下一次同步时处理");
+        }
     }
 
     private Outcome syncDocument(KnowledgeDataSourceDO source, String address) {
@@ -127,7 +144,7 @@ class KnowledgeDataSourceWorker {
             ingestion.importFromDataSource(source.getKbId(), source.getId(), address);
             return Outcome.IMPORTED;
         }
-        if (!Integer.valueOf(1).equals(document.getEnabled())
+        if (!Integer.valueOf(1).equals(document.getEnabled()) || !"active".equals(document.getLifecycleStatus())
                 || "running".equals(document.getStatus()) || "finalizing".equals(document.getStatus())) {
             return Outcome.SKIPPED;
         }
