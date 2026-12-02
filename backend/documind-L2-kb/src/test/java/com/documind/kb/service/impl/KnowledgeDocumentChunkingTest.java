@@ -90,7 +90,7 @@ class KnowledgeDocumentChunkingTest {
                 .enabled(1).lifecycleStatus("active").publishedParseVersion(3L).build();
         when(documentMapper.selectList(any())).thenReturn(List.of(target, predecessor));
         knowledgeBaseExists();
-        var from = java.time.OffsetDateTime.parse("2026-12-01T00:00:00Z");
+        var from = java.time.OffsetDateTime.now().minusHours(1);
 
         documents.updateGovernance("doc", new KnowledgeDocumentGovernanceRequest(
                 "family", "2026.12", "previous", "active", from, from.plusDays(1), 1));
@@ -122,6 +122,55 @@ class KnowledgeDocumentChunkingTest {
         assertThrows(ClientException.class, () -> documents.updateGovernance("doc",
                 new KnowledgeDocumentGovernanceRequest(null, null, "previous", "active", null, null, 2)));
 
+        verify(documentMapper, never()).update(any());
+        verifyNoInteractions(events, indexWriter);
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {true, false})
+    void futureGovernanceHandoffPreservesActivePredecessorAndNeverExtendsItsWindow(boolean shorten) {
+        var target = document("{}");
+        target.setPublishedParseVersion(9L);
+        var handoff = java.time.OffsetDateTime.now().plusDays(2);
+        var predecessor = KnowledgeDocumentDO.builder().id("previous").kbId("kb")
+                .enabled(1).lifecycleStatus("active").publishedParseVersion(3L)
+                .effectiveTo(shorten ? null : handoff.minusDays(1)).build();
+        when(documentMapper.selectList(any())).thenReturn(List.of(target, predecessor));
+        knowledgeBaseExists();
+
+        documents.updateGovernance("doc", new KnowledgeDocumentGovernanceRequest(
+                null, null, "previous", "active", handoff, null, 2));
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper<KnowledgeDocumentDO>> writes =
+                ArgumentCaptor.forClass(com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper.class);
+        verify(documentMapper, times(shorten ? 2 : 1)).update(writes.capture());
+        if (shorten) {
+            var predecessorUpdate = writes.getAllValues().get(1);
+            assertTrue(predecessorUpdate.getSqlSet().contains("effective_to="));
+            assertFalse(predecessorUpdate.getSqlSet().contains("lifecycle_status="));
+            assertTrue(predecessorUpdate.getSqlSegment().contains("id ="));
+            assertTrue(predecessorUpdate.getParamNameValuePairs().containsValue("previous"));
+            assertTrue(predecessorUpdate.getParamNameValuePairs().containsValue(handoff));
+        }
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"未启用", "已过期", "必须为 active"})
+    void governanceRejectsAnIneligibleSuccessor(String reason) {
+        var target = document("{}");
+        target.setPublishedParseVersion(9L);
+        if (reason.equals("未启用")) target.setEnabled(0);
+        var predecessor = KnowledgeDocumentDO.builder().id("previous").kbId("kb")
+                .enabled(1).lifecycleStatus("active").publishedParseVersion(3L).build();
+        when(documentMapper.selectList(any())).thenReturn(List.of(target, predecessor));
+        var expires = reason.equals("已过期") ? java.time.OffsetDateTime.now().minusMinutes(1) : null;
+        var status = reason.equals("必须为 active") ? "archived" : "active";
+
+        var error = assertThrows(ClientException.class, () -> documents.updateGovernance("doc",
+                new KnowledgeDocumentGovernanceRequest(null, null, "previous", status, null, expires, 2)));
+
+        assertTrue(error.getMessage().contains(reason), error.getMessage());
         verify(documentMapper, never()).update(any());
         verifyNoInteractions(events, indexWriter);
     }

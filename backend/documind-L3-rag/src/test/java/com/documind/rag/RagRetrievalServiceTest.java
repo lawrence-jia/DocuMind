@@ -118,6 +118,37 @@ class RagRetrievalServiceTest {
         order.verify(search).retainCurrent(eq("server-space"), eq(List.of(retired, current)), eq(time.getValue()));
     }
 
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {true, false})
+    void recallsOnceAfterPublicationDriftAndOnlyReturnsRevalidatedEvidence(boolean stableOnRetry) {
+        ready();
+        var old = new KnowledgeVectorSearchService.Hit("old", "doc", "kb", "old body", .1, "Title", "txt",
+                List.of(), "vector", null, List.of("old"), List.of("old"), 2, null, null, null, 1L);
+        var current = new KnowledgeVectorSearchService.Hit("new", "doc", "kb", "new body", .1, "Title", "txt",
+                List.of(), "vector", null, List.of("new"), List.of("new"), 2, null, null, null, 2L);
+        when(search.search(eq("server-space"), eq(vector), eq(30), any(OffsetDateTime.class)))
+                .thenReturn(List.of(old), List.of(current));
+        when(search.retainCurrent(eq("server-space"), eq(List.of(old)), any(OffsetDateTime.class)))
+                .thenReturn(List.of());
+        when(search.retainCurrent(eq("server-space"), eq(List.of(current)), any(OffsetDateTime.class)))
+                .thenReturn(stableOnRetry ? List.of(current) : List.of());
+        when(search.hasPublishedVersionDrift(eq("server-space"), anyList(), any(OffsetDateTime.class)))
+                .thenReturn(true);
+
+        var result = retrieve("kb", "question");
+
+        assertEquals(stableOnRetry ? List.of(current) : List.of(), hits(result));
+        var time = org.mockito.ArgumentCaptor.forClass(OffsetDateTime.class);
+        var order = inOrder(search);
+        order.verify(search).search(eq("server-space"), eq(vector), eq(30), time.capture());
+        order.verify(search).retainCurrent("server-space", List.of(old), time.getValue());
+        order.verify(search).hasPublishedVersionDrift("server-space", List.of(old), time.getValue());
+        order.verify(search).search(eq("server-space"), eq(vector), eq(30), eq(time.getValue()));
+        order.verify(search).retainCurrent("server-space", List.of(current), time.getValue());
+        verify(search, times(2)).search(eq("server-space"), eq(vector), eq(30), any(OffsetDateTime.class));
+        verify(embeddings).embed("question", "kb-model");
+    }
+
     @Test void checksFeedbackAndOrdinaryEvidenceAgainstTheSamePublishedSnapshot() {
         ready();
         var feedback = mock(RetrievalPatchService.class);

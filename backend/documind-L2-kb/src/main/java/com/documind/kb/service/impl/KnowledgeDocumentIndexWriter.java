@@ -21,6 +21,8 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
 import java.util.*;
 
 /** Post-chunk stages: durable chunks first, bounded model/index windows, then multimodal fan-in. */
@@ -219,6 +221,7 @@ public class KnowledgeDocumentIndexWriter {
             ChunkEnrichmentProperties enrichment,
             DocumentConfigFingerprints.Snapshot configuration) {
         KnowledgeDocumentDO predecessor = null;
+        KnowledgeDocumentDO lockedSuccessor = null;
         if (doc.getSupersedesDocId() != null && Objects.equals(doc.getPublishedParseVersion(), 0L)) {
             // Use the same order as manual governance updates and source reconciliation.
             var locked = documentMapper.selectList(Wrappers.lambdaQuery(KnowledgeDocumentDO.class)
@@ -226,6 +229,13 @@ public class KnowledgeDocumentIndexWriter {
                     .orderByAsc(KnowledgeDocumentDO::getId).last("FOR UPDATE"));
             predecessor = locked.stream().filter(row -> doc.getSupersedesDocId().equals(row.getId()))
                     .findFirst().orElse(null);
+            lockedSuccessor = locked.stream().filter(row -> doc.getId().equals(row.getId())).findFirst().orElse(null);
+        }
+        var now = OffsetDateTime.now(ZoneOffset.UTC);
+        boolean validatedSuccessor = lockedSuccessor != null && Objects.equals(lockedSuccessor.getPublishedParseVersion(), 0L)
+                && lockedSuccessor.getSupersedesDocId() != null;
+        if (validatedSuccessor) {
+            DocumentSupersession.validateSuccessor(lockedSuccessor, now);
         }
         var current = check(task, kb);
         long previousVersion = current.getPublishedParseVersion();
@@ -233,8 +243,8 @@ public class KnowledgeDocumentIndexWriter {
         if (previousVersion == version) throw new IllegalStateException("分块版本已发布");
         if (task.getReprocessStage() != null && !"active".equals(current.getLifecycleStatus()))
             throw new ClientException("文档已失效，重跑结果未发布");
-        if (previousVersion == 0 && "active".equals(current.getLifecycleStatus())
-                && current.getSupersedesDocId() != null) {
+        if (previousVersion == 0 && current.getSupersedesDocId() != null) {
+            if (!validatedSuccessor) DocumentSupersession.validateSuccessor(current, now);
             if (predecessor == null || !doc.getKbId().equals(predecessor.getKbId())
                     || !"active".equals(predecessor.getLifecycleStatus())
                     || !Integer.valueOf(1).equals(predecessor.getEnabled())
@@ -244,11 +254,7 @@ public class KnowledgeDocumentIndexWriter {
                             Objects.requireNonNullElse(predecessor.getDocFamilyId(), predecessor.getId()))) {
                 throw new ClientException("被取代文档的状态或家族已变化，新版本未发布");
             }
-            documentMapper.update(Wrappers.lambdaUpdate(KnowledgeDocumentDO.class)
-                    .eq(KnowledgeDocumentDO::getId, predecessor.getId())
-                    .set(KnowledgeDocumentDO::getLifecycleStatus, "superseded")
-                    .set(KnowledgeDocumentDO::getUpdatedBy, current.getUpdatedBy())
-                    .set(KnowledgeDocumentDO::getUpdateTime, new Date()));
+            DocumentSupersession.handoff(documentMapper, predecessor, current, current.getUpdatedBy(), now);
         }
         jdbc.update(
                 "UPDATE t_knowledge_chunk SET published=TRUE WHERE doc_id=? AND parse_version=? AND deleted=0",

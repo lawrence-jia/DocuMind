@@ -95,6 +95,7 @@ class KnowledgeDataSourceWorker {
             var kb = knowledgeBases.selectById(source.getKbId());
             if (kb == null || !"ready".equals(kb.getInitStatus())) throw new ClientException("知识库不可用");
             var addresses = links.fetch(source.getKind(), source.getAddresses());
+            // Track presence across the entire response, including entries beyond this run's refresh limit.
             discovered = Set.copyOf(addresses);
             for (String address : addresses.stream().limit(KnowledgeDataSourceLinks.MAX_LINKS).toList()) {
                 requireWithinDeadline(startedAt);

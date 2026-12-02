@@ -25,8 +25,12 @@ class KnowledgeDataSourceLinks {
     private static final int MAX_FEED_BYTES = 2 * 1024 * 1024;
     private final PublicFileHttpClient http;
 
+    static boolean isCompleteInventory(String kind) {
+        return "urls".equals(kind);
+    }
+
     List<String> fetch(String kind, String addresses) {
-        if ("urls".equals(kind)) return addresses.lines().toList();
+        if (isCompleteInventory(kind)) return addresses.lines().toList();
         try (var result = http.openStream(addresses, Map.of(), MAX_FEED_BYTES)) {
             return parseFeed(result.bodyStream(), URI.create(result.response().request().url().toString()));
         }

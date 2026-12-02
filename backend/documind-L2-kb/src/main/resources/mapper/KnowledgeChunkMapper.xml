@@ -18,6 +18,17 @@
             <arg column="published_parse_version" javaType="Long"/>
         </constructor>
     </resultMap>
+    <resultMap id="bm25Row" type="com.documind.kb.dao.mapper.KnowledgeChunkMapper$Bm25Row">
+        <id property="id" column="id"/>
+        <result property="windowFull" column="window_full"/>
+        <association property="hit" resultMap="vectorHit" notNullColumn="id"/>
+    </resultMap>
+    <resultMap id="publishedVersion" type="com.documind.kb.dao.mapper.KnowledgeChunkMapper$PublishedVersion">
+        <constructor>
+            <idArg column="id" javaType="string"/>
+            <arg column="published_parse_version" javaType="Long"/>
+        </constructor>
+    </resultMap>
 
     <sql id="scope">
         FROM t_knowledge_chunk c
@@ -41,6 +52,14 @@
           AND (p.parent_chunk_id IS NULL OR EXISTS(SELECT 1 FROM t_knowledge_chunk gp WHERE gp.id=p.parent_chunk_id AND gp.doc_id=p.doc_id AND gp.kb_id=p.kb_id AND gp.deleted=0 AND gp.enabled=1 AND gp.published=TRUE AND gp.parse_version=c.parse_version))))
     </sql>
     <sql id="displayContent">CASE WHEN c.context_header &lt;&gt; '' THEN c.context_header || E'\n\n' || COALESCE(NULLIF(c.context_body,''),c.content) ELSE COALESCE(NULLIF(c.context_body,''),c.content) END</sql>
+    <select id="publishedVersions" resultMap="publishedVersion" flushCache="true" useCache="false">
+        SELECT d.id, d.published_parse_version
+        FROM t_knowledge_document d JOIN t_knowledge_base kb ON kb.id=d.kb_id
+        WHERE kb.collection_name=#{collectionName} AND kb.deleted=0 AND d.deleted=0 AND d.enabled=1
+          AND d.published_parse_version &gt; 0 AND <include refid="governance"/>
+          AND d.id IN
+          <foreach collection="ids" item="id" open="(" close=")" separator=",">#{id}</foreach>
+    </select>
     <select id="searchVectors" resultMap="vectorHit">
         WITH ann AS (
             SELECT v.id,v.collection_name,v.content,v.metadata,
@@ -118,7 +137,14 @@
           AND keyword_enabled = TRUE
         LIMIT 1
     </select>
-    <select id="searchKeywordsBm25" resultMap="vectorHit">
+    <!-- Keep a window-status row even when no candidate survives the outer filters. -->
+    <sql id="bm25WindowResult">
+        SELECT q.*, w.window_full
+        FROM (SELECT count(*) = #{candidateLimit} AS window_full FROM bm25_hits) w
+        LEFT JOIN qualified q ON TRUE
+        ORDER BY q.distance DESC, q.id
+    </sql>
+    <select id="searchKeywordsBm25" resultMap="bm25Row">
         WITH bm25_hits AS MATERIALIZED (
             SELECT c.id, c.doc_id, c.kb_id, pdb.score(c.id) AS distance
             FROM t_knowledge_chunk c
@@ -130,7 +156,7 @@
               AND c.index_content ||| #{question}
             ORDER BY distance DESC
             LIMIT #{candidateLimit}
-        )
+        ), qualified AS (
         SELECT c.id, c.doc_id, c.kb_id, <include refid="displayContent"/> AS content,
                c.source_locators::text AS source_locators, d.doc_name, d.file_type, s.distance,
                <include refid="governanceColumns"/>
@@ -141,8 +167,10 @@
         WHERE <include refid="eligible"/> AND kb.keyword_enabled = TRUE AND c.chunk_type &lt;&gt; 'parent_text'
         ORDER BY s.distance DESC, c.id
         LIMIT #{limit}
+        )
+        <include refid="bm25WindowResult"/>
     </select>
-    <select id="searchKeywordByTermBm25" resultMap="vectorHit">
+    <select id="searchKeywordByTermBm25" resultMap="bm25Row">
         WITH bm25_hits AS MATERIALIZED (
             SELECT c.id, c.doc_id, c.kb_id, pdb.score(c.id) AS distance
             FROM t_knowledge_chunk c
@@ -154,7 +182,7 @@
               AND c.index_content &amp;&amp;&amp; #{term}
             ORDER BY distance DESC
             LIMIT #{candidateLimit}
-        )
+        ), qualified AS (
         SELECT c.id, c.doc_id, c.kb_id, <include refid="displayContent"/> AS content,
                c.source_locators::text AS source_locators, d.doc_name, d.file_type, s.distance,
                <include refid="governanceColumns"/>
@@ -169,6 +197,8 @@
         </if>
         ORDER BY s.distance DESC, c.id
         LIMIT #{limit}
+        )
+        <include refid="bm25WindowResult"/>
     </select>
 
     <!-- Field-weighted PostgreSQL GIN recall (A: title, B: heading, C: body) fed into Java BM25F. -->
@@ -183,12 +213,10 @@
             JOIN t_knowledge_document d ON d.id=c.doc_id AND d.kb_id=c.kb_id
             JOIN t_knowledge_base kb ON kb.id=d.kb_id
             CROSS JOIN q
-            WHERE kb.collection_name=#{collectionName} AND kb.deleted=0 AND kb.keyword_enabled=TRUE
-              AND d.deleted=0 AND d.enabled=1 AND <include refid="governance"/>
-              AND c.deleted=0 AND c.enabled=1 AND c.published=TRUE AND c.parse_version=d.published_parse_version AND c.chunk_type&lt;&gt;'parent_text'
+            WHERE <include refid="eligible"/> AND kb.keyword_enabled=TRUE AND c.chunk_type&lt;&gt;'parent_text'
               AND c.search_vector @@ q.query
             ORDER BY distance DESC, c.id
-            LIMIT LEAST(1000, GREATEST(#{limit} * 4, 200))
+            LIMIT #{limit}
         )
         SELECT c.id, c.doc_id, c.kb_id, <include refid="displayContent"/> AS content,
                c.source_locators::text AS source_locators, d.doc_name, d.file_type, s.distance,
@@ -196,9 +224,7 @@
         FROM scored s
         JOIN t_knowledge_chunk c ON c.id=s.id AND c.doc_id=s.doc_id AND c.kb_id=s.kb_id
         JOIN t_knowledge_document d ON d.id=s.doc_id AND d.kb_id=s.kb_id
-        JOIN t_knowledge_base kb ON kb.id=s.kb_id
-        WHERE <include refid="eligible"/> AND kb.keyword_enabled=TRUE AND c.chunk_type&lt;&gt;'parent_text'
-        ORDER BY s.distance DESC, c.id LIMIT #{limit}
+        ORDER BY s.distance DESC, c.id
     </select>
     <select id="searchKeywordByTerm" resultMap="vectorHit">
         WITH q AS (
@@ -212,16 +238,14 @@
             JOIN t_knowledge_document d ON d.id=c.doc_id AND d.kb_id=c.kb_id
             JOIN t_knowledge_base kb ON kb.id=d.kb_id
             CROSS JOIN q
-            WHERE kb.collection_name=#{collectionName} AND kb.deleted=0 AND kb.keyword_enabled=TRUE
-              AND d.deleted=0 AND d.enabled=1 AND <include refid="governance"/>
-              AND c.deleted=0 AND c.enabled=1 AND c.published=TRUE AND c.parse_version=d.published_parse_version AND c.chunk_type&lt;&gt;'parent_text'
+            WHERE <include refid="eligible"/> AND kb.keyword_enabled=TRUE AND c.chunk_type&lt;&gt;'parent_text'
               AND c.search_vector @@ q.term_q
               <if test="excludedIds != null and excludedIds.size() > 0">
                 AND c.id NOT IN
                 <foreach collection="excludedIds" item="id" open="(" separator="," close=")">#{id}</foreach>
               </if>
             ORDER BY distance DESC, c.id
-            LIMIT LEAST(1000, GREATEST(#{limit} * 4, 200))
+            LIMIT #{limit}
         )
         SELECT c.id, c.doc_id, c.kb_id, <include refid="displayContent"/> AS content,
                c.source_locators::text AS source_locators, d.doc_name, d.file_type, s.distance,
@@ -229,9 +253,7 @@
         FROM scored s
         JOIN t_knowledge_chunk c ON c.id=s.id AND c.doc_id=s.doc_id AND c.kb_id=s.kb_id
         JOIN t_knowledge_document d ON d.id=s.doc_id AND d.kb_id=s.kb_id
-        JOIN t_knowledge_base kb ON kb.id=s.kb_id
-        WHERE <include refid="eligible"/> AND kb.keyword_enabled=TRUE AND c.chunk_type&lt;&gt;'parent_text'
-        ORDER BY s.distance DESC, c.id LIMIT #{limit}
+        ORDER BY s.distance DESC, c.id
     </select>
     <select id="countEligibleKeywordChunks" resultType="long">
         SELECT count(*)

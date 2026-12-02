@@ -2,6 +2,8 @@ package com.documind.kb.dao.mapper;
 
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
 import com.documind.kb.dao.entity.KnowledgeChunkDO;
+import lombok.Getter;
+import lombok.Setter;
 import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
 
@@ -46,10 +48,11 @@ public interface KnowledgeChunkMapper extends BaseMapper<KnowledgeChunkDO> {
     String findKeywordEnabledKbId(@Param("collectionName") String collectionName);
 
     default List<VectorHit> searchKeywordsBm25(String kbId, String collectionName, String question, int limit) {
-        return searchKeywordsBm25(kbId, collectionName, question, limit, Math.min(1000, Math.max(limit * 2, 60)), OffsetDateTime.now(ZoneOffset.UTC));
+        return searchKeywordsBm25(kbId, collectionName, question, limit, Math.min(1000, Math.max(limit * 2, 60)),
+                OffsetDateTime.now(ZoneOffset.UTC)).stream().filter(row -> row.getHit() != null).map(Bm25Row::getHit).toList();
     }
 
-    List<VectorHit> searchKeywordsBm25(
+    List<Bm25Row> searchKeywordsBm25(
             @Param("kbId") String kbId,
             @Param("collectionName") String collectionName,
             @Param("question") String question,
@@ -57,10 +60,11 @@ public interface KnowledgeChunkMapper extends BaseMapper<KnowledgeChunkDO> {
             @Param("candidateLimit") int candidateLimit, @Param("asOf") OffsetDateTime asOf);
 
     default List<VectorHit> searchKeywordByTermBm25(String kbId, String collectionName, String term, List<String> excludedIds, int limit) {
-        return searchKeywordByTermBm25(kbId, collectionName, term, excludedIds, limit, Math.min(400, Math.max(limit * 4, 40)), OffsetDateTime.now(ZoneOffset.UTC));
+        return searchKeywordByTermBm25(kbId, collectionName, term, excludedIds, limit, Math.min(400, Math.max(limit * 4, 40)),
+                OffsetDateTime.now(ZoneOffset.UTC)).stream().filter(row -> row.getHit() != null).map(Bm25Row::getHit).toList();
     }
 
-    List<VectorHit> searchKeywordByTermBm25(
+    List<Bm25Row> searchKeywordByTermBm25(
             @Param("kbId") String kbId,
             @Param("collectionName") String collectionName,
             @Param("term") String term,
@@ -101,7 +105,20 @@ public interface KnowledgeChunkMapper extends BaseMapper<KnowledgeChunkDO> {
     List<KnowledgeChunkDO> eligibleChunks(@Param("collectionName") String collectionName,@Param("ids") List<String> ids,
             @Param("asOf") OffsetDateTime asOf);
 
+    List<PublishedVersion> publishedVersions(@Param("collectionName") String collectionName,
+            @Param("ids") List<String> ids, @Param("asOf") OffsetDateTime asOf);
+
+    record PublishedVersion(String docId, Long version) {}
+
     record TermDocFreq(String term, long docCount) {}
+
+    @Getter
+    @Setter
+    class Bm25Row {
+        private String id;
+        private VectorHit hit;
+        private boolean windowFull;
+    }
 
     record VectorHit(String id, String docId, String kbId, String content, String docName,
                      String fileType, double distance, String sourceLocators,

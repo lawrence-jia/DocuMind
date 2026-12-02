@@ -52,6 +52,9 @@ public interface KnowledgeVectorSearchService {
     /** Verifies all provenance against the current publication in a fresh read. */
     List<Hit> retainCurrent(String collectionName, List<Hit> hits, OffsetDateTime asOf);
 
+    /** Whether a rejected hit's document now serves a different publication. */
+    boolean hasPublishedVersionDrift(String collectionName, List<Hit> rejected, OffsetDateTime asOf);
+
     record ExpansionSeed(String chunkId, String content, double score) {}
 
     record Hit(String chunkId, String docId, String kbId, String content, Double distance,

@@ -56,6 +56,8 @@ import com.fasterxml.jackson.core.type.TypeReference;
 import java.security.DigestInputStream;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
 import java.util.*;
 
 /**
@@ -623,7 +625,9 @@ public class KnowledgeDocumentServiceImpl implements KnowledgeDocumentService {
         after.setEffectiveTo(request.effectiveTo());
         after.setAuthorityTier(tier);
         String operator = UserContext.getUsername();
-        Date updated = new Date();
+        var now = OffsetDateTime.now(ZoneOffset.UTC);
+        if (replaced != null) DocumentSupersession.validateSuccessor(after, now);
+        Date updated = Date.from(now.toInstant());
         documentMapper.update(new LambdaUpdateWrapper<KnowledgeDocumentDO>()
                 .eq(KnowledgeDocumentDO::getId, docId)
                 .set(KnowledgeDocumentDO::getDocFamilyId, after.getDocFamilyId())
@@ -635,13 +639,9 @@ public class KnowledgeDocumentServiceImpl implements KnowledgeDocumentService {
                 .set(KnowledgeDocumentDO::getAuthorityTier, after.getAuthorityTier())
                 .set(KnowledgeDocumentDO::getUpdatedBy, operator)
                 .set(KnowledgeDocumentDO::getUpdateTime, updated));
-        if ("active".equals(status) && document.getPublishedParseVersion() != null && document.getPublishedParseVersion() > 0
+        if (document.getPublishedParseVersion() != null && document.getPublishedParseVersion() > 0
                 && replaced != null && "active".equals(replaced.getLifecycleStatus())) {
-            documentMapper.update(new LambdaUpdateWrapper<KnowledgeDocumentDO>()
-                    .eq(KnowledgeDocumentDO::getId, replaced.getId())
-                    .set(KnowledgeDocumentDO::getLifecycleStatus, "superseded")
-                    .set(KnowledgeDocumentDO::getUpdatedBy, operator)
-                    .set(KnowledgeDocumentDO::getUpdateTime, updated));
+            DocumentSupersession.handoff(documentMapper, replaced, after, operator, now);
         }
         audit.put(docId, document, after);
         var base = knowledgeBaseMapper.selectById(document.getKbId());

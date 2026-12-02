@@ -101,6 +101,8 @@ public class RagRetrievalService {
 
     private record Ranking(List<ScoredEvidence> items, boolean modelScored) {}
 
+    private record RetrievalPass(List<RagEvidence> selected, boolean retry) {}
+
     private List<ScoredEvidence> candidates(
             KnowledgeBaseCatalog.Scope scope,
             List<String> questions,
@@ -453,6 +455,26 @@ public class RagRetrievalService {
             scopes.computeIfAbsent(target.kbId(), catalog::requireReady);
         }
         var queryVectors = new HashMap<EmbeddingKey, float[]>();
+        var pass = retrievePass(targets, scopes, cancelled, kinds, draft, diagnostics, asOf, queryVectors, true);
+        if (pass.retry()) {
+            pass = retrievePass(targets, scopes, cancelled, kinds, draft, diagnostics, asOf, queryVectors, false);
+        }
+        var selected = pass.selected();
+        if (diagnostics != null) {
+            diagnostics.record("selected", selected);
+            try {
+                diagnostics.resolve(feedback);
+            } catch (RuntimeException error) {
+                log.warn("无法读取诊断来源位置", error);
+            }
+        }
+        return selected;
+    }
+
+    private RetrievalPass retrievePass(
+            List<Target> targets, Map<String, KnowledgeBaseCatalog.Scope> scopes, BooleanSupplier cancelled,
+            List<Kind> kinds, String draft, RetrievalDiagnostics diagnostics, OffsetDateTime asOf,
+            Map<EmbeddingKey, float[]> queryVectors, boolean allowRetry) {
         var questions = new LinkedHashSet<String>();
         var channels = new ArrayList<List<RagEvidence>>();
         List<ScoredEvidence> singleKbResult = List.of();
@@ -504,15 +526,27 @@ public class RagRetrievalService {
                 selectFinalTopK(current, resultLimit).stream()
                         .filter(item -> item.content() != null && !item.content().isBlank())
                         .toList();
-        if (diagnostics != null) {
-            diagnostics.record("selected", selected);
-            try {
-                diagnostics.resolve(feedback);
-            } catch (RuntimeException error) {
-                log.warn("无法读取诊断来源位置", error);
+        boolean retry = allowRetry && selected.size() < resultLimit
+                && hasPublicationDrift(scopes, collapsed, current, asOf, cancelled);
+        return new RetrievalPass(selected, retry);
+    }
+
+    private boolean hasPublicationDrift(Map<String, KnowledgeBaseCatalog.Scope> scopes, List<ScoredEvidence> ranked,
+            List<ScoredEvidence> current, OffsetDateTime asOf, BooleanSupplier cancelled) {
+        var retained = new HashSet<>(current);
+        var rejected = new LinkedHashMap<String, List<KnowledgeVectorSearchService.Hit>>();
+        for (var item : ranked) {
+            var hit = ((RagEvidence.Vector) item.evidence()).hit();
+            if (hit.publishedParseVersion() != null && !retained.contains(item)) {
+                rejected.computeIfAbsent(hit.kbId(), key -> new ArrayList<>()).add(hit);
             }
         }
-        return selected;
+        for (var entry : rejected.entrySet()) {
+            checkCancelled(cancelled);
+            var scope = scopes.get(entry.getKey());
+            if (search.hasPublishedVersionDrift(scope.collectionName(), entry.getValue(), asOf)) return true;
+        }
+        return false;
     }
 
     private List<ScoredEvidence> runMultihopExpansion(

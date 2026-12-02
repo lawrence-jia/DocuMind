@@ -1,12 +1,20 @@
 package com.documind.kb.service.impl;
 
+import com.documind.kb.dao.mapper.KnowledgeChunkMapper.Bm25Row;
 import org.apache.ibatis.builder.xml.XMLMapperBuilder;
+import org.apache.ibatis.executor.resultset.DefaultResultSetHandler;
 import org.apache.ibatis.mapping.BoundSql;
 import org.apache.ibatis.mapping.ParameterMapping;
 import org.apache.ibatis.session.Configuration;
+import org.apache.ibatis.session.RowBounds;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
+import java.sql.ResultSet;
+import java.sql.ResultSetMetaData;
+import java.sql.Statement;
 import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.Locale;
@@ -14,6 +22,7 @@ import java.util.Map;
 import java.util.regex.Pattern;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.*;
 
 class KnowledgeChunkGovernanceSqlTest {
     private static final String NAMESPACE = "com.documind.kb.dao.mapper.";
@@ -33,7 +42,8 @@ class KnowledgeChunkGovernanceSqlTest {
 
     @Test void everyChunkEvidenceQueryUsesTheSameBoundHalfOpenWindow() {
         for (String statement : List.of("searchVectors", "searchVectorsExact", "searchKeywordsBm25",
-                "searchKeywordByTermBm25", "searchKeywords", "searchKeywordByTerm", "searchEntities", "eligibleChunks")) {
+                "searchKeywordByTermBm25", "searchKeywords", "searchKeywordByTerm", "searchEntities", "eligibleChunks",
+                "publishedVersions")) {
             var query = bound("KnowledgeChunkMapper", statement);
             String sql = normalized(query);
             assertTrue(sql.contains("d.lifecycle_status='active'"), statement);
@@ -48,6 +58,50 @@ class KnowledgeChunkGovernanceSqlTest {
         assertSingleTableCandidate("searchVectors", "ann", "t_knowledge_vector");
         assertSingleTableCandidate("searchKeywordsBm25", "bm25_hits", "t_knowledge_chunk");
         assertSingleTableCandidate("searchKeywordByTermBm25", "bm25_hits", "t_knowledge_chunk");
+    }
+
+    @Test void keywordFallbackFiltersTheEligibleSetBeforeLimiting() {
+        for (String statement : List.of("searchKeywords", "searchKeywordByTerm")) {
+            String sql = normalized(bound("KnowledgeChunkMapper", statement));
+            String candidates = sql.substring(sql.indexOf("scored as"), sql.indexOf("limit"));
+            assertTrue(candidates.contains("d.lifecycle_status='active'"), statement);
+            assertTrue(candidates.contains("c.published=true and c.parse_version=d.published_parse_version"), statement);
+            assertTrue(candidates.contains("gp.parse_version=c.parse_version"), statement);
+            assertTrue(candidates.contains("d.effective_to > ?"), statement);
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void mapsWindowSaturationWithOrWithoutAnEligibleHit(boolean hasHit) throws Exception {
+        var query = MAPPERS.getMappedStatement(NAMESPACE + "KnowledgeChunkMapper.searchKeywordsBm25");
+        var handler = new DefaultResultSetHandler(null, query, null, null, query.getBoundSql(Map.of()), RowBounds.DEFAULT);
+        var jdbc = mock(Statement.class);
+        var rows = mock(ResultSet.class);
+        var columns = mock(ResultSetMetaData.class);
+        var names = List.of("id", "doc_id", "kb_id", "content", "doc_name", "file_type", "distance",
+                "source_locators", "authority_tier", "version_label", "effective_from", "effective_to",
+                "published_parse_version", "window_full");
+        when(jdbc.getResultSet()).thenReturn(rows);
+        when(rows.getMetaData()).thenReturn(columns);
+        when(columns.getColumnCount()).thenReturn(names.size());
+        for (int i = 0; i < names.size(); i++) when(columns.getColumnLabel(i + 1)).thenReturn(names.get(i));
+        when(rows.next()).thenReturn(true, false);
+        when(rows.getBoolean("window_full")).thenReturn(true);
+        if (hasHit) {
+            when(rows.getObject("id")).thenReturn("eligible");
+            when(rows.getString("id")).thenReturn("eligible");
+        } else {
+            when(rows.wasNull()).thenReturn(true);
+        }
+
+        var mapped = handler.handleResultSets(jdbc);
+
+        assertEquals(1, mapped.size());
+        var window = assertInstanceOf(Bm25Row.class, mapped.get(0));
+        assertTrue(window.isWindowFull());
+        if (hasHit) assertEquals("eligible", window.getHit().id());
+        else assertNull(window.getHit());
     }
 
     @Test void feedbackRecallAndRevalidationBindTheRequestTime() {
@@ -65,7 +119,7 @@ class KnowledgeChunkGovernanceSqlTest {
 
     private static void assertSingleTableCandidate(String statement, String cte, String table) {
         String sql = normalized(bound("KnowledgeChunkMapper", statement));
-        var candidate = Pattern.compile("with " + cte + " as (?:materialized )?\\((.*?)\\)\\s+select ").matcher(sql);
+        var candidate = Pattern.compile("with " + cte + " as (?:materialized )?\\((.*?)\\)(?:, qualified as \\(|\\s+select )").matcher(sql);
         assertTrue(candidate.find(), statement);
         String inner = candidate.group(1);
         assertTrue(inner.contains("from " + table + " "), statement);

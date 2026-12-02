@@ -26,6 +26,7 @@ import org.springframework.context.ApplicationEventPublisher;
 
 import java.time.OffsetDateTime;
 import java.util.List;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
@@ -62,7 +63,8 @@ class KnowledgeDataSourceWorkerTest {
         var run = new KnowledgeDataSourceRunDO();
         run.setId("run");
         run.setSourceId("source");
-        var doc = KnowledgeDocumentDO.builder().id("existing").enabled(1).status("completed").lifecycleStatus("active").build();
+        var doc = KnowledgeDocumentDO.builder().id("existing").enabled(1).status("completed")
+                .lifecycleStatus("active").missingSince(OffsetDateTime.now().minusDays(2)).build();
         var schedule = KnowledgeDocumentScheduleDO.builder().id("refresh").build();
         var lease = new ScheduleLockLease("refresh", "owner");
         when(runs.update(any())).thenReturn(1);
@@ -105,8 +107,8 @@ class KnowledgeDataSourceWorkerTest {
         var source = new KnowledgeDataSourceDO();
         source.setId("source");
         source.setKbId("kb");
-        source.setKind("feed");
-        source.setAddresses("feed");
+        source.setKind("urls");
+        source.setAddresses(address);
         source.setPaused(false);
         source.setIntervalMinutes(60);
         var run = new KnowledgeDataSourceRunDO();
@@ -122,7 +124,7 @@ class KnowledgeDataSourceWorkerTest {
                 .collectionName("space").build());
         when(docs.selectList(any())).thenReturn(List.of(doc));
         when(docs.selectOne(any())).thenReturn(doc);
-        when(links.fetch("feed", "feed")).thenReturn(List.of(), List.of(), List.of(address), List.of())
+        when(links.fetch("urls", address)).thenReturn(List.of(), List.of(), List.of(address), List.of())
                 .thenThrow(new ClientException("订阅源暂不可用")).thenReturn(List.of());
         doAnswer(call -> {
             LambdaUpdateWrapper<KnowledgeDocumentDO> update = call.getArgument(0);
@@ -151,6 +153,68 @@ class KnowledgeDataSourceWorkerTest {
         verifyNoInteractions(events);
         worker.execute(run);
         assertEquals("archived", doc.getLifecycleStatus());
+        verify(events).publishEvent(new DocumentGovernanceChanged("space"));
+    }
+
+    @Test
+    void rollingFeedClearsOldMarkersAndArchivesOnlyWhenWithdrawn() {
+        var docs = mock(KnowledgeDocumentMapper.class);
+        var bases = mock(KnowledgeBaseMapper.class);
+        var events = mock(ApplicationEventPublisher.class);
+        var reconciliation = new KnowledgeDataSourceReconciliation(docs, bases, events);
+        var now = OffsetDateTime.parse("2026-12-02T10:00:00Z");
+        var source = new KnowledgeDataSourceDO();
+        source.setId("source");
+        source.setKbId("kb");
+        source.setKind("feed");
+        var row = KnowledgeDocumentDO.builder().id("doc").lifecycleStatus("active")
+                .sourceLocation("https://example.org/old").build();
+        when(docs.selectList(any())).thenReturn(List.of(row));
+        when(bases.selectById("kb")).thenReturn(KnowledgeBaseDO.builder().collectionName("space").build());
+
+        reconciliation.reconcile(source, Set.of(), now.minusDays(2));
+        verify(docs, never()).update(any());
+
+        row.setMissingSince(now.minusDays(2));
+        reconciliation.reconcile(source, Set.of(), now);
+        var update = org.mockito.ArgumentCaptor.<LambdaUpdateWrapper<KnowledgeDocumentDO>>captor();
+        verify(docs).update(update.capture());
+        assertTrue(update.getValue().getSqlSet().contains("missing_since="));
+        assertTrue(update.getValue().getParamNameValuePairs().containsValue(null));
+        assertFalse(update.getValue().getSqlSet().contains("lifecycle_status="));
+        verifyNoInteractions(events);
+
+        reconciliation.withdraw(source, now);
+        verify(docs, times(2)).update(update.capture());
+        assertTrue(update.getValue().getSqlSet().contains("lifecycle_status="));
+        assertTrue(update.getValue().getParamNameValuePairs().containsValue("archived"));
+        verify(events).publishEvent(new DocumentGovernanceChanged("space"));
+    }
+
+    @Test
+    void rollingFeedRestoresAnEntryArchivedByAnEarlierMissingScanWhenItReturns() {
+        var docs = mock(KnowledgeDocumentMapper.class);
+        var bases = mock(KnowledgeBaseMapper.class);
+        var events = mock(ApplicationEventPublisher.class);
+        var reconciliation = new KnowledgeDataSourceReconciliation(docs, bases, events);
+        var now = OffsetDateTime.parse("2026-12-02T10:00:00Z");
+        var source = new KnowledgeDataSourceDO();
+        source.setId("source");
+        source.setKbId("kb");
+        source.setKind("feed");
+        String address = "https://example.org/returning";
+        var row = KnowledgeDocumentDO.builder().id("doc").lifecycleStatus("archived").updatedBy("system")
+                .sourceLocation(address).missingSince(now.minusDays(2)).build();
+        when(docs.selectList(any())).thenReturn(List.of(row));
+        when(bases.selectById("kb")).thenReturn(KnowledgeBaseDO.builder().collectionName("space").build());
+
+        reconciliation.reconcile(source, Set.of(address), now);
+
+        var update = org.mockito.ArgumentCaptor.<LambdaUpdateWrapper<KnowledgeDocumentDO>>captor();
+        verify(docs).update(update.capture());
+        assertTrue(update.getValue().getSqlSet().contains("lifecycle_status="));
+        assertTrue(update.getValue().getParamNameValuePairs().containsValue("active"));
+        assertTrue(update.getValue().getParamNameValuePairs().containsValue(null));
         verify(events).publishEvent(new DocumentGovernanceChanged("space"));
     }
 }

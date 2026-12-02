@@ -16,10 +16,13 @@ import org.springframework.transaction.support.TransactionTemplate;
 import java.time.OffsetDateTime;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.StringJoiner;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.IntFunction;
+import java.util.function.Supplier;
 
 /**
  * pgvector 检索的业务过滤：向量保留不等于允许返回，业务表是启停状态的唯一来源。
@@ -210,15 +213,9 @@ public class PgKnowledgeVectorSearchService implements KnowledgeVectorSearchServ
                 return List.of();
             }
             int window = Math.min(1000, Math.max(topK * 2, 60));
-            var bm25Rows = chunks.searchKeywordsBm25(kbId, collectionName, question, topK, window, asOf);
-            if (bm25Rows.size() < topK) {
-                bm25Rows = chunks.searchKeywordsBm25(kbId, collectionName, question, topK,
-                        Math.min(1000, window * 4), asOf);
-            }
-            if (bm25Rows.isEmpty()) {
-                return List.of();
-            }
-            return bm25Rows.stream()
+            return searchBm25WithFallback(topK, window, Math.min(1000, window * 4),
+                    depth -> chunks.searchKeywordsBm25(kbId, collectionName, question, topK, depth, asOf),
+                    () -> chunks.searchKeywords(collectionName, question, topK, asOf)).stream()
                     .map(row -> lexicalHit(row, "keyword", row.distance()))
                     .toList();
         }
@@ -377,6 +374,7 @@ public class PgKnowledgeVectorSearchService implements KnowledgeVectorSearchServ
                                                                     ? searchBm25Term(
                                                                             resolvedKbId,
                                                                             collectionName,
+                                                                            question,
                                                                             term.term(),
                                                                             excludedList,
                                                                             perTermLimit, asOf)
@@ -424,14 +422,31 @@ public class PgKnowledgeVectorSearchService implements KnowledgeVectorSearchServ
     }
 
     private List<KnowledgeChunkMapper.VectorHit> searchBm25Term(
-            String kbId, String collection, String term, List<String> excluded, int limit, OffsetDateTime asOf) {
+            String kbId, String collection, String question, String term, List<String> excluded,
+            int limit, OffsetDateTime asOf) {
         int window = Math.min(400, Math.max(limit * 4, 40));
-        var rows = chunks.searchKeywordByTermBm25(kbId, collection, term, excluded, limit, window, asOf);
-        if (rows.size() < limit && window < 400) {
-            return chunks.searchKeywordByTermBm25(kbId, collection, term, excluded, limit,
-                    Math.min(400, window * 4), asOf);
+        return searchBm25WithFallback(limit, window, Math.min(400, window * 4),
+                depth -> chunks.searchKeywordByTermBm25(kbId, collection, term, excluded, limit, depth, asOf),
+                () -> chunks.searchKeywordByTerm(collection, question, term, excluded, limit, asOf));
+    }
+
+    private static List<KnowledgeChunkMapper.VectorHit> searchBm25WithFallback(
+            int limit, int window, int widerWindow, IntFunction<List<KnowledgeChunkMapper.Bm25Row>> search,
+            Supplier<List<KnowledgeChunkMapper.VectorHit>> qualifiedSearch) {
+        var rows = search.apply(window);
+        var hits = rows.stream().map(KnowledgeChunkMapper.Bm25Row::getHit).filter(java.util.Objects::nonNull).toList();
+        boolean windowFull = !rows.isEmpty() && rows.get(0).isWindowFull();
+        if (hits.size() < limit && windowFull && widerWindow > window) {
+            rows = search.apply(widerWindow);
+            hits = rows.stream().map(KnowledgeChunkMapper.Bm25Row::getHit).filter(java.util.Objects::nonNull).toList();
+            windowFull = !rows.isEmpty() && rows.get(0).isWindowFull();
         }
-        return rows;
+        if (hits.size() >= limit || !windowFull) return hits;
+
+        var byId = new LinkedHashMap<String, KnowledgeChunkMapper.VectorHit>();
+        hits.forEach(hit -> byId.put(hit.id(), hit));
+        qualifiedSearch.get().forEach(hit -> byId.putIfAbsent(hit.id(), hit));
+        return byId.values().stream().limit(limit).toList();
     }
 
     private static String[] splitHeadingAndBody(String displayContent) {
@@ -512,6 +527,20 @@ public class PgKnowledgeVectorSearchService implements KnowledgeVectorSearchServ
     @Override
     public List<Hit> retainCurrent(String collectionName, List<Hit> hits, OffsetDateTime asOf) {
         return new KnowledgeRetrievalContext(chunks, asOf).retainCurrent(collectionName, hits);
+    }
+
+    @Override
+    public boolean hasPublishedVersionDrift(String collectionName, List<Hit> rejected, OffsetDateTime asOf) {
+        var versioned = rejected.stream()
+                .filter(hit -> hit.publishedParseVersion() != null && hit.docId() != null).toList();
+        if (versioned.isEmpty()) return false;
+
+        var ids = versioned.stream().map(Hit::docId).distinct().toList();
+        var current = new HashMap<String, Long>();
+        chunks.publishedVersions(collectionName, ids, asOf)
+                .forEach(row -> current.put(row.docId(), row.version()));
+        return versioned.stream().anyMatch(hit -> current.containsKey(hit.docId())
+                && !current.get(hit.docId()).equals(hit.publishedParseVersion()));
     }
 
     private List<java.util.Map<String, Object>> locators(String value) {

@@ -6,6 +6,7 @@ import static org.mockito.Mockito.*;
 
 import com.documind.kb.dao.entity.KnowledgeChunkDO;
 import com.documind.kb.dao.mapper.KnowledgeChunkMapper;
+import com.documind.kb.service.KnowledgeVectorSearchService.ExpansionSeed;
 import com.documind.kb.service.KnowledgeVectorSearchService.Hit;
 import com.documind.repository.vector.config.RagVectorProperties;
 
@@ -16,6 +17,7 @@ import org.springframework.transaction.support.SimpleTransactionStatus;
 
 import java.time.OffsetDateTime;
 import java.util.List;
+import java.util.Set;
 
 class PgKnowledgeVectorSearchServiceTest {
 
@@ -95,8 +97,10 @@ class PgKnowledgeVectorSearchServiceTest {
                 "chunk", "doc", "kb", "body", "doc.md", "md", 0.8, null, 1, "v2", asOf, null, 2L);
         when(mapper.hasBm25Index()).thenReturn(true);
         when(mapper.findKeywordEnabledKbId("col")).thenReturn("kb");
-        when(mapper.searchKeywordsBm25("kb", "col", "policy", 2, 60, asOf)).thenReturn(List.of());
-        when(mapper.searchKeywordsBm25("kb", "col", "policy", 2, 240, asOf)).thenReturn(List.of(row));
+        when(mapper.searchKeywordsBm25("kb", "col", "policy", 2, 60, asOf))
+                .thenReturn(List.of(bm25(null, true)));
+        when(mapper.searchKeywordsBm25("kb", "col", "policy", 2, 240, asOf))
+                .thenReturn(List.of(bm25(row, false)));
 
         var hits = new PgKnowledgeVectorSearchService(mapper, props768()).searchKeywords("col", "policy", 2, asOf);
 
@@ -105,6 +109,66 @@ class PgKnowledgeVectorSearchServiceTest {
         var order = inOrder(mapper);
         order.verify(mapper).searchKeywordsBm25("kb", "col", "policy", 2, 60, asOf);
         order.verify(mapper).searchKeywordsBm25("kb", "col", "policy", 2, 240, asOf);
+        verify(mapper, never()).searchKeywords(anyString(), anyString(), anyInt(), any(OffsetDateTime.class));
+    }
+
+    @Test
+    void fullBm25WindowsWithNoEligibleHitsFallBackToScopedKeywordSearch() {
+        var mapper = mock(KnowledgeChunkMapper.class);
+        var asOf = OffsetDateTime.parse("2026-12-02T10:00:00Z");
+        var eligible = new KnowledgeChunkMapper.VectorHit(
+                "eligible", "doc", "kb", "policy", "doc.md", "md", 0.8);
+        when(mapper.hasBm25Index()).thenReturn(true);
+        when(mapper.findKeywordEnabledKbId("col")).thenReturn("kb");
+        when(mapper.searchKeywordsBm25("kb", "col", "policy", 2, 60, asOf))
+                .thenReturn(List.of(bm25(null, true)));
+        when(mapper.searchKeywordsBm25("kb", "col", "policy", 2, 240, asOf))
+                .thenReturn(List.of(bm25(null, true)));
+        when(mapper.searchKeywords("col", "policy", 2, asOf)).thenReturn(List.of(eligible));
+
+        var hits = new PgKnowledgeVectorSearchService(mapper, props768()).searchKeywords("col", "policy", 2, asOf);
+
+        assertEquals(List.of("eligible"), hits.stream().map(Hit::chunkId).toList());
+        var order = inOrder(mapper);
+        order.verify(mapper).searchKeywordsBm25("kb", "col", "policy", 2, 60, asOf);
+        order.verify(mapper).searchKeywordsBm25("kb", "col", "policy", 2, 240, asOf);
+        order.verify(mapper).searchKeywords("col", "policy", 2, asOf);
+    }
+
+    @Test
+    void termExpansionUsesTheQualifiedFallbackWithSameTimeAndExclusions() {
+        var mapper = mock(KnowledgeChunkMapper.class);
+        var asOf = OffsetDateTime.parse("2026-12-02T10:00:00Z");
+        var eligible = new KnowledgeChunkMapper.VectorHit(
+                "eligible", "doc", "kb", "tributary", "doc.md", "md", 0.8);
+        var excluded = List.of("seed");
+        when(mapper.countEligibleKeywordChunks("col")).thenReturn(10L);
+        when(mapper.countKeywordTermDocs(eq("col"), anyList()))
+                .thenReturn(List.of(new KnowledgeChunkMapper.TermDocFreq("tributary", 1L)));
+        when(mapper.hasBm25Index()).thenReturn(true);
+        when(mapper.findKeywordEnabledKbId("col")).thenReturn("kb");
+        when(mapper.searchKeywordByTermBm25("kb", "col", "tributary", excluded, 5, 40, asOf))
+                .thenReturn(List.of(bm25(null, true)));
+        when(mapper.searchKeywordByTermBm25("kb", "col", "tributary", excluded, 5, 160, asOf))
+                .thenReturn(List.of(bm25(null, true)));
+        when(mapper.searchKeywordByTerm("col", "policy", "tributary", excluded, 5, asOf))
+                .thenReturn(List.of(eligible));
+
+        var hits = new PgKnowledgeVectorSearchService(mapper, props768()).expandByTerms("col", "policy",
+                List.of(new ExpansionSeed("seed", "tributary tributary", 0.9)), Set.of("seed"), 1, 5, asOf);
+
+        assertEquals(List.of("eligible"), hits.stream().map(Hit::chunkId).toList());
+        var order = inOrder(mapper);
+        order.verify(mapper).searchKeywordByTermBm25("kb", "col", "tributary", excluded, 5, 40, asOf);
+        order.verify(mapper).searchKeywordByTermBm25("kb", "col", "tributary", excluded, 5, 160, asOf);
+        order.verify(mapper).searchKeywordByTerm("col", "policy", "tributary", excluded, 5, asOf);
+    }
+
+    private static KnowledgeChunkMapper.Bm25Row bm25(KnowledgeChunkMapper.VectorHit hit, boolean windowFull) {
+        var row = new KnowledgeChunkMapper.Bm25Row();
+        row.setHit(hit);
+        row.setWindowFull(windowFull);
+        return row;
     }
 
     @Test
@@ -124,6 +188,10 @@ class PgKnowledgeVectorSearchServiceTest {
 
         assertEquals(List.of(current),
                 service.retainCurrent("col", List.of(retired, current, missingNeighbor), asOf));
+        when(mapper.publishedVersions("col", List.of("doc"), asOf))
+                .thenReturn(List.of(new KnowledgeChunkMapper.PublishedVersion("doc", 2L)));
+        assertTrue(service.hasPublishedVersionDrift("col", List.of(retired), asOf));
+        assertFalse(service.hasPublishedVersionDrift("col", List.of(missingNeighbor), asOf));
     }
 
     @Test

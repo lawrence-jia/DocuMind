@@ -33,30 +33,44 @@ public class KnowledgeDataSourceReconciliation {
     }
 
     private void reconcile(KnowledgeDataSourceDO source, Set<String> discovered, OffsetDateTime now, boolean withdrawn) {
-        var rows = documents.selectList(Wrappers.lambdaQuery(KnowledgeDocumentDO.class)
+        boolean rolling = !withdrawn && !KnowledgeDataSourceLinks.isCompleteInventory(source.getKind());
+        var query = Wrappers.lambdaQuery(KnowledgeDocumentDO.class)
                 .eq(KnowledgeDocumentDO::getDataSourceId, source.getId()).eq(KnowledgeDocumentDO::getKbId, source.getKbId())
-                .eq(KnowledgeDocumentDO::getLifecycleStatus, "active")
-                .orderByAsc(KnowledgeDocumentDO::getId).last("FOR UPDATE"));
-        boolean archived = false;
+                .and(status -> {
+                    status.eq(KnowledgeDocumentDO::getLifecycleStatus, "active");
+                    if (rolling) status.isNotNull(KnowledgeDocumentDO::getMissingSince);
+                    if (rolling && !discovered.isEmpty()) {
+                        // Recover older automatic feed archives when the item appears again.
+                        status.or(legacy -> legacy.eq(KnowledgeDocumentDO::getLifecycleStatus, "archived")
+                                .eq(KnowledgeDocumentDO::getUpdatedBy, "system")
+                                .isNotNull(KnowledgeDocumentDO::getMissingSince)
+                                .in(KnowledgeDocumentDO::getSourceLocation, discovered));
+                    }
+                });
+        var rows = documents.selectList(query.orderByAsc(KnowledgeDocumentDO::getId).last("FOR UPDATE"));
+        boolean changedLifecycle = false;
         for (var row : rows) {
             var missing = row.getMissingSince();
             boolean seen = !withdrawn && row.getSourceLocation() != null && discovered.contains(row.getSourceLocation());
-            if (seen && missing == null) continue;
+            if ((seen || rolling) && missing == null) continue;
             boolean confirm = withdrawn || (!seen && missing != null && !now.isBefore(missing.plus(CONFIRM_AFTER)));
-            if (!seen && missing != null && !confirm) continue;
+            if (!rolling && !seen && missing != null && !confirm) continue;
 
             var update = Wrappers.lambdaUpdate(KnowledgeDocumentDO.class)
                     .eq(KnowledgeDocumentDO::getId, row.getId())
-                    .set(KnowledgeDocumentDO::getMissingSince, seen ? null : missing == null ? now : missing)
+                    .set(KnowledgeDocumentDO::getMissingSince, seen || rolling ? null : missing == null ? now : missing)
                     .set(KnowledgeDocumentDO::getUpdateTime, Date.from(now.toInstant()));
-            if (confirm) {
+            if (rolling && "archived".equals(row.getLifecycleStatus())) {
+                update.set(KnowledgeDocumentDO::getLifecycleStatus, "active");
+                changedLifecycle = true;
+            } else if (!rolling && confirm) {
                 update.set(KnowledgeDocumentDO::getLifecycleStatus, "archived")
                         .set(KnowledgeDocumentDO::getUpdatedBy, "system");
-                archived = true;
+                changedLifecycle = true;
             }
             documents.update(update);
         }
-        if (archived) {
+        if (changedLifecycle) {
             var base = bases.selectById(source.getKbId());
             if (base != null) events.publishEvent(new DocumentGovernanceChanged(base.getCollectionName()));
         }

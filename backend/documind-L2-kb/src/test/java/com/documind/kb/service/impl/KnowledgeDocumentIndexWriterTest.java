@@ -154,14 +154,19 @@ class KnowledgeDocumentIndexWriterTest {
         verify(jdbc, never()).update(contains("DELETE FROM t_document_index_allocation WHERE doc_id=?"), eq("doc"), eq(1L));
     }
 
-    @Test
-    void replacementPublishesItsFingerprintsTogetherWithPredecessorRetirement() {
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {true, false})
+    void replacementPublishesItsFingerprintsTogetherWithPredecessorHandoff(boolean scheduled) {
         doc.setPublishedParseVersion(0L);
+        doc.setEnabled(1);
         doc.setLifecycleStatus("active");
         doc.setDocFamilyId("family");
         doc.setSupersedesDocId("prior");
+        var handoff = scheduled ? java.time.OffsetDateTime.now().plusDays(2) : null;
+        doc.setEffectiveFrom(handoff);
         var prior = KnowledgeDocumentDO.builder().id("prior").kbId("kb").lifecycleStatus("active")
-                .enabled(1).publishedParseVersion(1L).docFamilyId("family").build();
+                .enabled(1).publishedParseVersion(1L).docFamilyId("family")
+                .effectiveTo(java.time.OffsetDateTime.now().plusDays(3)).build();
         when(documents.selectList(any())).thenReturn(List.of(doc, prior));
 
         writer.process(doc, kb, List.of(chunk("new", "replacement body", "", 0)), task, extraction);
@@ -178,9 +183,29 @@ class KnowledgeDocumentIndexWriterTest {
         assertTrue(publication.getParamNameValuePairs().values().stream()
                 .anyMatch(value -> value instanceof String text && text.contains("\"extractionId\":\"extraction\"")));
         var retirement = writes.getAllValues().get(0);
-        assertTrue(retirement.getSqlSet().contains("lifecycle_status"));
-        assertTrue(retirement.getParamNameValuePairs().containsValue("superseded"));
+        assertEquals(scheduled, retirement.getSqlSet().contains("effective_to="));
+        assertEquals(!scheduled, retirement.getSqlSet().contains("lifecycle_status="));
+        assertTrue(retirement.getParamNameValuePairs().containsValue(scheduled ? handoff : "superseded"));
         ordered.verify(events).publishEvent(new KnowledgeDocumentServiceImpl.DocumentGovernanceChanged("space"));
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"未启用", "已过期"})
+    void firstPublicationRejectsAnIneligibleSuccessor(String reason) {
+        doc.setPublishedParseVersion(0L);
+        doc.setEnabled(reason.equals("未启用") ? 0 : 1);
+        doc.setLifecycleStatus("active");
+        doc.setEffectiveTo(reason.equals("已过期") ? java.time.OffsetDateTime.now().minusMinutes(1) : null);
+        doc.setSupersedesDocId("prior");
+        when(documents.selectList(any())).thenReturn(List.of(doc));
+
+        var error = assertThrows(com.documind.foundation.exceptions.ClientException.class, () ->
+                writer.process(doc, kb, List.of(chunk("new", "replacement body", "", 0)), task, extraction));
+
+        assertTrue(error.getMessage().contains(reason), error.getMessage());
+        verify(documents, never()).update(any());
+        verify(jdbc, never()).update(contains("SET published=TRUE"), anyString(), anyLong());
+        verifyNoInteractions(events);
     }
 
     @Test
