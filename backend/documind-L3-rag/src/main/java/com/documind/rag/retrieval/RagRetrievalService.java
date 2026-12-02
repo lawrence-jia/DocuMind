@@ -1,11 +1,13 @@
 package com.documind.rag.retrieval;
 
 import com.documind.foundation.exceptions.ClientException;
+import com.documind.kb.service.KbTermExpansionService;
 import com.documind.kb.service.KnowledgeBaseCatalog;
 import com.documind.kb.service.KnowledgeVectorSearchService;
 import com.documind.kb.service.RetrievalPatchService;
 import com.documind.kb.service.RetrievalPatchService.Kind;
 import com.documind.rag.config.RagChatProperties;
+import com.documind.rag.service.QueryTermNormalizer;
 import com.documind.repository.embedding.EmbeddingService;
 import com.documind.repository.rerank.ConfiguredReranker;
 import com.documind.repository.rerank.JevDecisionClient;
@@ -33,6 +35,7 @@ public class RagRetrievalService {
             org.slf4j.LoggerFactory.getLogger(RagRetrievalService.class);
     private static final double RERANK_DEGRADE_FLOOR = 0.30;
     private static final double RERANK_DEGRADE_FACTOR = 0.70;
+    private static final double SYNONYM_EXPANSION_WEIGHT = 0.60;
     private static final int MAX_RERANK_CANDIDATES = 200;
 
     private final KnowledgeBaseCatalog catalog;
@@ -42,6 +45,8 @@ public class RagRetrievalService {
     private final ConfiguredReranker reranker;
     private final Optional<JevDecisionClient> jevClient;
     private final RetrievalPatchService feedback;
+    private final Optional<QueryTermNormalizer> termNormalizer;
+    private final Optional<KbTermExpansionService> termExpansion;
 
     public RagRetrievalService(
             KnowledgeBaseCatalog catalog,
@@ -49,7 +54,16 @@ public class RagRetrievalService {
             KnowledgeVectorSearchService search,
             RagChatProperties properties,
             ConfiguredReranker reranker) {
-        this(catalog, embeddings, search, properties, reranker, Optional.empty(), null);
+        this(
+                catalog,
+                embeddings,
+                search,
+                properties,
+                reranker,
+                Optional.empty(),
+                null,
+                Optional.empty(),
+                Optional.empty());
     }
 
     public RagRetrievalService(
@@ -59,7 +73,16 @@ public class RagRetrievalService {
             RagChatProperties properties,
             ConfiguredReranker reranker,
             Optional<JevDecisionClient> jevClient) {
-        this(catalog, embeddings, search, properties, reranker, jevClient, null);
+        this(
+                catalog,
+                embeddings,
+                search,
+                properties,
+                reranker,
+                jevClient,
+                null,
+                Optional.empty(),
+                Optional.empty());
     }
 
     public RagRetrievalService(
@@ -69,7 +92,36 @@ public class RagRetrievalService {
             RagChatProperties properties,
             ConfiguredReranker reranker,
             RetrievalPatchService feedback) {
-        this(catalog, embeddings, search, properties, reranker, Optional.empty(), feedback);
+        this(
+                catalog,
+                embeddings,
+                search,
+                properties,
+                reranker,
+                Optional.empty(),
+                feedback,
+                Optional.empty(),
+                Optional.empty());
+    }
+
+    public RagRetrievalService(
+            KnowledgeBaseCatalog catalog,
+            EmbeddingService embeddings,
+            KnowledgeVectorSearchService search,
+            RagChatProperties properties,
+            ConfiguredReranker reranker,
+            Optional<JevDecisionClient> jevClient,
+            RetrievalPatchService feedback) {
+        this(
+                catalog,
+                embeddings,
+                search,
+                properties,
+                reranker,
+                jevClient,
+                feedback,
+                Optional.empty(),
+                Optional.empty());
     }
 
     @Autowired
@@ -80,7 +132,9 @@ public class RagRetrievalService {
             RagChatProperties properties,
             ConfiguredReranker reranker,
             Optional<JevDecisionClient> jevClient,
-            RetrievalPatchService feedback) {
+            RetrievalPatchService feedback,
+            Optional<QueryTermNormalizer> termNormalizer,
+            Optional<KbTermExpansionService> termExpansion) {
         this.catalog = catalog;
         this.embeddings = embeddings;
         this.search = search;
@@ -88,6 +142,8 @@ public class RagRetrievalService {
         this.reranker = reranker;
         this.jevClient = jevClient;
         this.feedback = feedback;
+        this.termNormalizer = termNormalizer;
+        this.termExpansion = termExpansion;
     }
 
     private record EmbeddingKey(String model, String question) {}
@@ -97,6 +153,8 @@ public class RagRetrievalService {
     private record ScoredEvidence(RagEvidence evidence, double score, double modelScore) {}
 
     private record Ranking(List<ScoredEvidence> items, boolean modelScored) {}
+
+    private record FallbackOutcome(List<ScoredEvidence> fused, Ranking ranking) {}
 
     private List<ScoredEvidence> candidates(
             KnowledgeBaseCatalog.Scope scope,
@@ -133,9 +191,20 @@ public class RagRetrievalService {
                                 hit.chunkId(), hit, (a, b) -> a.distance() <= b.distance() ? a : b);
                 }
             }
-            if (scope.keywordEnabled())
-                for (var hit : search.searchKeywords(scope.collectionName(), question, recallTopK))
+            if (scope.keywordEnabled()) {
+                Map<String, Double> extraTermWeights =
+                        collectLexicalExpansions(scope, question, false);
+                var keywordHits =
+                        extraTermWeights.isEmpty()
+                                ? search.searchKeywords(scope.collectionName(), question, recallTopK)
+                                : search.searchKeywordsExpanded(
+                                        scope.collectionName(),
+                                        question,
+                                        extraTermWeights,
+                                        recallTopK);
+                for (var hit : keywordHits)
                     bestKeyword.merge(hit.chunkId(), hit, (a, b) -> a.score() >= b.score() ? a : b);
+            }
             for (var hit : search.searchEntities(scope.collectionName(), question, recallTopK))
                 bestEntity.merge(hit.chunkId(), hit, (a, b) -> a.score() >= b.score() ? a : b);
         }
@@ -231,6 +300,50 @@ public class RagRetrievalService {
             channels.add(new WeightedChannel(hits, properties.getRrfVectorWeight()));
         }
         return fuseWeightedChannels(channels, 600);
+    }
+
+    private Map<String, Double> collectLexicalExpansions(
+            KnowledgeBaseCatalog.Scope scope, String question, boolean allowTermVector) {
+        var extra = new LinkedHashMap<String, Double>();
+        if (properties.isSynonymExpansionEnabled() && termNormalizer.isPresent()) {
+            try {
+                for (String term :
+                        termNormalizer.get().expandBidirectional(scope.id(), question)) {
+                    extra.merge(term, SYNONYM_EXPANSION_WEIGHT, Math::max);
+                }
+            } catch (RuntimeException failure) {
+                log.debug("Query synonym expansion skipped: {}", failure.getMessage());
+            }
+        }
+        if (allowTermVector
+                && properties.isTermVectorExpansionEnabled()
+                && scope.vectorEnabled()
+                && termExpansion.isPresent()) {
+            try {
+                Map<String, Double> vectorTerms =
+                        termExpansion
+                                .get()
+                                .expandQueryTerms(
+                                        scope.collectionName(),
+                                        scope.embeddingModel(),
+                                        question,
+                                        properties.getTermVectorMinSimilarity(),
+                                        properties.getTermVectorMaxExpansions());
+                if (vectorTerms != null) {
+                    for (var entry : vectorTerms.entrySet()) {
+                        if (entry.getKey() != null
+                                && !entry.getKey().isBlank()
+                                && entry.getValue() != null
+                                && entry.getValue() > 0.0) {
+                            extra.merge(entry.getKey(), entry.getValue(), Math::max);
+                        }
+                    }
+                }
+            } catch (RuntimeException failure) {
+                log.debug("Vocabulary term-vector expansion skipped: {}", failure.getMessage());
+            }
+        }
+        return extra;
     }
 
     private List<RagEvidence> byScore(Map<String, KnowledgeVectorSearchService.Hit> hits) {
@@ -464,19 +577,25 @@ public class RagRetrievalService {
         var fused = targets.size() == 1 ? singleKbResult : fuseChannels(channels, 600);
         if (diagnostics != null) fused = fused.subList(0, diagnostics.admitted(fused.size()));
         var initialRanking = scoreAndRank(questionList, fused, List.of(), resultLimit, cancelled);
+        var fallbackOutcome =
+                maybeRunTable1Fallback(
+                        targets, scopes, questionList, fused, initialRanking, resultLimit, cancelled);
+        var effectiveFused = fallbackOutcome.fused();
+        var effectiveInitialRanking = fallbackOutcome.ranking();
         var scored =
-                shouldSkipMultihop(questionList, initialRanking)
-                        ? initialRanking.items()
+                shouldSkipMultihop(questionList, effectiveInitialRanking)
+                        ? effectiveInitialRanking.items()
                         : runMultihopExpansion(
                                 scopes,
                                 questionList,
-                                fused,
-                                initialRanking.items(),
+                                effectiveFused,
+                                effectiveInitialRanking.items(),
                                 resultLimit,
                                 cancelled);
         var collapsed = expandAndCollapseParentSlots(scopes, scored, cancelled, draft);
         if (diagnostics != null) {
-            diagnostics.record("fused", fused.stream().map(ScoredEvidence::evidence).toList());
+            diagnostics.record(
+                    "fused", effectiveFused.stream().map(ScoredEvidence::evidence).toList());
             diagnostics.record("reranked", scored.stream().map(ScoredEvidence::evidence).toList());
             diagnostics.record(
                     "collapsed", collapsed.stream().map(ScoredEvidence::evidence).toList());
@@ -494,6 +613,131 @@ public class RagRetrievalService {
             }
         }
         return selected;
+    }
+
+    private boolean needsTable1Fallback(
+            List<String> questions, List<ScoredEvidence> fused, Ranking initialRanking) {
+        double threshold = properties.getTermVectorFallbackThreshold();
+        if (!properties.isTermVectorExpansionEnabled()
+                || termExpansion.isEmpty()
+                || threshold <= 0.0) {
+            return false;
+        }
+        if (initialRanking.items().isEmpty() || fused.size() < 3) {
+            return true;
+        }
+        if (initialRanking.modelScored()) {
+            double topModelScore = initialRanking.items().get(0).modelScore();
+            if (!Double.isFinite(topModelScore) || topModelScore < threshold) {
+                return true;
+            }
+            if (questions != null
+                    && questions.size() > 1
+                    && topModelScore < properties.getMultihopSkipThreshold()) {
+                double secondModelScore =
+                        initialRanking.items().size() < 2
+                                ? 0.0
+                                : initialRanking.items().get(1).modelScore();
+                return !Double.isFinite(secondModelScore) || secondModelScore < 0.30;
+            }
+        }
+        return false;
+    }
+
+    /** Runs Table 1 vector-term expansion only when first-pass ranking is empty or low-confidence. */
+    private FallbackOutcome maybeRunTable1Fallback(
+            List<Target> targets,
+            Map<String, KnowledgeBaseCatalog.Scope> scopes,
+            List<String> questionList,
+            List<ScoredEvidence> fused,
+            Ranking initialRanking,
+            int resultLimit,
+            BooleanSupplier cancelled) {
+        if (!needsTable1Fallback(questionList, fused, initialRanking)) {
+            return new FallbackOutcome(fused, initialRanking);
+        }
+        var existingChunkIds = new HashSet<String>(fused.size());
+        for (var item : fused) {
+            if (item.evidence() instanceof RagEvidence.Vector v) {
+                existingChunkIds.add(v.hit().chunkId());
+            }
+        }
+        var rescued = new ArrayList<ScoredEvidence>();
+        for (var target : targets) {
+            checkCancelled(cancelled);
+            var scope = scopes.get(target.kbId());
+            if (scope == null
+                    || !scope.keywordEnabled()
+                    || !scope.vectorEnabled()
+                    || target.questions().isEmpty()) {
+                continue;
+            }
+            String primaryQuestion = target.questions().get(0);
+            Map<String, Double> vectorTerms = Map.of();
+            try {
+                vectorTerms =
+                        termExpansion
+                                .get()
+                                .expandQueryTerms(
+                                        scope.collectionName(),
+                                        scope.embeddingModel(),
+                                        primaryQuestion,
+                                        properties.getTermVectorMinSimilarity(),
+                                        properties.getTermVectorMaxExpansions());
+            } catch (RuntimeException failure) {
+                log.debug("Vocabulary term-vector fallback skipped: {}", failure.getMessage());
+            }
+            if (vectorTerms == null || vectorTerms.isEmpty()) {
+                continue;
+            }
+            int limit = target.topK() <= 0 ? properties.getTopK() : Math.min(100, target.topK());
+            int recallDepth = Math.min(200, Math.max(limit, properties.getEmbeddingTopK()));
+            var hits =
+                    search.searchKeywordsExpanded(
+                            scope.collectionName(), primaryQuestion, vectorTerms, recallDepth);
+            if (hits == null) {
+                continue;
+            }
+            int rank = 0;
+            for (var hit : hits) {
+                if (existingChunkIds.add(hit.chunkId())) {
+                    double prior = 0.5 / (1.0 + rank);
+                    rescued.add(new ScoredEvidence(new RagEvidence.Vector(hit), prior, 0.0));
+                    rank++;
+                }
+            }
+        }
+        double initialTopScore =
+                initialRanking.items().isEmpty()
+                        ? 0.0
+                        : initialRanking.items().get(0).modelScore();
+        log.info(
+                "Table 1 词表兜底扩词触发: initialTopScore={}, initialCandidates={}, rescuedCandidates={}",
+                initialTopScore,
+                fused.size(),
+                rescued.size());
+        if (rescued.isEmpty()) {
+            return new FallbackOutcome(fused, initialRanking);
+        }
+        int keepExisting = Math.min(15, fused.size());
+        int keepRescued = Math.min(15, rescued.size());
+        var mergedCandidates = new ArrayList<ScoredEvidence>(fused.size() + rescued.size());
+        mergedCandidates.addAll(fused.subList(0, keepExisting));
+        mergedCandidates.addAll(rescued.subList(0, keepRescued));
+        if (fused.size() < MAX_RERANK_CANDIDATES) {
+            if (keepExisting < fused.size()) {
+                mergedCandidates.addAll(fused.subList(keepExisting, fused.size()));
+            }
+            if (keepRescued < rescued.size()) {
+                mergedCandidates.addAll(rescued.subList(keepRescued, rescued.size()));
+            }
+        }
+        var fallbackRanking =
+                scoreAndRank(questionList, mergedCandidates, List.of(), resultLimit, cancelled);
+        if (fallbackRanking.items().isEmpty()) {
+            return new FallbackOutcome(fused, initialRanking);
+        }
+        return new FallbackOutcome(List.copyOf(mergedCandidates), fallbackRanking);
     }
 
     private List<ScoredEvidence> runMultihopExpansion(

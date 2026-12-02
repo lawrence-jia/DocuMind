@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.documind.kb.dao.mapper.KbTermEmbeddingMapper">
+    <resultMap id="similarTerm" type="com.documind.kb.dao.mapper.KbTermEmbeddingMapper$SimilarTerm">
+        <constructor>
+            <arg column="term" javaType="string"/>
+            <arg column="similarity" javaType="_double"/>
+            <arg column="doc_freq" javaType="_int"/>
+        </constructor>
+    </resultMap>
+
+    <select id="findExistingTerms" resultType="string">
+        SELECT term
+        FROM t_kb_term_embedding
+        WHERE kb_id = #{kbId}
+          AND term IN
+          <foreach collection="terms" item="term" open="(" separator="," close=")">#{term}</foreach>
+    </select>
+
+    <update id="incrementDocFreq">
+        UPDATE t_kb_term_embedding
+        SET doc_freq = doc_freq + 1,
+            update_time = CURRENT_TIMESTAMP
+        WHERE kb_id = #{kbId}
+          AND term IN
+          <foreach collection="terms" item="term" open="(" separator="," close=")">#{term}</foreach>
+    </update>
+
+    <insert id="upsertTerm">
+        INSERT INTO t_kb_term_embedding (kb_id, collection_name, term, doc_freq, embedding, update_time)
+        VALUES (#{kbId}, #{collectionName}, #{term}, #{docFreq}, CAST(#{vector} AS vector), CURRENT_TIMESTAMP)
+        ON CONFLICT (kb_id, term) DO UPDATE
+        SET collection_name = EXCLUDED.collection_name,
+            doc_freq = t_kb_term_embedding.doc_freq + EXCLUDED.doc_freq,
+            embedding = EXCLUDED.embedding,
+            update_time = CURRENT_TIMESTAMP
+    </insert>
+
+    <delete id="deleteByKbId">
+        DELETE FROM t_kb_term_embedding WHERE kb_id = #{kbId}
+    </delete>
+
+    <select id="searchSimilarTerms" resultMap="similarTerm">
+        SELECT term,
+               1.0 - (embedding &lt;=&gt; CAST(#{vector} AS vector)) AS similarity,
+               doc_freq
+        FROM t_kb_term_embedding
+        WHERE collection_name = #{collectionName}
+          AND term &lt;&gt; #{excludeTerm}
+          AND (embedding &lt;=&gt; CAST(#{vector} AS vector)) &lt;= #{maxDistance}
+        ORDER BY embedding &lt;=&gt; CAST(#{vector} AS vector) ASC, doc_freq DESC, term ASC
+        LIMIT #{limit}
+    </select>
+</mapper>
