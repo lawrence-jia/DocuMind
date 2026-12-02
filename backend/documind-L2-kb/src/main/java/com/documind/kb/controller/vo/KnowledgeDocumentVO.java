@@ -2,6 +2,7 @@ package com.documind.kb.controller.vo;
 
 import lombok.Data;
 
+import java.time.OffsetDateTime;
 import java.time.LocalDateTime;
 
 @Data
@@ -21,6 +22,15 @@ public class KnowledgeDocumentVO {
      * 文档名称
      */
     private String docName;
+
+    private Long publishedParseVersion;
+    private String docFamilyId;
+    private String versionLabel;
+    private String supersedesDocId;
+    private String lifecycleStatus;
+    private OffsetDateTime effectiveFrom;
+    private OffsetDateTime effectiveTo;
+    private Integer authorityTier;
 
     private String parserEngine;
     private String parserConfig;

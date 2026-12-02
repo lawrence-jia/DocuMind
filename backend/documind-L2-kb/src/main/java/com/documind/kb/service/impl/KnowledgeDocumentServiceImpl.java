@@ -17,6 +17,7 @@ import com.documind.repository.vector.model.VectorChunk;
 import com.documind.foundation.exceptions.ClientException;
 import com.documind.foundation.exceptions.ServiceException;
 import com.documind.foundation.mq.producer.MessageQueueProducer;
+import com.documind.kb.controller.dto.KnowledgeDocumentGovernanceRequest;
 import com.documind.kb.controller.dto.KnowledgeDocumentPageRequest;
 import com.documind.kb.controller.dto.KnowledgeDocumentUpdateRequest;
 import com.documind.kb.controller.dto.KnowledgeDocumentUploadDTO;
@@ -41,6 +42,7 @@ import com.documind.repository.vector.VectorStoreService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.annotation.Propagation;
@@ -63,6 +65,8 @@ import java.util.*;
 @RequiredArgsConstructor
 public class KnowledgeDocumentServiceImpl implements KnowledgeDocumentService {
     private static final String CHUNK_MODE = "chunk";
+    private static final Set<String> LIFECYCLE_STATUSES =
+            Set.of("draft", "active", "superseded", "archived");
 
     private final BizChangeLogContext audit;
 
@@ -89,6 +93,7 @@ public class KnowledgeDocumentServiceImpl implements KnowledgeDocumentService {
     private final KnowledgeFileCleanupService fileCleanup;
     private final ScheduleStateManager refreshStates;
     private final PlatformTransactionManager transactions;
+    private final ApplicationEventPublisher events;
 
     @Value("knowledge-document-chunk_topic${unique-name:}")
     private String chunkTopic;
@@ -140,7 +145,8 @@ public class KnowledgeDocumentServiceImpl implements KnowledgeDocumentService {
             String normalizedFileType = normalizeFileType(stored.getOriginalFilename(), rawType);
 
             KnowledgeDocumentDO documentDO = KnowledgeDocumentDO.builder()
-                    .id(docId).kbId(kbId).parserEngine(parserEngine).parserConfig(parserConfig)
+                    .id(docId).kbId(kbId).docFamilyId(docId).lifecycleStatus("active").authorityTier(2)
+                    .parserEngine(parserEngine).parserConfig(parserConfig)
                     .docName(stored.getOriginalFilename())
                     .enabled(1)
                     .chunkCount(0)
@@ -444,6 +450,79 @@ public class KnowledgeDocumentServiceImpl implements KnowledgeDocumentService {
         audit.put(docId, documentDO, after);
         log.info("更新文档信息成功，docId={}", docId);
     }
+
+    @Override
+    @Transactional
+    @LogRecord(type="KNOWLEDGE_DOCUMENT", subType="GOVERNANCE", bizNo="{{#docId}}", success="修改文档治理元数据", fail="业务操作失败", extra=BizChangeLogContext.SNAPSHOT_EXPRESSION)
+    public void updateGovernance(String docId, KnowledgeDocumentGovernanceRequest request) {
+        String family = governanceText(request.docFamilyId());
+        String version = governanceText(request.versionLabel());
+        String supersedes = governanceText(request.supersedesDocId());
+        String status = request.lifecycleStatus();
+        Integer tier = request.authorityTier();
+        if (status == null || !LIFECYCLE_STATUSES.contains(status))
+            throw new ClientException("文档生命周期状态不合法");
+        if (tier == null || tier < 1 || tier > 4)
+            throw new ClientException("文档权威等级必须在 1 到 4 之间");
+        if (request.effectiveFrom() != null && request.effectiveTo() != null
+                && !request.effectiveFrom().isBefore(request.effectiveTo()))
+            throw new ClientException("生效开始时间必须早于结束时间");
+        if (docId.equals(supersedes)) throw new ClientException("文档不能取代自身");
+
+        // Lock both document rows in id order, shared with concurrent governance edits.
+        var ids = supersedes == null ? List.of(docId) : List.of(docId, supersedes);
+        var locked = documentMapper.selectList(new LambdaQueryWrapper<KnowledgeDocumentDO>()
+                .in(KnowledgeDocumentDO::getId, ids)
+                .orderByAsc(KnowledgeDocumentDO::getId)
+                .last("FOR UPDATE"));
+        var document = locked.stream().filter(row -> docId.equals(row.getId())).findFirst()
+                .orElseThrow(() -> new ClientException("文档不存在"));
+        var replaced = locked.stream().filter(row -> row.getId().equals(supersedes)).findFirst().orElse(null);
+        if (supersedes != null && (replaced == null || !document.getKbId().equals(replaced.getKbId())))
+            throw new ClientException("被取代文档必须存在于同一知识库");
+
+        var after = BeanUtil.copyProperties(document, KnowledgeDocumentDO.class);
+        after.setDocFamilyId(family == null ? docId : family);
+        after.setVersionLabel(version);
+        after.setSupersedesDocId(supersedes);
+        after.setLifecycleStatus(status);
+        after.setEffectiveFrom(request.effectiveFrom());
+        after.setEffectiveTo(request.effectiveTo());
+        after.setAuthorityTier(tier);
+        String operator = UserContext.getUsername();
+        Date updated = new Date();
+        documentMapper.update(new LambdaUpdateWrapper<KnowledgeDocumentDO>()
+                .eq(KnowledgeDocumentDO::getId, docId)
+                .set(KnowledgeDocumentDO::getDocFamilyId, after.getDocFamilyId())
+                .set(KnowledgeDocumentDO::getVersionLabel, after.getVersionLabel())
+                .set(KnowledgeDocumentDO::getSupersedesDocId, after.getSupersedesDocId())
+                .set(KnowledgeDocumentDO::getLifecycleStatus, after.getLifecycleStatus())
+                .set(KnowledgeDocumentDO::getEffectiveFrom, after.getEffectiveFrom())
+                .set(KnowledgeDocumentDO::getEffectiveTo, after.getEffectiveTo())
+                .set(KnowledgeDocumentDO::getAuthorityTier, after.getAuthorityTier())
+                .set(KnowledgeDocumentDO::getUpdatedBy, operator)
+                .set(KnowledgeDocumentDO::getUpdateTime, updated));
+        if ("active".equals(status) && replaced != null && !"superseded".equals(replaced.getLifecycleStatus())) {
+            documentMapper.update(new LambdaUpdateWrapper<KnowledgeDocumentDO>()
+                    .eq(KnowledgeDocumentDO::getId, replaced.getId())
+                    .set(KnowledgeDocumentDO::getLifecycleStatus, "superseded")
+                    .set(KnowledgeDocumentDO::getUpdatedBy, operator)
+                    .set(KnowledgeDocumentDO::getUpdateTime, updated));
+        }
+        audit.put(docId, document, after);
+        var base = knowledgeBaseMapper.selectById(document.getKbId());
+        if (base != null) events.publishEvent(new DocumentGovernanceChanged(base.getCollectionName()));
+    }
+
+    private static String governanceText(String value) {
+        if (!StringUtils.hasText(value)) return null;
+        String text = value.strip();
+        if (text.codePointCount(0, text.length()) > 64)
+            throw new ClientException("治理元数据文本不能超过 64 个字符");
+        return text;
+    }
+
+    record DocumentGovernanceChanged(String collectionName) {}
 
     @Override
     public IPage<KnowledgeDocumentVO> page(String kbId, KnowledgeDocumentPageRequest requestParam) {

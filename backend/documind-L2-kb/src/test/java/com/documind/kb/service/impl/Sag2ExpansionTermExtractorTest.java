@@ -69,9 +69,9 @@ class Sag2ExpansionTermExtractorTest {
         var hitB1 = new KnowledgeChunkMapper.VectorHit("b1", "d4", "kb", "gamma detail 1", "Doc4", "md", 0.7);
         var seenHit = new KnowledgeChunkMapper.VectorHit("seed-1", "d1", "kb", "already seen", "Doc1", "md", 1.0);
 
-        when(mapper.searchKeywordByTerm(eq("col"), anyString(), eq("beta"), anyList(), anyInt()))
+        when(mapper.searchKeywordByTerm(eq("col"), anyString(), eq("beta"), anyList(), anyInt(), any(java.time.OffsetDateTime.class)))
                 .thenReturn(List.of(seenHit, hitA1, hitA2));
-        when(mapper.searchKeywordByTerm(eq("col"), anyString(), eq("gamma"), anyList(), anyInt()))
+        when(mapper.searchKeywordByTerm(eq("col"), anyString(), eq("gamma"), anyList(), anyInt(), any(java.time.OffsetDateTime.class)))
                 .thenReturn(List.of(hitB1));
 
         var expanded =

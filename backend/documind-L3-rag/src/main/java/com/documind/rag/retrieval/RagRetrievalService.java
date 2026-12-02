@@ -13,6 +13,8 @@ import com.documind.repository.rerank.JevDecisionClient;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
+import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -21,6 +23,7 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CancellationException;
@@ -106,7 +109,8 @@ public class RagRetrievalService {
             Map<EmbeddingKey, float[]> queryVectors,
             List<Kind> kinds,
             String draft,
-            RetrievalDiagnostics diagnostics) {
+            RetrievalDiagnostics diagnostics,
+            OffsetDateTime asOf) {
         var bestVector = new HashMap<String, KnowledgeVectorSearchService.Hit>();
         var bestKeyword = new HashMap<String, KnowledgeVectorSearchService.Hit>();
         var bestEntity = new HashMap<String, KnowledgeVectorSearchService.Hit>();
@@ -125,7 +129,7 @@ public class RagRetrievalService {
                                     return result;
                                 });
                 checkCancelled(cancelled);
-                for (var hit : search.search(scope.collectionName(), vector, recallTopK)) {
+                for (var hit : search.search(scope.collectionName(), vector, recallTopK, asOf)) {
                     if (hit.distance() != null
                             && Double.isFinite(hit.distance())
                             && hit.distance() <= properties.getMaxDistance())
@@ -134,9 +138,9 @@ public class RagRetrievalService {
                 }
             }
             if (scope.keywordEnabled())
-                for (var hit : search.searchKeywords(scope.collectionName(), question, recallTopK))
+                for (var hit : search.searchKeywords(scope.collectionName(), question, recallTopK, asOf))
                     bestKeyword.merge(hit.chunkId(), hit, (a, b) -> a.score() >= b.score() ? a : b);
-            for (var hit : search.searchEntities(scope.collectionName(), question, recallTopK))
+            for (var hit : search.searchEntities(scope.collectionName(), question, recallTopK, asOf))
                 bestEntity.merge(hit.chunkId(), hit, (a, b) -> a.score() >= b.score() ? a : b);
         }
 
@@ -151,7 +155,7 @@ public class RagRetrievalService {
                     for (String variant : WeKnoraQueryExpander.expand(question)) {
                         if (!seenVariants.add(variant.toLowerCase())) continue;
                         checkCancelled(cancelled);
-                        for (var hit : search.searchKeywords(scope.collectionName(), variant, expTopK)) {
+                        for (var hit : search.searchKeywords(scope.collectionName(), variant, expTopK, asOf)) {
                             bestKeyword.merge(
                                     hit.chunkId(), hit, (a, b) -> a.score() >= b.score() ? a : b);
                         }
@@ -185,7 +189,7 @@ public class RagRetrievalService {
             var best = new LinkedHashMap<String, KnowledgeVectorSearchService.Hit>();
             for (String question : questions) {
                 checkCancelled(cancelled);
-                for (var hit : feedback.search(scope.id(), question, kinds, draft, recallTopK)) {
+                for (var hit : feedback.search(scope.id(), question, kinds, draft, recallTopK, asOf)) {
                     best.merge(slot(hit), hit, (a, b) -> a.score() >= b.score() ? a : b);
                 }
             }
@@ -201,6 +205,7 @@ public class RagRetrievalService {
                                         var hit = ((RagEvidence.Vector) item).hit();
                                         var original = originals.get(hit.chunkId());
                                         return original != null
+                                                        && Objects.equals(original.publishedParseVersion(), hit.publishedParseVersion())
                                                         && !"feedback_interval"
                                                                 .equals(hit.sourceType())
                                                 ? new RagEvidence.Vector(original)
@@ -222,7 +227,7 @@ public class RagRetrievalService {
                                 vector,
                                 properties.getMaxDistance(),
                                 draft,
-                                recallTopK)) {
+                                recallTopK, asOf)) {
                     intervals.merge(slot(hit), hit, (a, b) -> a.score() >= b.score() ? a : b);
                 }
             }
@@ -360,6 +365,10 @@ public class RagRetrievalService {
 
     private List<RagEvidence> selectFinalTopK(List<ScoredEvidence> collapsed, int resultLimit) {
         if (collapsed.isEmpty() || resultLimit <= 0) return List.of();
+        collapsed = collapsed.stream()
+                .map(item -> new ScoredEvidence(item.evidence(),
+                        item.score() * authorityMultiplier(item.evidence()), item.modelScore()))
+                .sorted(Comparator.comparingDouble(ScoredEvidence::score).reversed()).toList();
         if (properties.isDppDiversityEnabled() && collapsed.size() > 1) {
             var ranked = collapsed.stream().map(ScoredEvidence::evidence).toList();
             return LocalDppReranker.rank(ranked, RagEvidence::content, resultLimit).stream()
@@ -376,6 +385,14 @@ public class RagRetrievalService {
                                 properties.getMmrLambda())
                         : collapsed.stream().limit(resultLimit).toList();
         return selected.stream().map(ScoredEvidence::evidence).toList();
+    }
+
+    private static double authorityMultiplier(RagEvidence evidence) {
+        if (evidence instanceof RagEvidence.Vector v && v.hit().authorityTier() != null) {
+            // Maximum boost of 3%. Relevance thresholds are applied before governance weighting.
+            return 1.0 + (4 - v.hit().authorityTier()) * 0.01;
+        }
+        return 1.0;
     }
 
     /** WeKnora 阈值过滤与阶梯降级：主阈值 -> 0.7x 降级（不低于 0.3）-> Top-1 兜底分（默认 0.15）。 */
@@ -425,6 +442,7 @@ public class RagRetrievalService {
             List<Kind> kinds,
             String draft,
             RetrievalDiagnostics diagnostics) {
+        OffsetDateTime asOf = OffsetDateTime.now(ZoneOffset.UTC);
         if (targets.isEmpty() || targets.size() > 6) throw new ClientException("检索范围不合法");
         var scopes = new LinkedHashMap<String, KnowledgeBaseCatalog.Scope>();
         for (var target : targets) {
@@ -453,7 +471,7 @@ public class RagRetrievalService {
                             queryVectors,
                             kinds,
                             draft,
-                            diagnostics);
+                            diagnostics, asOf);
             if (targets.size() == 1) {
                 singleKbResult = perKb;
             } else {
@@ -473,16 +491,17 @@ public class RagRetrievalService {
                                 fused,
                                 initialRanking.items(),
                                 resultLimit,
-                                cancelled);
-        var collapsed = expandAndCollapseParentSlots(scopes, scored, cancelled, draft);
+                                cancelled, asOf);
+        var collapsed = expandAndCollapseParentSlots(scopes, scored, cancelled, asOf);
         if (diagnostics != null) {
             diagnostics.record("fused", fused.stream().map(ScoredEvidence::evidence).toList());
             diagnostics.record("reranked", scored.stream().map(ScoredEvidence::evidence).toList());
             diagnostics.record(
                     "collapsed", collapsed.stream().map(ScoredEvidence::evidence).toList());
         }
+        var current = retainCurrent(scopes, collapsed, draft, asOf, cancelled);
         var selected =
-                selectFinalTopK(collapsed, resultLimit).stream()
+                selectFinalTopK(current, resultLimit).stream()
                         .filter(item -> item.content() != null && !item.content().isBlank())
                         .toList();
         if (diagnostics != null) {
@@ -502,7 +521,7 @@ public class RagRetrievalService {
             List<ScoredEvidence> initialFused,
             List<ScoredEvidence> currentScored,
             int resultLimit,
-            BooleanSupplier cancelled) {
+            BooleanSupplier cancelled, OffsetDateTime asOf) {
         int maxHops = Math.min(2, properties.getMultihopMaxHops());
         if (!properties.isMultihopExpansionEnabled() || maxHops <= 0 || currentScored.isEmpty()) {
             return currentScored;
@@ -552,7 +571,7 @@ public class RagRetrievalService {
                                 entry.getValue(),
                                 seenChunkIds,
                                 properties.getMultihopTermLimit(),
-                                properties.getMultihopCandidateLimit());
+                                properties.getMultihopCandidateLimit(), asOf);
                 if (expanded == null) continue;
                 int rank = 0;
                 for (var hit : expanded) {
@@ -616,44 +635,31 @@ public class RagRetrievalService {
             Map<String, KnowledgeBaseCatalog.Scope> scopes,
             List<ScoredEvidence> ranked,
             BooleanSupplier cancelled,
-            String draft) {
+            OffsetDateTime asOf) {
         if (ranked.isEmpty()) return List.of();
         var seedsByKb = new LinkedHashMap<String, List<KnowledgeVectorSearchService.Hit>>();
-        var patchesByKb = new HashMap<String, Set<String>>();
         for (var item : ranked) {
-            if (item.evidence() instanceof RagEvidence.Vector vector) {
-                if (isFeedback(vector.hit())) {
-                    patchesByKb
-                            .computeIfAbsent(vector.kbId(), id -> new HashSet<>())
-                            .add(patchId(vector.hit()));
-                } else {
-                    seedsByKb
-                            .computeIfAbsent(vector.kbId(), id -> new ArrayList<>())
-                            .add(vector.hit());
-                }
+            if (item.evidence() instanceof RagEvidence.Vector vector && !isFeedback(vector.hit())) {
+                seedsByKb.computeIfAbsent(vector.kbId(), id -> new ArrayList<>()).add(vector.hit());
             }
         }
-        var currentPatches = new HashSet<String>();
-        patchesByKb.forEach((kb, ids) -> currentPatches.addAll(feedback.validIds(kb, ids, draft)));
 
         var expandedBySeed = new HashMap<String, KnowledgeVectorSearchService.Hit>();
         for (var entry : seedsByKb.entrySet()) {
             checkCancelled(cancelled);
             String collection = scopes.get(entry.getKey()).collectionName();
-            for (var hit : search.expand(collection, entry.getValue()))
-                for (String id : hit.matchedChunkIds()) expandedBySeed.put(id, hit);
+            for (var hit : search.expand(collection, entry.getValue(), asOf))
+                for (String id : hit.matchedChunkIds()) expandedBySeed.put(seedSlot(hit, id), hit);
         }
 
         // Collapse hits that resolve to the same parent/canonical chunkId, keeping the highest score.
         var bySlot = new LinkedHashMap<String, ScoredEvidence>();
         for (var item : ranked) {
             if (item.evidence() instanceof RagEvidence.Vector seed) {
-                if (isFeedback(seed.hit()) && !currentPatches.contains(patchId(seed.hit())))
-                    continue;
                 var hit =
                         isFeedback(seed.hit())
                                 ? seed.hit()
-                                : expandedBySeed.get(seed.hit().chunkId());
+                                : expandedBySeed.get(seedSlot(seed.hit(), seed.hit().chunkId()));
                 if (hit == null || hit.content() == null || hit.content().isBlank()) continue;
                 String slotKey = slot(hit);
                 bySlot.merge(
@@ -668,6 +674,44 @@ public class RagRetrievalService {
         return List.copyOf(bySlot.values());
     }
 
+    private List<ScoredEvidence> retainCurrent(
+            Map<String, KnowledgeBaseCatalog.Scope> scopes, List<ScoredEvidence> ranked,
+            String draft, OffsetDateTime asOf, BooleanSupplier cancelled) {
+        var patchesByKb = new LinkedHashMap<String, Set<String>>();
+        for (var item : ranked) {
+            var hit = ((RagEvidence.Vector) item.evidence()).hit();
+            if (isFeedback(hit)) {
+                patchesByKb.computeIfAbsent(hit.kbId(), key -> new HashSet<>()).add(patchId(hit));
+            }
+        }
+        var currentPatches = new HashMap<String, Set<String>>();
+        patchesByKb.forEach((kb, ids) -> {
+            checkCancelled(cancelled);
+            currentPatches.put(kb, feedback.validIds(kb, ids, draft, asOf));
+        });
+
+        // Ordinary hits and feedback excerpts from a KB share one final source snapshot.
+        var hitsByKb = new LinkedHashMap<String, List<KnowledgeVectorSearchService.Hit>>();
+        for (var item : ranked) {
+            var hit = ((RagEvidence.Vector) item.evidence()).hit();
+            if (!isFeedback(hit) || currentPatches.get(hit.kbId()).contains(patchId(hit))) {
+                hitsByKb.computeIfAbsent(hit.kbId(), key -> new ArrayList<>()).add(hit);
+            }
+        }
+        var currentHits = new HashSet<KnowledgeVectorSearchService.Hit>();
+        hitsByKb.forEach((kb, hits) -> {
+            checkCancelled(cancelled);
+            currentHits.addAll(search.retainCurrent(scopes.get(kb).collectionName(), hits, asOf));
+        });
+        return ranked.stream()
+                .filter(item -> currentHits.contains(((RagEvidence.Vector) item.evidence()).hit()))
+                .toList();
+    }
+
+    private static String seedSlot(KnowledgeVectorSearchService.Hit hit, String id) {
+        return hit.kbId() + ":" + id + ":" + hit.publishedParseVersion();
+    }
+
     private static String patchId(KnowledgeVectorSearchService.Hit hit) {
         var locators = hit.sourceLocators();
         return (String) locators.get(locators.size() - 1).get("patchId");
@@ -678,7 +722,7 @@ public class RagRetrievalService {
     }
 
     private static String slot(KnowledgeVectorSearchService.Hit hit) {
-        String key = hit.kbId() + ":" + hit.chunkId();
+        String key = seedSlot(hit, hit.chunkId());
         if ("feedback_interval".equals(hit.sourceType())) {
             return key + ":" + hit.contextChunkIds() + ":" + hit.content();
         }
@@ -739,11 +783,12 @@ public class RagRetrievalService {
             throw new ClientException("问题不能为空且不能超过 2000 字符");
     }
 
-    private record EvidenceKey(String kbId, String docId, String content) {
+    private record EvidenceKey(String kbId, String docId, Long version, String content) {
         static EvidenceKey of(RagEvidence item) {
             return new EvidenceKey(
                     item.kbId(),
                     item.docId(),
+                    item instanceof RagEvidence.Vector v ? v.hit().publishedParseVersion() : null,
                     item instanceof RagEvidence.Vector v
                                     && "feedback_interval".equals(v.hit().sourceType())
                             ? slot(v.hit())

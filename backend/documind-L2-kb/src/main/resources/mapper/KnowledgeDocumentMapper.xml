@@ -16,7 +16,9 @@
         JOIN t_knowledge_base kb ON kb.id = d.kb_id
         WHERE kb.id = #{kbId} AND kb.collection_name = #{collectionName}
           AND kb.deleted = 0 AND kb.init_status = 'ready'
-          AND d.deleted = 0 AND d.enabled = 1
+          AND d.deleted = 0 AND d.enabled = 1 AND d.lifecycle_status = 'active'
+          AND (d.effective_from IS NULL OR d.effective_from &lt;= CURRENT_TIMESTAMP)
+          AND (d.effective_to IS NULL OR d.effective_to &gt; CURRENT_TIMESTAMP)
           AND EXISTS (
               SELECT 1 FROM t_knowledge_chunk c
               WHERE c.doc_id = d.id AND c.kb_id = d.kb_id AND c.deleted = 0

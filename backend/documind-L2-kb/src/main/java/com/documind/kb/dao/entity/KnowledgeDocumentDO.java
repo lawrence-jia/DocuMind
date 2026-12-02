@@ -7,6 +7,7 @@ import lombok.Builder;
 import lombok.Data;
 import lombok.NoArgsConstructor;
 
+import java.time.OffsetDateTime;
 import java.util.Date;
 
 @Data
@@ -118,6 +119,14 @@ public class KnowledgeDocumentDO {
 
     /** 当前对外服务的分块版本。 */
     private Long publishedParseVersion;
+
+    private String docFamilyId;
+    private String versionLabel;
+    private String supersedesDocId;
+    private String lifecycleStatus;
+    private OffsetDateTime effectiveFrom;
+    private OffsetDateTime effectiveTo;
+    private Integer authorityTier;
 
     /**
      * 创建人

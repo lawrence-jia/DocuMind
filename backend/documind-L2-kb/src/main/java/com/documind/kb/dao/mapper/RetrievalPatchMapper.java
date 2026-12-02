@@ -5,6 +5,7 @@ import com.documind.kb.service.RetrievalPatchService.Position;
 
 import org.apache.ibatis.annotations.Param;
 
+import java.time.OffsetDateTime;
 import java.util.List;
 
 public interface RetrievalPatchMapper {
@@ -43,7 +44,11 @@ public interface RetrievalPatchMapper {
             int toCp,
             long version,
             String locators,
-            double score) {}
+            double score,
+            Integer authorityTier,
+            String versionLabel,
+            OffsetDateTime effectiveFrom,
+            OffsetDateTime effectiveTo) {}
 
     List<Position> positions(@Param("kb") String kb, @Param("ids") List<String> ids);
 
@@ -97,7 +102,8 @@ public interface RetrievalPatchMapper {
             @Param("vector") String vector);
 
     List<String> validIds(
-            @Param("kb") String kb, @Param("ids") List<String> ids, @Param("draft") String draft);
+            @Param("kb") String kb, @Param("ids") List<String> ids, @Param("draft") String draft,
+            @Param("asOf") OffsetDateTime asOf);
 
     List<Row> searchIntervals(
             @Param("kb") String kb,
@@ -105,12 +111,14 @@ public interface RetrievalPatchMapper {
             @Param("vector") String vector,
             @Param("maxDistance") double maxDistance,
             @Param("draft") String draft,
-            @Param("limit") int limit);
+            @Param("limit") int limit,
+            @Param("asOf") OffsetDateTime asOf);
 
     List<Row> search(
             @Param("kb") String kb,
             @Param("query") String query,
             @Param("kinds") List<String> kinds,
             @Param("draft") String draft,
-            @Param("limit") int limit);
+            @Param("limit") int limit,
+            @Param("asOf") OffsetDateTime asOf);
 }

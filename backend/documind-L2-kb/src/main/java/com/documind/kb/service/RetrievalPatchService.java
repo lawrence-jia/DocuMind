@@ -20,6 +20,8 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.nio.charset.StandardCharsets;
+import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
 import java.util.*;
 
 @Service
@@ -217,7 +219,11 @@ public class RetrievalPatchService {
     }
 
     public Set<String> validIds(String kb, Set<String> ids, String draft) {
-        return Set.copyOf(mapper.validIds(kb, List.copyOf(ids), draft));
+        return validIds(kb, ids, draft, OffsetDateTime.now(ZoneOffset.UTC));
+    }
+
+    public Set<String> validIds(String kb, Set<String> ids, String draft, OffsetDateTime asOf) {
+        return ids.isEmpty() ? Set.of() : Set.copyOf(mapper.validIds(kb, List.copyOf(ids), draft, asOf));
     }
 
     public List<Position> positions(String kb, List<String> ids) {
@@ -225,16 +231,25 @@ public class RetrievalPatchService {
     }
 
     public List<Hit> search(String kb, String query, List<Kind> kinds, String draft, int limit) {
+        return search(kb, query, kinds, draft, limit, OffsetDateTime.now(ZoneOffset.UTC));
+    }
+
+    public List<Hit> search(String kb, String query, List<Kind> kinds, String draft, int limit, OffsetDateTime asOf) {
         if (kinds.isEmpty()) return List.of();
         return hits(
-                mapper.search(kb, query, kinds.stream().map(Enum::name).toList(), draft, limit));
+                mapper.search(kb, query, kinds.stream().map(Enum::name).toList(), draft, limit, asOf));
     }
 
     public List<Hit> searchIntervals(
             String kb, String model, float[] vector, double maxDistance, String draft, int limit) {
+        return searchIntervals(kb, model, vector, maxDistance, draft, limit, OffsetDateTime.now(ZoneOffset.UTC));
+    }
+
+    public List<Hit> searchIntervals(
+            String kb, String model, float[] vector, double maxDistance, String draft, int limit, OffsetDateTime asOf) {
         return hits(
                 mapper.searchIntervals(
-                        kb, model, Arrays.toString(vector), maxDistance, draft, limit));
+                        kb, model, Arrays.toString(vector), maxDistance, draft, limit, asOf));
     }
 
     public EmbeddingInput embeddingInput(String kb, String id) {
@@ -305,7 +320,9 @@ public class RetrievalPatchService {
                 "feedback_" + first.kind(),
                 first.score(),
                 ids,
-                ids);
+                ids,
+                first.authorityTier(), first.versionLabel(), first.effectiveFrom(),
+                first.effectiveTo(), first.version());
     }
 
     /** Overlapping chunks share source coordinates. Gaps are displayed as separate excerpts. */

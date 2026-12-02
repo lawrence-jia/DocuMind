@@ -4,7 +4,9 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
 
+import com.documind.kb.dao.entity.KnowledgeChunkDO;
 import com.documind.kb.dao.mapper.KnowledgeChunkMapper;
+import com.documind.kb.service.KnowledgeVectorSearchService.Hit;
 import com.documind.repository.vector.config.RagVectorProperties;
 
 import org.junit.jupiter.api.Test;
@@ -12,6 +14,7 @@ import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.SimpleTransactionStatus;
 
+import java.time.OffsetDateTime;
 import java.util.List;
 
 class PgKnowledgeVectorSearchServiceTest {
@@ -38,7 +41,7 @@ class PgKnowledgeVectorSearchServiceTest {
         var hit =
                 new KnowledgeChunkMapper.VectorHit(
                         "c1", "d1", "kb1", "body", "doc.md", "md", 0.12);
-        when(mapper.searchVectors(eq("col"), anyString(), eq(1))).thenReturn(List.of(hit));
+        when(mapper.searchVectors(eq("col"), anyString(), eq(1), any(java.time.OffsetDateTime.class))).thenReturn(List.of(hit));
 
         var service = new PgKnowledgeVectorSearchService(mapper, props768(), txManager);
 
@@ -48,18 +51,18 @@ class PgKnowledgeVectorSearchServiceTest {
         verify(mapper, times(1)).supportsHnswIterativeScan();
         verify(mapper, times(2)).enableHnswIterativeScan();
         verify(mapper, never()).hasAtLeastCollectionVectors(anyString(), anyInt());
-        verify(mapper, never()).searchVectorsExact(anyString(), anyString(), anyInt());
+        verify(mapper, never()).searchVectorsExact(anyString(), anyString(), anyInt(), any(java.time.OffsetDateTime.class));
     }
 
     @Test
     void fallsBackToExactSearchWhenPostFilteringTruncatesDenseCollection() {
         var mapper = mock(KnowledgeChunkMapper.class);
-        when(mapper.searchVectors(eq("col"), anyString(), eq(2))).thenReturn(List.of());
+        when(mapper.searchVectors(eq("col"), anyString(), eq(2), any(java.time.OffsetDateTime.class))).thenReturn(List.of());
         when(mapper.hasAtLeastCollectionVectors("col", 80)).thenReturn(true);
         var exactHit =
                 new KnowledgeChunkMapper.VectorHit(
                         "c201", "d2", "kb1", "valid chunk", "doc.md", "md", 0.25);
-        when(mapper.searchVectorsExact(eq("col"), anyString(), eq(2)))
+        when(mapper.searchVectorsExact(eq("col"), anyString(), eq(2), any(java.time.OffsetDateTime.class)))
                 .thenReturn(List.of(exactHit));
 
         var service = new PgKnowledgeVectorSearchService(mapper, props768());
@@ -67,17 +70,17 @@ class PgKnowledgeVectorSearchServiceTest {
 
         assertEquals(1, hits.size());
         assertEquals("c201", hits.get(0).chunkId());
-        verify(mapper).searchVectorsExact(eq("col"), anyString(), eq(2));
+        verify(mapper).searchVectorsExact(eq("col"), anyString(), eq(2), any(java.time.OffsetDateTime.class));
     }
 
     @Test
     void stagedVectorsTriggerExactFallbackInSmallCollection() {
         var mapper = mock(KnowledgeChunkMapper.class);
-        when(mapper.searchVectors(eq("col"), anyString(), eq(1))).thenReturn(List.of());
+        when(mapper.searchVectors(eq("col"), anyString(), eq(1), any(java.time.OffsetDateTime.class))).thenReturn(List.of());
         when(mapper.hasStagedCollectionVectors("col")).thenReturn(true);
         var oldHit = new KnowledgeChunkMapper.VectorHit(
                 "published", "doc", "kb", "previous source", "doc.md", "md", 0.25);
-        when(mapper.searchVectorsExact(eq("col"), anyString(), eq(1))).thenReturn(List.of(oldHit));
+        when(mapper.searchVectorsExact(eq("col"), anyString(), eq(1), any(java.time.OffsetDateTime.class))).thenReturn(List.of(oldHit));
 
         var service = new PgKnowledgeVectorSearchService(mapper, props768());
 
@@ -85,15 +88,54 @@ class PgKnowledgeVectorSearchServiceTest {
     }
 
     @Test
+    void bm25WidensOnceAfterFilteringAndKeepsTheSameTimestamp() {
+        var mapper = mock(KnowledgeChunkMapper.class);
+        var asOf = OffsetDateTime.parse("2026-12-02T10:00:00Z");
+        var row = new KnowledgeChunkMapper.VectorHit(
+                "chunk", "doc", "kb", "body", "doc.md", "md", 0.8, null, 1, "v2", asOf, null, 2L);
+        when(mapper.hasBm25Index()).thenReturn(true);
+        when(mapper.findKeywordEnabledKbId("col")).thenReturn("kb");
+        when(mapper.searchKeywordsBm25("kb", "col", "policy", 2, 60, asOf)).thenReturn(List.of());
+        when(mapper.searchKeywordsBm25("kb", "col", "policy", 2, 240, asOf)).thenReturn(List.of(row));
+
+        var hits = new PgKnowledgeVectorSearchService(mapper, props768()).searchKeywords("col", "policy", 2, asOf);
+
+        assertEquals(List.of("chunk"), hits.stream().map(Hit::chunkId).toList());
+        assertEquals(2L, hits.get(0).publishedParseVersion());
+        var order = inOrder(mapper);
+        order.verify(mapper).searchKeywordsBm25("kb", "col", "policy", 2, 60, asOf);
+        order.verify(mapper).searchKeywordsBm25("kb", "col", "policy", 2, 240, asOf);
+    }
+
+    @Test
+    void finalReadRejectsTheOldPublicationAndIncompleteContext() {
+        var mapper = mock(KnowledgeChunkMapper.class);
+        var asOf = OffsetDateTime.parse("2026-12-02T10:00:00Z");
+        var retired = new Hit("seed", "doc", "kb", "old", .1, "doc.md", "md", List.of(),
+                "vector", null, List.of("seed"), List.of("seed"), 2, null, null, null, 1L);
+        var current = new Hit("seed", "doc", "kb", "current", .1, "doc.md", "md", List.of(),
+                "vector", null, List.of("seed"), List.of("seed"), 2, null, null, null, 2L);
+        var missingNeighbor = current.withContext("seed", "current with old context",
+                List.of(), List.of("seed"), List.of("seed", "neighbor"));
+        when(mapper.eligibleChunks(eq("col"), anyList(), eq(asOf))).thenReturn(List.of(
+                KnowledgeChunkDO.builder().id("seed").docId("doc").kbId("kb").parseVersion(2L).build()));
+
+        var service = new PgKnowledgeVectorSearchService(mapper, props768());
+
+        assertEquals(List.of(current),
+                service.retainCurrent("col", List.of(retired, current, missingNeighbor), asOf));
+    }
+
+    @Test
     void smallCollectionBelowCandidateThresholdDoesNotTriggerExactScan() {
         var mapper = mock(KnowledgeChunkMapper.class);
-        when(mapper.searchVectors(eq("tiny"), anyString(), eq(5))).thenReturn(List.of());
+        when(mapper.searchVectors(eq("tiny"), anyString(), eq(5), any(java.time.OffsetDateTime.class))).thenReturn(List.of());
         when(mapper.hasAtLeastCollectionVectors("tiny", 80)).thenReturn(false);
 
         var service = new PgKnowledgeVectorSearchService(mapper, props768());
         var hits = service.search("tiny", unitVector768(), 5);
 
         assertTrue(hits.isEmpty());
-        verify(mapper, never()).searchVectorsExact(anyString(), anyString(), anyInt());
+        verify(mapper, never()).searchVectorsExact(anyString(), anyString(), anyInt(), any(java.time.OffsetDateTime.class));
     }
 }

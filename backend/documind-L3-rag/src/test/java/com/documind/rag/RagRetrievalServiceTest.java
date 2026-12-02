@@ -6,20 +6,29 @@ import com.documind.rag.config.RagChatProperties;
 import com.documind.rag.retrieval.RagRetrievalService;
 import com.documind.rag.retrieval.RagEvidence;
 import com.documind.repository.rerank.ConfiguredReranker;
+import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
+import java.time.OffsetDateTime;
 import org.junit.jupiter.api.Test;
 import java.util.List;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 class RagRetrievalServiceTest {
+    @org.junit.jupiter.api.BeforeEach
+    void keepCurrentEvidenceByDefault() {
+        when(search.retainCurrent(anyString(), anyList(), any(java.time.OffsetDateTime.class)))
+                .thenAnswer(call -> call.getArgument(1));
+    }
+
     @Test void keywordOnlyKnowledgeBasesNeverRequestAnEmbeddingModel() {
         when(catalog.requireReady("kb")).thenReturn(new KnowledgeBaseCatalog.Scope("kb", "Text library", "server-space", null, false, true));
-        when(search.expand(anyString(), anyList())).thenAnswer(call -> call.getArgument(1));
-        when(search.searchKeywords("server-space", "question", 30)).thenReturn(List.of(new KnowledgeVectorSearchService.Hit("text", "doc", "kb", "keyword evidence", null, "Title", "txt", List.of(), "keyword", .5, List.of("text"), List.of("text"))));
+        when(search.expand(anyString(), anyList(), any(java.time.OffsetDateTime.class))).thenAnswer(call -> call.getArgument(1));
+        when(search.searchKeywords(eq("server-space"), eq("question"), eq(30), any(java.time.OffsetDateTime.class))).thenReturn(List.of(new KnowledgeVectorSearchService.Hit("text", "doc", "kb", "keyword evidence", null, "Title", "txt", List.of(), "keyword", .5, List.of("text"), List.of("text"))));
         assertFalse(retrieve("kb", "question").isEmpty());
         verifyNoInteractions(embeddings);
-        verify(search, never()).search(anyString(), any(), anyInt());
+        verify(search, never()).search(anyString(), any(), anyInt(), any(java.time.OffsetDateTime.class));
     }
 
     final KnowledgeBaseCatalog catalog = mock(KnowledgeBaseCatalog.class);
@@ -32,26 +41,26 @@ class RagRetrievalServiceTest {
     final float[] vector = {1, 2};
 
     void ready() {
-        when(search.expand(anyString(),anyList())).thenAnswer(call->call.getArgument(1));
+        when(search.expand(anyString(), anyList(), any(java.time.OffsetDateTime.class))).thenAnswer(call->call.getArgument(1));
         when(catalog.requireReady("kb")).thenReturn(scope);
         when(embeddings.embed("question", "kb-model")).thenReturn(List.of(1f, 2f));
     }
     @Test void usesServerScopeAndKbModelAndFiltersByDistance() {
         ready();
-        when(search.search("server-space", vector, 30)).thenReturn(List.of(
+        when(search.search(eq("server-space"), eq(vector), eq(30), any(java.time.OffsetDateTime.class))).thenReturn(List.of(
                 new KnowledgeVectorSearchService.Hit("a", "doc", "kb", "near", 0.1, "指南.pdf", "pdf"),
                 new KnowledgeVectorSearchService.Hit("b", "doc", "kb", "far", 0.85, "指南.pdf", "pdf"),
                 new KnowledgeVectorSearchService.Hit("c", "doc", "kb", "invalid", Double.NaN, "指南.pdf", "pdf")));
         var result = retrieve("kb", "question");
         assertEquals(List.of("a"), hits(result).stream().map(KnowledgeVectorSearchService.Hit::chunkId).toList());
-        verify(embeddings).embed("question", "kb-model"); verify(search).search("server-space", vector, 30);
+        verify(embeddings).embed("question", "kb-model"); verify(search).search(eq("server-space"), eq(vector), eq(30), any(java.time.OffsetDateTime.class));
     }
     @Test void multipleQuestionsAreDeduplicatedAndRankedByDistance() {
         ready();
         when(embeddings.embed("second", "kb-model")).thenReturn(List.of(2f, 3f));
-        when(search.search("server-space", vector, 30)).thenReturn(List.of(
+        when(search.search(eq("server-space"), eq(vector), eq(30), any(java.time.OffsetDateTime.class))).thenReturn(List.of(
                 new KnowledgeVectorSearchService.Hit("a", "doc", "kb", "a", .3, "指南.pdf", "pdf")));
-        when(search.search("server-space", new float[]{2, 3}, 30)).thenReturn(List.of(
+        when(search.search(eq("server-space"), eq(new float[]{2, 3}), eq(30), any(java.time.OffsetDateTime.class))).thenReturn(List.of(
                 new KnowledgeVectorSearchService.Hit("a", "doc", "kb", "a", .1, "指南.pdf", "pdf"),
                 new KnowledgeVectorSearchService.Hit("b", "doc", "kb", "b", .2, "指南.pdf", "pdf")));
         var result = retrieve("kb", "question", "second");
@@ -60,24 +69,103 @@ class RagRetrievalServiceTest {
     }
     @Test void keywordAndDenseVotesFuseBeforeRerankAndContextExpansion() {
         ready();var a=new KnowledgeVectorSearchService.Hit("a","doc","kb","alpha",.1,"Title","txt");var b=new KnowledgeVectorSearchService.Hit("b","doc","kb","beta",.2,"Title","txt");
-        when(search.search("server-space",vector,30)).thenReturn(List.of(a,b));
-        when(search.searchKeywords("server-space","question",30)).thenReturn(List.of(new KnowledgeVectorSearchService.Hit("b","doc","kb","beta",null,"Title","txt",List.of(),"keyword",.5,List.of("b"),List.of("b"))));
+        when(search.search(eq("server-space"), eq(vector), eq(30), any(java.time.OffsetDateTime.class))).thenReturn(List.of(a,b));
+        when(search.searchKeywords(eq("server-space"), eq("question"), eq(30), any(java.time.OffsetDateTime.class))).thenReturn(List.of(new KnowledgeVectorSearchService.Hit("b","doc","kb","beta",null,"Title","txt",List.of(),"keyword",.5,List.of("b"),List.of("b"))));
 
         when(reranker.rank(eq("question"),anyList())).thenReturn(List.of(new com.documind.repository.rerank.ConfiguredReranker.Rank(1,.99),new com.documind.repository.rerank.ConfiguredReranker.Rank(0,.30)));
         var result=retrieve("kb","question");assertEquals(List.of("a","b"),hits(result).stream().map(KnowledgeVectorSearchService.Hit::chunkId).toList());
-        var order=inOrder(reranker,search);order.verify(search).search("server-space",vector,30);order.verify(search).searchKeywords("server-space","question",30);order.verify(reranker).rank(eq("question"),eq(List.of("Title\nbeta","Title\nalpha")));order.verify(search).expand(eq("server-space"),anyList());
+        var order=inOrder(reranker,search);order.verify(search).search(eq("server-space"), eq(vector), eq(30), any(java.time.OffsetDateTime.class));order.verify(search).searchKeywords(eq("server-space"), eq("question"), eq(30), any(java.time.OffsetDateTime.class));order.verify(reranker).rank(eq("question"),eq(List.of("Title\nbeta","Title\nalpha")));order.verify(search).expand(eq("server-space"), anyList(), any(java.time.OffsetDateTime.class));
     }
+    @Test void authorityBreaksNearTiesWithoutOverridingStrongRelevanceAndBindsPromptVersion() {
+        ready();
+        var strong = governed("strong", 4, 70L, .05);
+        var lowerTier = governed("lower", 4, 71L, .10);
+        var higherTier = governed("higher", 1, 72L, .11);
+        when(search.search(eq("server-space"), eq(vector), eq(30), any(OffsetDateTime.class)))
+                .thenReturn(List.of(strong, lowerTier, higherTier));
+        when(reranker.rank("question", List.of("Title\nstrong", "Title\nlower", "Title\nhigher"))).thenReturn(List.of(
+                new ConfiguredReranker.Rank(0, .95),
+                new ConfiguredReranker.Rank(1, .60),
+                new ConfiguredReranker.Rank(2, .60)));
+
+        var result = retrieve("kb", "question");
+        assertEquals(List.of("strong", "higher", "lower"),
+                hits(result).stream().map(KnowledgeVectorSearchService.Hit::chunkId).toList());
+        var prepared = new com.documind.rag.prompt.RagPromptBuilder(
+                properties, new com.fasterxml.jackson.databind.ObjectMapper())
+                .build("question", result, null, List.of(), null);
+        var citation = prepared.citations().get(1);
+        assertEquals(72L, citation.publishedParseVersion());
+        assertEquals(1, citation.authorityTier());
+        assertEquals("2026<&", citation.versionLabel());
+        assertTrue(prepared.messages().get(1).content().contains(
+                "published_parse_version=\"72\" authority_tier=\"1\" version_label=\"2026&lt;&amp;\""));
+    }
+
+    @Test void rechecksVersionsAfterContextExpansionUsingTheOriginalRecallTime() {
+        ready();
+        var retired = governed("retired", 1, 3L, .05);
+        var current = governed("current", 2, 4L, .10);
+        var time = org.mockito.ArgumentCaptor.forClass(OffsetDateTime.class);
+        when(search.search(eq("server-space"), eq(vector), eq(30), time.capture()))
+                .thenReturn(List.of(retired, current));
+        when(search.retainCurrent(eq("server-space"), eq(List.of(retired, current)), any(OffsetDateTime.class)))
+                .thenReturn(List.of(current));
+
+        assertEquals(List.of(current), hits(retrieve("kb", "question")));
+        var order = inOrder(search);
+        order.verify(search).expand(eq("server-space"), eq(List.of(retired, current)), eq(time.getValue()));
+        order.verify(search).retainCurrent(eq("server-space"), eq(List.of(retired, current)), eq(time.getValue()));
+    }
+
+    @Test void checksFeedbackAndOrdinaryEvidenceAgainstTheSamePublishedSnapshot() {
+        ready();
+        var feedback = mock(RetrievalPatchService.class);
+        var kinds = List.of(RetrievalPatchService.Kind.question);
+        var current = new KnowledgeVectorSearchService.Hit("new", "doc", "kb", "new evidence", .05,
+                "Title", "txt", List.of(), "vector", null, List.of("new"), List.of("new"),
+                2, null, null, null, 2L);
+        var oldPatch = new KnowledgeVectorSearchService.Hit("old", "doc", "kb", "old evidence", null,
+                "Title", "txt", List.of(Map.of("patchId", "patch")), "feedback_question", 1.0,
+                List.of("old"), List.of("old"), 2, null, null, null, 1L);
+        when(search.search(eq("server-space"), eq(vector), eq(30), any(OffsetDateTime.class)))
+                .thenReturn(List.of(current));
+        when(feedback.search(eq("kb"), eq("question"), eq(kinds), isNull(), eq(30), any(OffsetDateTime.class)))
+                .thenReturn(List.of(oldPatch));
+        when(feedback.validIds(eq("kb"), eq(Set.of("patch")), isNull(), any(OffsetDateTime.class)))
+                .thenReturn(Set.of("patch"));
+        when(search.retainCurrent(eq("server-space"), argThat(items -> items != null && items.size() == 2),
+                any(OffsetDateTime.class))).thenReturn(List.of(current));
+
+        var retrieval = new RagRetrievalService(catalog, embeddings, search, properties, reranker, feedback);
+        var result = retrieval.retrieveRouted(
+                List.of(new RagRetrievalService.Target("kb", List.of("question"), 0)),
+                () -> false, kinds, null, null);
+        assertEquals(List.of(current), hits(result));
+        var order = inOrder(feedback, search);
+        var time = org.mockito.ArgumentCaptor.forClass(OffsetDateTime.class);
+        order.verify(feedback).validIds(eq("kb"), eq(Set.of("patch")), isNull(), time.capture());
+        order.verify(search).retainCurrent(eq("server-space"),
+                argThat(items -> items.containsAll(List.of(current, oldPatch))), eq(time.getValue()));
+    }
+
+    private static KnowledgeVectorSearchService.Hit governed(String id, int tier, long version, double distance) {
+        return new KnowledgeVectorSearchService.Hit(id, id, "kb", id, distance, "Title", "txt", List.of(),
+                "vector", null, List.of(id), List.of(id), tier, "2026<&",
+                OffsetDateTime.parse("2026-12-01T00:00:00Z"), null, version);
+    }
+
     @Test void missingKbStopsBeforeModelAndDatabaseSearch() {
         when(catalog.requireReady("missing")).thenThrow(new IllegalArgumentException("not ready"));
         assertThrows(RuntimeException.class, () -> retrieve("missing", "question"));
         verifyNoInteractions(embeddings, search);
     }
     @Test void infrastructureErrorIsNotConvertedToNoEvidence() {
-        ready(); when(search.search("server-space", vector, 30)).thenThrow(new IllegalStateException("DB unavailable"));
+        ready(); when(search.search(eq("server-space"), eq(vector), eq(30), any(java.time.OffsetDateTime.class))).thenThrow(new IllegalStateException("DB unavailable"));
         assertThrows(IllegalStateException.class, () -> retrieve("kb", "question"));
     }
     @Test void emptyResultIsAnExplicitBusinessBranch() {
-        ready(); when(search.search("server-space", vector, 30)).thenReturn(List.of());
+        ready(); when(search.search(eq("server-space"), eq(vector), eq(30), any(java.time.OffsetDateTime.class))).thenReturn(List.of());
         assertTrue(retrieve("kb", "question").isEmpty());
     }
     @Test void blankOrTooLongQuestionDoesNotCallDownstream() {
@@ -91,8 +179,8 @@ class RagRetrievalServiceTest {
         when(catalog.requireReady("second")).thenReturn(second);
         var first = new KnowledgeVectorSearchService.Hit("a", "doc-a", "kb", "alpha", .1, "A", "txt");
         var other = new KnowledgeVectorSearchService.Hit("b", "doc-b", "second", "beta", .2, "B", "pdf");
-        when(search.search("server-space", vector, 30)).thenReturn(List.of(first));
-        when(search.search("other-space", vector, 30)).thenReturn(List.of(other));
+        when(search.search(eq("server-space"), eq(vector), eq(30), any(java.time.OffsetDateTime.class))).thenReturn(List.of(first));
+        when(search.search(eq("other-space"), eq(vector), eq(30), any(java.time.OffsetDateTime.class))).thenReturn(List.of(other));
         when(reranker.rank("question", List.of("A\nalpha", "B\nbeta"))).thenReturn(
                 List.of(new ConfiguredReranker.Rank(1, .8), new ConfiguredReranker.Rank(0, .4)));
         var targets = List.of(new RagRetrievalService.Target("kb", List.of("question"), 5),
@@ -102,22 +190,22 @@ class RagRetrievalServiceTest {
         verify(embeddings, times(1)).embed("question", "kb-model");
         var order = inOrder(reranker, search);
         order.verify(reranker).rank("question", List.of("A\nalpha", "B\nbeta"));
-        order.verify(search).expand("other-space", List.of(other));
-        order.verify(search).expand("server-space", List.of(first));
+        order.verify(search).expand(eq("other-space"), eq(List.of(other)), any(java.time.OffsetDateTime.class));
+        order.verify(search).expand(eq("server-space"), eq(List.of(first)), any(java.time.OffsetDateTime.class));
     }
 
     @Test void multihopGateSkipsExpansionWhenSingleQuestionTopScoreMeetsThreshold() {
         ready();
         var a = new KnowledgeVectorSearchService.Hit("a", "doc", "kb", "alpha", .1, "Title", "txt");
         var b = new KnowledgeVectorSearchService.Hit("b", "doc", "kb", "beta", .2, "Title", "txt");
-        when(search.search("server-space", vector, 30)).thenReturn(List.of(a, b));
+        when(search.search(eq("server-space"), eq(vector), eq(30), any(java.time.OffsetDateTime.class))).thenReturn(List.of(a, b));
         when(reranker.rank(eq("question"), anyList())).thenReturn(List.of(
                 new ConfiguredReranker.Rank(0, 0.90),
                 new ConfiguredReranker.Rank(1, 0.20)));
 
         var result = retrieve("kb", "question");
         assertEquals(List.of("a", "b"), hits(result).stream().map(KnowledgeVectorSearchService.Hit::chunkId).toList());
-        verify(search, never()).expandByTerms(anyString(), anyString(), anyList(), anySet(), anyInt(), anyInt());
+        verify(search, never()).expandByTerms(anyString(), anyString(), anyList(), anySet(), anyInt(), anyInt(), any(java.time.OffsetDateTime.class));
         verify(reranker, times(1)).rank(eq("question"), anyList());
     }
 
@@ -127,8 +215,8 @@ class RagRetrievalServiceTest {
         var b = new KnowledgeVectorSearchService.Hit("b", "doc", "kb", "beta", .2, "Title", "txt");
         var hop2 = new KnowledgeVectorSearchService.Hit("c", "doc2", "kb", "gamma bridge", null, "Bridge", "txt",
                 List.of(), "keyword", .8, List.of("c"), List.of("c"));
-        when(search.search("server-space", vector, 30)).thenReturn(List.of(a, b));
-        when(search.expandByTerms(eq("server-space"), eq("question"), anyList(), anySet(), anyInt(), anyInt()))
+        when(search.search(eq("server-space"), eq(vector), eq(30), any(java.time.OffsetDateTime.class))).thenReturn(List.of(a, b));
+        when(search.expandByTerms(eq("server-space"), eq("question"), anyList(), anySet(), anyInt(), anyInt(), any(java.time.OffsetDateTime.class)))
                 .thenReturn(List.of(hop2));
         when(reranker.rank(eq("question"), eq(List.of("Title\nalpha", "Title\nbeta")))).thenReturn(List.of(
                 new ConfiguredReranker.Rank(0, 0.70),
@@ -140,7 +228,7 @@ class RagRetrievalServiceTest {
 
         var result = retrieve("kb", "question");
         assertEquals(List.of("a", "c", "b"), hits(result).stream().map(KnowledgeVectorSearchService.Hit::chunkId).toList());
-        verify(search, times(1)).expandByTerms(eq("server-space"), eq("question"), anyList(), anySet(), anyInt(), anyInt());
+        verify(search, times(1)).expandByTerms(eq("server-space"), eq("question"), anyList(), anySet(), anyInt(), anyInt(), any(java.time.OffsetDateTime.class));
         verify(reranker, times(2)).rank(eq("question"), anyList());
     }
 
@@ -149,36 +237,36 @@ class RagRetrievalServiceTest {
         when(embeddings.embed("second", "kb-model")).thenReturn(List.of(2f, 3f));
         var a = new KnowledgeVectorSearchService.Hit("a", "doc", "kb", "alpha", .1, "Title", "txt");
         var b = new KnowledgeVectorSearchService.Hit("b", "doc", "kb", "beta", .2, "Title", "txt");
-        when(search.search("server-space", vector, 30)).thenReturn(List.of(a));
-        when(search.search("server-space", new float[]{2, 3}, 30)).thenReturn(List.of(b));
+        when(search.search(eq("server-space"), eq(vector), eq(30), any(java.time.OffsetDateTime.class))).thenReturn(List.of(a));
+        when(search.search(eq("server-space"), eq(new float[]{2, 3}), eq(30), any(java.time.OffsetDateTime.class))).thenReturn(List.of(b));
         when(reranker.rank(eq("question\nsecond"), anyList())).thenReturn(List.of(
                 new ConfiguredReranker.Rank(0, 0.95),
                 new ConfiguredReranker.Rank(1, 0.50)));
 
         retrieve("kb", "question", "second");
-        verify(search, times(1)).expandByTerms(eq("server-space"), eq("question second"), anyList(), anySet(), anyInt(), anyInt());
+        verify(search, times(1)).expandByTerms(eq("server-space"), eq("question second"), anyList(), anySet(), anyInt(), anyInt(), any(java.time.OffsetDateTime.class));
     }
 
     @Test void multihopGateDoesNotSkipOnSyntheticFallbackScoreOrWhenGateDisabled() {
         ready();
         var a = new KnowledgeVectorSearchService.Hit("a", "doc", "kb", "alpha", .1, "Title", "txt");
         var b = new KnowledgeVectorSearchService.Hit("b", "doc", "kb", "beta", .2, "Title", "txt");
-        when(search.search("server-space", vector, 30)).thenReturn(List.of(a, b));
+        when(search.search(eq("server-space"), eq(vector), eq(30), any(java.time.OffsetDateTime.class))).thenReturn(List.of(a, b));
         when(reranker.rank(eq("question"), anyList())).thenReturn(List.of());
 
         retrieve("kb", "question");
-        verify(search, times(1)).expandByTerms(eq("server-space"), eq("question"), anyList(), anySet(), anyInt(), anyInt());
+        verify(search, times(1)).expandByTerms(eq("server-space"), eq("question"), anyList(), anySet(), anyInt(), anyInt(), any(java.time.OffsetDateTime.class));
 
         reset(search, reranker);
         ready();
         properties.setMultihopSkipThreshold(0.0);
-        when(search.search("server-space", vector, 30)).thenReturn(List.of(a, b));
+        when(search.search(eq("server-space"), eq(vector), eq(30), any(java.time.OffsetDateTime.class))).thenReturn(List.of(a, b));
         when(reranker.rank(eq("question"), anyList())).thenReturn(List.of(
                 new ConfiguredReranker.Rank(0, 0.99),
                 new ConfiguredReranker.Rank(1, 0.10)));
 
         retrieve("kb", "question");
-        verify(search, times(1)).expandByTerms(eq("server-space"), eq("question"), anyList(), anySet(), anyInt(), anyInt());
+        verify(search, times(1)).expandByTerms(eq("server-space"), eq("question"), anyList(), anySet(), anyInt(), anyInt(), any(java.time.OffsetDateTime.class));
     }
 
     @Test void weightedRrfPrioritizesVectorOverKeywordAtEqualRank() {
@@ -186,8 +274,8 @@ class RagRetrievalServiceTest {
         var denseOnly = new KnowledgeVectorSearchService.Hit("v1", "doc1", "kb", "dense hit", .1, "A", "txt");
         var kwOnly = new KnowledgeVectorSearchService.Hit("k1", "doc2", "kb", "keyword hit", null, "B", "txt",
                 List.of(), "keyword", .9, List.of("k1"), List.of("k1"));
-        when(search.search("server-space", vector, 30)).thenReturn(List.of(denseOnly));
-        when(search.searchKeywords("server-space", "question", 30)).thenReturn(List.of(kwOnly));
+        when(search.search(eq("server-space"), eq(vector), eq(30), any(java.time.OffsetDateTime.class))).thenReturn(List.of(denseOnly));
+        when(search.searchKeywords(eq("server-space"), eq("question"), eq(30), any(java.time.OffsetDateTime.class))).thenReturn(List.of(kwOnly));
 
         var result = retrieve("kb", "question");
         assertEquals(List.of("v1", "k1"), hits(result).stream().map(KnowledgeVectorSearchService.Hit::chunkId).toList());
@@ -195,37 +283,37 @@ class RagRetrievalServiceTest {
 
     @Test void lowRecallTriggersWeKnoraLocalKeywordQueryExpansion() {
         when(catalog.requireReady("kb")).thenReturn(new KnowledgeBaseCatalog.Scope("kb", "Text library", "server-space", null, false, true));
-        when(search.expand(anyString(), anyList())).thenAnswer(call -> call.getArgument(1));
-        when(search.searchKeywords("server-space", "什么是特殊教育需要", 30)).thenReturn(List.of());
+        when(search.expand(anyString(), anyList(), any(java.time.OffsetDateTime.class))).thenAnswer(call -> call.getArgument(1));
+        when(search.searchKeywords(eq("server-space"), eq("什么是特殊教育需要"), eq(30), any(java.time.OffsetDateTime.class))).thenReturn(List.of());
         var recovered = new KnowledgeVectorSearchService.Hit("p70", "doc", "kb", "特殊教育需求说明", null, "Title", "txt",
                 List.of(), "keyword", .8, List.of("p70"), List.of("p70"));
-        when(search.searchKeywords("server-space", "特殊教育需要", 60)).thenReturn(List.of(recovered));
+        when(search.searchKeywords(eq("server-space"), eq("特殊教育需要"), eq(60), any(java.time.OffsetDateTime.class))).thenReturn(List.of(recovered));
 
         var result = retrieve("kb", "什么是特殊教育需要");
         assertEquals(List.of("p70"), hits(result).stream().map(KnowledgeVectorSearchService.Hit::chunkId).toList());
-        verify(search).searchKeywords("server-space", "特殊教育需要", 60);
+        verify(search).searchKeywords(eq("server-space"), eq("特殊教育需要"), eq(60), any(java.time.OffsetDateTime.class));
     }
 
     @Test void sufficientInitialRecallSkipsWeKnoraQueryExpansion() {
         properties.setEmbeddingTopK(5);
         when(catalog.requireReady("kb")).thenReturn(new KnowledgeBaseCatalog.Scope("kb", "Text library", "server-space", null, false, true));
-        when(search.expand(anyString(), anyList())).thenAnswer(call -> call.getArgument(1));
+        when(search.expand(anyString(), anyList(), any(java.time.OffsetDateTime.class))).thenAnswer(call -> call.getArgument(1));
         var fiveHits = java.util.stream.IntStream.range(0, 5)
                 .mapToObj(i -> new KnowledgeVectorSearchService.Hit("c" + i, "doc", "kb", "content " + i, null, "Title", "txt",
                         List.of(), "keyword", .9 - i * 0.1, List.of("c" + i), List.of("c" + i)))
                 .toList();
-        when(search.searchKeywords("server-space", "什么是特殊教育需要", 5)).thenReturn(fiveHits);
+        when(search.searchKeywords(eq("server-space"), eq("什么是特殊教育需要"), eq(5), any(java.time.OffsetDateTime.class))).thenReturn(fiveHits);
 
         var result = retrieve("kb", "什么是特殊教育需要");
         assertEquals(5, result.size());
-        verify(search, never()).searchKeywords(eq("server-space"), eq("特殊教育需要"), anyInt());
+        verify(search, never()).searchKeywords(eq("server-space"), eq("特殊教育需要"), anyInt(), any(java.time.OffsetDateTime.class));
     }
 
     @Test void rerankThresholdDegradesAndRejectsAllLowScores() {
         ready();
         var a = new KnowledgeVectorSearchService.Hit("a", "doc", "kb", "alpha passage", .1, "A", "txt");
         var b = new KnowledgeVectorSearchService.Hit("b", "doc", "kb", "beta passage", .2, "B", "txt");
-        when(search.search("server-space", vector, 30)).thenReturn(List.of(a, b));
+        when(search.search(eq("server-space"), eq(vector), eq(30), any(java.time.OffsetDateTime.class))).thenReturn(List.of(a, b));
 
         // 1. All below fallbackMinScore (0.15) -> returns empty
         when(reranker.rank(eq("question"), anyList())).thenReturn(List.of(
@@ -253,7 +341,7 @@ class RagRetrievalServiceTest {
         var a = new KnowledgeVectorSearchService.Hit("a", "doc1", "kb", "shanghai travel hotel reimbursement policy details", .1, "A", "txt");
         var dup = new KnowledgeVectorSearchService.Hit("dup", "doc2", "kb", "shanghai travel hotel reimbursement policy details", .15, "B", "txt");
         var comp = new KnowledgeVectorSearchService.Hit("comp", "doc3", "kb", "flight ticket economy class approval workflow", .2, "C", "txt");
-        when(search.search("server-space", vector, 30)).thenReturn(List.of(a, dup, comp));
+        when(search.search(eq("server-space"), eq(vector), eq(30), any(java.time.OffsetDateTime.class))).thenReturn(List.of(a, dup, comp));
         when(reranker.rank(eq("question"), anyList())).thenReturn(List.of(
                 new ConfiguredReranker.Rank(0, 0.90),
                 new ConfiguredReranker.Rank(1, 0.85),
@@ -268,7 +356,7 @@ class RagRetrievalServiceTest {
         properties.setRerankMaxPassageChars(16);
         var a = new KnowledgeVectorSearchService.Hit("a", "doc1", "kb", "12345678901234567890", .1, "DocA", "txt");
         var b = new KnowledgeVectorSearchService.Hit("b", "doc2", "kb", "short", .2, "DocB", "txt");
-        when(search.search("server-space", vector, 30)).thenReturn(List.of(a, b));
+        when(search.search(eq("server-space"), eq(vector), eq(30), any(java.time.OffsetDateTime.class))).thenReturn(List.of(a, b));
         when(reranker.rank(eq("question"), eq(List.of("DocA\n12345678901", "DocB\nshort")))).thenReturn(List.of(
                 new ConfiguredReranker.Rank(0, 0.90),
                 new ConfiguredReranker.Rank(1, 0.80)));
@@ -286,12 +374,12 @@ class RagRetrievalServiceTest {
         var other = new KnowledgeVectorSearchService.Hit("c3", "doc2", "kb", "distinct other doc", .2, "Doc2", "txt");
         var parent = new KnowledgeVectorSearchService.Hit("p1", "doc1", "kb", "full parent context", .1, "Doc1", "txt",
                 List.of(), "vector", null, List.of("c1", "c2"), List.of("p1"));
-        when(search.search("server-space", vector, 30)).thenReturn(List.of(child1, child2, other));
+        when(search.search(eq("server-space"), eq(vector), eq(30), any(java.time.OffsetDateTime.class))).thenReturn(List.of(child1, child2, other));
         when(reranker.rank(eq("question"), anyList())).thenReturn(List.of(
                 new ConfiguredReranker.Rank(0, 0.95),
                 new ConfiguredReranker.Rank(1, 0.90),
                 new ConfiguredReranker.Rank(2, 0.80)));
-        when(search.expand(eq("server-space"), anyList())).thenReturn(List.of(parent, other));
+        when(search.expand(eq("server-space"), anyList(), any(java.time.OffsetDateTime.class))).thenReturn(List.of(parent, other));
 
         var result = retrieve("kb", "question");
         assertEquals(List.of("p1", "c3"), hits(result).stream().map(KnowledgeVectorSearchService.Hit::chunkId).toList());

@@ -11,6 +11,11 @@
             <arg column="file_type" javaType="string"/>
             <arg column="distance" javaType="_double"/>
             <arg column="source_locators" javaType="string"/>
+            <arg column="authority_tier" javaType="Integer"/>
+            <arg column="version_label" javaType="string"/>
+            <arg column="effective_from" javaType="java.time.OffsetDateTime"/>
+            <arg column="effective_to" javaType="java.time.OffsetDateTime"/>
+            <arg column="published_parse_version" javaType="Long"/>
         </constructor>
     </resultMap>
 
@@ -19,8 +24,17 @@
         JOIN t_knowledge_document d ON d.id=c.doc_id AND d.kb_id=c.kb_id
         JOIN t_knowledge_base kb ON kb.id=d.kb_id
     </sql>
+    <sql id="governance">
+        d.lifecycle_status='active'
+        AND (d.effective_from IS NULL OR d.effective_from &lt;= #{asOf})
+        AND (d.effective_to IS NULL OR d.effective_to &gt; #{asOf})
+    </sql>
+    <sql id="governanceColumns">
+        d.authority_tier, d.version_label, d.effective_from, d.effective_to, d.published_parse_version
+    </sql>
     <sql id="eligible">
         kb.collection_name=#{collectionName} AND kb.deleted=0 AND d.deleted=0 AND d.enabled=1
+        AND <include refid="governance"/>
         AND c.deleted=0 AND c.enabled=1 AND c.published=TRUE AND c.parse_version=d.published_parse_version
         AND (c.parent_chunk_id IS NULL OR EXISTS(
           SELECT 1 FROM t_knowledge_chunk p WHERE p.id=c.parent_chunk_id AND p.doc_id=c.doc_id AND p.kb_id=c.kb_id AND p.deleted=0 AND p.enabled=1 AND p.published=TRUE AND p.parse_version=c.parse_version
@@ -37,7 +51,7 @@
             LIMIT LEAST(1000, GREATEST(#{limit} * 4, 80))
         )
         SELECT a.id,c.doc_id,c.kb_id,<include refid="displayContent"/> AS content,
-               d.doc_name,d.file_type,a.distance,c.source_locators::text AS source_locators
+               d.doc_name,d.file_type,a.distance,c.source_locators::text AS source_locators, <include refid="governanceColumns"/>
         <include refid="scope"/>
         JOIN ann a ON a.id=c.id AND a.collection_name=kb.collection_name
         WHERE <include refid="eligible"/> AND kb.vector_enabled=TRUE AND c.chunk_type&lt;&gt;'parent_text'
@@ -47,13 +61,16 @@
     <select id="searchVectorsExact" resultMap="vectorHit">
         WITH eligible AS MATERIALIZED (
             SELECT v.id,c.doc_id,c.kb_id,<include refid="displayContent"/> AS content,
-                   c.source_locators::text AS source_locators,v.embedding,d.doc_name,d.file_type
+                   c.source_locators::text AS source_locators,v.embedding,d.doc_name,d.file_type,
+                   <include refid="governanceColumns"/>
             <include refid="scope"/>
             JOIN t_knowledge_vector v ON v.id=c.id AND v.collection_name=kb.collection_name
             WHERE <include refid="eligible"/> AND kb.vector_enabled=TRUE AND c.chunk_type&lt;&gt;'parent_text'
               AND v.metadata->>'doc_id'=d.id AND v.content=c.content AND v.embedding IS NOT NULL
         )
-        SELECT id,doc_id,kb_id,content,doc_name,file_type,source_locators,embedding &lt;=> CAST(#{vector} AS vector) AS distance
+        SELECT id,doc_id,kb_id,content,doc_name,file_type,source_locators,
+               authority_tier,version_label,effective_from,effective_to,published_parse_version,
+               embedding &lt;=> CAST(#{vector} AS vector) AS distance
         FROM eligible ORDER BY distance,id LIMIT #{limit}
     </select>
     <select id="hasAtLeastCollectionVectors" resultType="boolean">
@@ -75,6 +92,9 @@
     <select id="supportsHnswIterativeScan" resultType="boolean">
         SELECT CAST('[0]' AS vector) IS NOT NULL
            AND EXISTS (SELECT 1 FROM pg_settings WHERE name='hnsw.iterative_scan')
+    </select>
+    <select id="hnswSearchBudget" resultType="int">
+        SELECT COALESCE(current_setting('hnsw.ef_search', true)::int, 40)
     </select>
     <select id="enableHnswIterativeScan" resultType="string">
         SELECT set_config('hnsw.iterative_scan','relaxed_order',true)
@@ -106,18 +126,14 @@
               AND c.deleted = 0
               AND c.enabled = 1
               AND c.published = TRUE
-              AND EXISTS (
-                  SELECT 1 FROM t_knowledge_document d
-                  WHERE d.id=c.doc_id AND d.kb_id=c.kb_id AND d.deleted=0 AND d.enabled=1
-                    AND d.published_parse_version=c.parse_version
-              )
               AND c.chunk_type &lt;&gt; 'parent_text'
               AND c.index_content ||| #{question}
             ORDER BY distance DESC
-            LIMIT LEAST(1000, GREATEST(#{limit} * 2, 60))
+            LIMIT #{candidateLimit}
         )
         SELECT c.id, c.doc_id, c.kb_id, <include refid="displayContent"/> AS content,
-               c.source_locators::text AS source_locators, d.doc_name, d.file_type, s.distance
+               c.source_locators::text AS source_locators, d.doc_name, d.file_type, s.distance,
+               <include refid="governanceColumns"/>
         FROM bm25_hits s
         JOIN t_knowledge_chunk c ON c.id = s.id AND c.doc_id = s.doc_id AND c.kb_id = s.kb_id
         JOIN t_knowledge_document d ON d.id = s.doc_id AND d.kb_id = s.kb_id
@@ -134,18 +150,14 @@
               AND c.deleted = 0
               AND c.enabled = 1
               AND c.published = TRUE
-              AND EXISTS (
-                  SELECT 1 FROM t_knowledge_document d
-                  WHERE d.id=c.doc_id AND d.kb_id=c.kb_id AND d.deleted=0 AND d.enabled=1
-                    AND d.published_parse_version=c.parse_version
-              )
               AND c.chunk_type &lt;&gt; 'parent_text'
               AND c.index_content &amp;&amp;&amp; #{term}
             ORDER BY distance DESC
-            LIMIT LEAST(400, GREATEST(#{limit} * 4, 40))
+            LIMIT #{candidateLimit}
         )
         SELECT c.id, c.doc_id, c.kb_id, <include refid="displayContent"/> AS content,
-               c.source_locators::text AS source_locators, d.doc_name, d.file_type, s.distance
+               c.source_locators::text AS source_locators, d.doc_name, d.file_type, s.distance,
+               <include refid="governanceColumns"/>
         FROM bm25_hits s
         JOIN t_knowledge_chunk c ON c.id = s.id AND c.doc_id = s.doc_id AND c.kb_id = s.kb_id
         JOIN t_knowledge_document d ON d.id = s.doc_id AND d.kb_id = s.kb_id
@@ -172,14 +184,15 @@
             JOIN t_knowledge_base kb ON kb.id=d.kb_id
             CROSS JOIN q
             WHERE kb.collection_name=#{collectionName} AND kb.deleted=0 AND kb.keyword_enabled=TRUE
-              AND d.deleted=0 AND d.enabled=1
+              AND d.deleted=0 AND d.enabled=1 AND <include refid="governance"/>
               AND c.deleted=0 AND c.enabled=1 AND c.published=TRUE AND c.parse_version=d.published_parse_version AND c.chunk_type&lt;&gt;'parent_text'
               AND c.search_vector @@ q.query
             ORDER BY distance DESC, c.id
             LIMIT LEAST(1000, GREATEST(#{limit} * 4, 200))
         )
         SELECT c.id, c.doc_id, c.kb_id, <include refid="displayContent"/> AS content,
-               c.source_locators::text AS source_locators, d.doc_name, d.file_type, s.distance
+               c.source_locators::text AS source_locators, d.doc_name, d.file_type, s.distance,
+               <include refid="governanceColumns"/>
         FROM scored s
         JOIN t_knowledge_chunk c ON c.id=s.id AND c.doc_id=s.doc_id AND c.kb_id=s.kb_id
         JOIN t_knowledge_document d ON d.id=s.doc_id AND d.kb_id=s.kb_id
@@ -200,7 +213,7 @@
             JOIN t_knowledge_base kb ON kb.id=d.kb_id
             CROSS JOIN q
             WHERE kb.collection_name=#{collectionName} AND kb.deleted=0 AND kb.keyword_enabled=TRUE
-              AND d.deleted=0 AND d.enabled=1
+              AND d.deleted=0 AND d.enabled=1 AND <include refid="governance"/>
               AND c.deleted=0 AND c.enabled=1 AND c.published=TRUE AND c.parse_version=d.published_parse_version AND c.chunk_type&lt;&gt;'parent_text'
               AND c.search_vector @@ q.term_q
               <if test="excludedIds != null and excludedIds.size() > 0">
@@ -211,7 +224,8 @@
             LIMIT LEAST(1000, GREATEST(#{limit} * 4, 200))
         )
         SELECT c.id, c.doc_id, c.kb_id, <include refid="displayContent"/> AS content,
-               c.source_locators::text AS source_locators, d.doc_name, d.file_type, s.distance
+               c.source_locators::text AS source_locators, d.doc_name, d.file_type, s.distance,
+               <include refid="governanceColumns"/>
         FROM scored s
         JOIN t_knowledge_chunk c ON c.id=s.id AND c.doc_id=s.doc_id AND c.kb_id=s.kb_id
         JOIN t_knowledge_document d ON d.id=s.doc_id AND d.kb_id=s.kb_id
@@ -225,7 +239,7 @@
         JOIN t_knowledge_document d ON d.id=c.doc_id AND d.kb_id=c.kb_id
         JOIN t_knowledge_base kb ON kb.id=d.kb_id
         WHERE kb.collection_name=#{collectionName} AND kb.deleted=0 AND kb.keyword_enabled=TRUE
-          AND d.deleted=0 AND d.enabled=1
+          AND d.deleted=0 AND d.enabled=1 AND d.lifecycle_status='active'
           AND c.deleted=0 AND c.enabled=1 AND c.published=TRUE AND c.parse_version=d.published_parse_version AND c.chunk_type&lt;&gt;'parent_text'
     </select>
     <select id="countKeywordTermDocs" resultMap="termDocFreq">
@@ -241,7 +255,7 @@
                COALESCE((SELECT count(*)
                          FROM t_knowledge_chunk c
                          JOIN t_knowledge_document d ON d.id=c.doc_id AND d.kb_id=c.kb_id
-                         WHERE d.deleted=0 AND d.enabled=1 AND c.kb_id IN (SELECT id FROM target_kb)
+                         WHERE d.deleted=0 AND d.enabled=1 AND d.lifecycle_status='active' AND c.kb_id IN (SELECT id FROM target_kb)
                            AND c.deleted=0 AND c.enabled=1 AND c.published=TRUE AND c.parse_version=d.published_parse_version
                            AND c.chunk_type&lt;&gt;'parent_text'
                            AND c.search_vector @@ to_tsquery('simple', quote_literal(q.term))), 0) AS doc_count
@@ -260,7 +274,7 @@
             GROUP BY e.chunk_id,e.doc_id,e.kb_id
         )
         SELECT c.id,c.doc_id,c.kb_id,<include refid="displayContent"/> AS content,
-               c.source_locators::text AS source_locators,d.doc_name,d.file_type,m.score AS distance
+               c.source_locators::text AS source_locators,d.doc_name,d.file_type,m.score AS distance, <include refid="governanceColumns"/>
         <include refid="scope"/>
         JOIN matches m ON m.chunk_id=c.id AND m.doc_id=c.doc_id AND m.kb_id=c.kb_id
         WHERE <include refid="eligible"/> AND c.chunk_type&lt;&gt;'parent_text'
@@ -272,7 +286,7 @@
         <result column="relation_chunks" property="relationChunks" typeHandler="com.documind.foundation.database.JsonbTypeHandler"/>
         <result column="evidence_chunk_ids" property="evidenceChunkIds" typeHandler="com.documind.foundation.database.JsonbTypeHandler"/>
     </resultMap>
-    <select id="eligibleChunks" resultMap="contextChunk">
+    <select id="eligibleChunks" resultMap="contextChunk" flushCache="true" useCache="false">
         SELECT c.* <include refid="scope"/> WHERE <include refid="eligible"/> AND c.id IN
         <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach>
     </select>

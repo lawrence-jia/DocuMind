@@ -4,6 +4,7 @@ import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.documind.foundation.dto.Result;
 import com.documind.foundation.dto.Results;
+import com.documind.kb.controller.dto.KnowledgeDocumentGovernanceRequest;
 import com.documind.kb.controller.dto.KnowledgeDocumentPageRequest;
 import com.documind.kb.controller.dto.KnowledgeDocumentUpdateRequest;
 import com.documind.kb.controller.dto.KnowledgeDocumentUploadDTO;
@@ -135,6 +136,13 @@ public class KnowledgeDocumentController {
     public Result<Void> update(@PathVariable String docId,
                                @RequestBody KnowledgeDocumentUpdateRequest requestParam) {
         documentService.update(docId, requestParam);
+        return Results.success();
+    }
+
+    @PutMapping("/knowledge-base/docs/{docId}/governance")
+    public Result<Void> updateGovernance(@PathVariable String docId,
+                                        @RequestBody KnowledgeDocumentGovernanceRequest request) {
+        documentService.updateGovernance(docId, request);
         return Results.success();
     }
 

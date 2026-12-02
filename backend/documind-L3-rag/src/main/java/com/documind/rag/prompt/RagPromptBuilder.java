@@ -121,13 +121,23 @@ public class RagPromptBuilder {
                     .append("\" doc=\"")
                     .append(escapeXmlAttr(c.docName()))
                     .append("\" type=\"")
-                    .append(escapeXmlAttr(c.fileType()))
-                    .append("\">\n")
+                    .append(escapeXmlAttr(c.fileType())).append('"');
+            appendAttribute(out, "published_parse_version", c.publishedParseVersion());
+            appendAttribute(out, "authority_tier", c.authorityTier());
+            appendAttribute(out, "version_label", c.versionLabel());
+            appendAttribute(out, "effective_from", c.effectiveFrom());
+            appendAttribute(out, "effective_to", c.effectiveTo());
+            out.append(">\n")
                     .append(escapeXmlText(c.snippet()))
                     .append("\n</context>\n");
         }
         out.append("</contexts>");
         return out.toString();
+    }
+
+    private static void appendAttribute(StringBuilder out, String name, Object value) {
+        if (value != null) out.append(' ').append(name).append("=\"")
+                .append(escapeXmlAttr(value.toString())).append('"');
     }
 
     private static String escapeXmlAttr(String value) {
@@ -144,7 +154,9 @@ public class RagPromptBuilder {
         var vector = (RagEvidence.Vector) evidence;
         var hit = vector.hit();
         return new RagCitation(index, hit.kbId(), hit.docId(), hit.chunkId(), snippet, hit.distance(),
-                hit.docName(), hit.fileType(), hit.sourceType(), hit.chunkId(), hit.sourceLocators(), hit.matchedChunkIds(), hit.contextChunkIds());
+                hit.docName(), hit.fileType(), hit.sourceType(), hit.chunkId(), hit.sourceLocators(), hit.matchedChunkIds(),
+                hit.contextChunkIds(), hit.publishedParseVersion(), hit.authorityTier(), hit.versionLabel(),
+                hit.effectiveFrom(), hit.effectiveTo());
     }
 
     private String prefix(String text, int points) { return text.substring(0, text.offsetByCodePoints(0, points)); }

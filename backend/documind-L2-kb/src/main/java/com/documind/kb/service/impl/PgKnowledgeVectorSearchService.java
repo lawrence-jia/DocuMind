@@ -10,8 +10,10 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.event.TransactionalEventListener;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import java.time.OffsetDateTime;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -56,6 +58,11 @@ public class PgKnowledgeVectorSearchService implements KnowledgeVectorSearchServ
     private volatile Boolean bm25IndexAvailable;
     private final ConcurrentHashMap<String, LexicalStatsCache> lexicalStatsCaches =
             new ConcurrentHashMap<>();
+
+    @TransactionalEventListener
+    public void onGovernanceChanged(KnowledgeDocumentServiceImpl.DocumentGovernanceChanged event) {
+        lexicalStatsCaches.remove(event.collectionName());
+    }
 
     private static final class LexicalStatsCache {
         final long createdAtMs = System.currentTimeMillis();
@@ -190,7 +197,7 @@ public class PgKnowledgeVectorSearchService implements KnowledgeVectorSearchServ
     }
 
     @Override
-    public List<Hit> searchKeywords(String collectionName, String question, int topK) {
+    public List<Hit> searchKeywords(String collectionName, String question, int topK, OffsetDateTime asOf) {
         if (collectionName == null
                 || collectionName.isBlank()
                 || question == null
@@ -202,8 +209,13 @@ public class PgKnowledgeVectorSearchService implements KnowledgeVectorSearchServ
             if (kbId == null || kbId.isBlank()) {
                 return List.of();
             }
-            var bm25Rows = chunks.searchKeywordsBm25(kbId, collectionName, question, topK);
-            if (bm25Rows == null || bm25Rows.isEmpty()) {
+            int window = Math.min(1000, Math.max(topK * 2, 60));
+            var bm25Rows = chunks.searchKeywordsBm25(kbId, collectionName, question, topK, window, asOf);
+            if (bm25Rows.size() < topK) {
+                bm25Rows = chunks.searchKeywordsBm25(kbId, collectionName, question, topK,
+                        Math.min(1000, window * 4), asOf);
+            }
+            if (bm25Rows.isEmpty()) {
                 return List.of();
             }
             return bm25Rows.stream()
@@ -222,9 +234,9 @@ public class PgKnowledgeVectorSearchService implements KnowledgeVectorSearchServ
                 sqlQuestion = selectHighIdfSqlQuery(question, queryTerms, totalDocs, docFrequencies);
             }
         }
-        var rows = chunks.searchKeywords(collectionName, sqlQuestion, candidateLimit);
+        var rows = chunks.searchKeywords(collectionName, sqlQuestion, candidateLimit, asOf);
         if ((rows == null || rows.isEmpty()) && !sqlQuestion.equals(question)) {
-            rows = chunks.searchKeywords(collectionName, question, candidateLimit);
+            rows = chunks.searchKeywords(collectionName, question, candidateLimit, asOf);
         }
         if (rows == null || rows.isEmpty()) {
             return List.of();
@@ -306,7 +318,7 @@ public class PgKnowledgeVectorSearchService implements KnowledgeVectorSearchServ
             List<ExpansionSeed> seeds,
             java.util.Set<String> excludedChunkIds,
             int termLimit,
-            int candidateLimit) {
+            int candidateLimit, OffsetDateTime asOf) {
         if (collectionName == null
                 || collectionName.isBlank()
                 || question == null
@@ -362,18 +374,18 @@ public class PgKnowledgeVectorSearchService implements KnowledgeVectorSearchServ
                                                 () -> {
                                                     var rows =
                                                             useBm25
-                                                                    ? chunks.searchKeywordByTermBm25(
+                                                                    ? searchBm25Term(
                                                                             resolvedKbId,
                                                                             collectionName,
                                                                             term.term(),
                                                                             excludedList,
-                                                                            perTermLimit)
+                                                                            perTermLimit, asOf)
                                                                     : chunks.searchKeywordByTerm(
                                                                             collectionName,
                                                                             question,
                                                                             term.term(),
                                                                             excludedList,
-                                                                            perTermLimit);
+                                                                            perTermLimit, asOf);
                                                     return rows == null
                                                             ? List.<KnowledgeChunkMapper.VectorHit>of()
                                                             : rows;
@@ -411,6 +423,17 @@ public class PgKnowledgeVectorSearchService implements KnowledgeVectorSearchServ
         return interleaved.stream().map(row -> lexicalHit(row, "keyword_expansion")).toList();
     }
 
+    private List<KnowledgeChunkMapper.VectorHit> searchBm25Term(
+            String kbId, String collection, String term, List<String> excluded, int limit, OffsetDateTime asOf) {
+        int window = Math.min(400, Math.max(limit * 4, 40));
+        var rows = chunks.searchKeywordByTermBm25(kbId, collection, term, excluded, limit, window, asOf);
+        if (rows.size() < limit && window < 400) {
+            return chunks.searchKeywordByTermBm25(kbId, collection, term, excluded, limit,
+                    Math.min(400, window * 4), asOf);
+        }
+        return rows;
+    }
+
     private static String[] splitHeadingAndBody(String displayContent) {
         if (displayContent == null || displayContent.isEmpty()) {
             return new String[] {"", ""};
@@ -442,14 +465,16 @@ public class PgKnowledgeVectorSearchService implements KnowledgeVectorSearchServ
                 type,
                 score,
                 List.of(row.id()),
-                List.of(row.id()));
+                List.of(row.id()),
+                row.authorityTier(), row.versionLabel(), row.effectiveFrom(), row.effectiveTo(),
+                row.publishedParseVersion());
     }
 
     private static final java.util.regex.Pattern ENTITY_TOKEN =
             java.util.regex.Pattern.compile("\\p{IsHan}|[\\p{L}\\p{N}&&[^\\p{IsHan}]]+");
 
     @Override
-    public List<Hit> searchEntities(String collectionName, String question, int topK) {
+    public List<Hit> searchEntities(String collectionName, String question, int topK, OffsetDateTime asOf) {
         if (collectionName == null
                 || collectionName.isBlank()
                 || question == null
@@ -474,14 +499,19 @@ public class PgKnowledgeVectorSearchService implements KnowledgeVectorSearchServ
             }
         }
         if (names.isEmpty()) return List.of();
-        return chunks.searchEntities(collectionName, List.copyOf(names), topK).stream()
+        return chunks.searchEntities(collectionName, List.copyOf(names), topK, asOf).stream()
                 .map(row -> lexicalHit(row, "entity"))
                 .toList();
     }
 
     @Override
-    public List<Hit> expand(String collectionName, List<Hit> ranked) {
-        return new KnowledgeRetrievalContext(chunks).expand(collectionName, ranked);
+    public List<Hit> expand(String collectionName, List<Hit> ranked, OffsetDateTime asOf) {
+        return new KnowledgeRetrievalContext(chunks, asOf).expand(collectionName, ranked);
+    }
+
+    @Override
+    public List<Hit> retainCurrent(String collectionName, List<Hit> hits, OffsetDateTime asOf) {
+        return new KnowledgeRetrievalContext(chunks, asOf).retainCurrent(collectionName, hits);
     }
 
     private List<java.util.Map<String, Object>> locators(String value) {
@@ -496,7 +526,7 @@ public class PgKnowledgeVectorSearchService implements KnowledgeVectorSearchServ
 
     // ==================== 业务流程: 结合业务权限状态的 PostgreSQL 向量检索 ====================
     @Override
-    public List<Hit> search(String collectionName, float[] queryVector, int topK) {
+    public List<Hit> search(String collectionName, float[] queryVector, int topK, OffsetDateTime asOf) {
         // 节点 1: 输入校验（空间非空、TopK范围在1~200、向量维度校验）
         if (collectionName == null || collectionName.isBlank())
             throw new ClientException("向量空间不能为空");
@@ -520,8 +550,8 @@ public class PgKnowledgeVectorSearchService implements KnowledgeVectorSearchServ
         List<KnowledgeChunkMapper.VectorHit> rows =
                 readTransaction != null
                         ? readTransaction.execute(
-                                status -> executeVectorSearch(collectionName, vectorLiteral, topK))
-                        : executeVectorSearch(collectionName, vectorLiteral, topK);
+                                status -> executeVectorSearch(collectionName, vectorLiteral, topK, asOf))
+                        : executeVectorSearch(collectionName, vectorLiteral, topK, asOf);
         if (rows == null || rows.isEmpty()) {
             return List.of();
         }
@@ -529,17 +559,23 @@ public class PgKnowledgeVectorSearchService implements KnowledgeVectorSearchServ
     }
 
     private List<KnowledgeChunkMapper.VectorHit> executeVectorSearch(
-            String collectionName, String vectorLiteral, int topK) {
-        if (readTransaction != null && supportsHnswIterativeScan()) {
+            String collectionName, String vectorLiteral, int topK, OffsetDateTime asOf) {
+        boolean iterativeScan = readTransaction != null && supportsHnswIterativeScan();
+        if (iterativeScan) {
             chunks.enableHnswIterativeScan();
         }
         List<KnowledgeChunkMapper.VectorHit> rows =
-                chunks.searchVectors(collectionName, vectorLiteral, topK);
+                chunks.searchVectors(collectionName, vectorLiteral, topK, asOf);
+        if (rows != null && rows.size() >= topK) return rows;
         int candidateLimit = annCandidateLimit(topK);
-        if ((rows == null ? 0 : rows.size()) < topK
-                && (chunks.hasAtLeastCollectionVectors(collectionName, candidateLimit)
-                        || chunks.hasStagedCollectionVectors(collectionName))) {
-            return chunks.searchVectorsExact(collectionName, vectorLiteral, topK);
+        // A non-iterative HNSW scan can stop at ef_search before filling the SQL window.
+        if (!iterativeScan) {
+            Integer budget = chunks.hnswSearchBudget();
+            if (budget != null && budget > 0) candidateLimit = Math.min(candidateLimit, budget);
+        }
+        if (chunks.hasAtLeastCollectionVectors(collectionName, candidateLimit)
+                || chunks.hasStagedCollectionVectors(collectionName)) {
+            return chunks.searchVectorsExact(collectionName, vectorLiteral, topK, asOf);
         }
         return rows;
     }
@@ -574,6 +610,8 @@ public class PgKnowledgeVectorSearchService implements KnowledgeVectorSearchServ
                 row.distance(),
                 row.docName(),
                 row.fileType(),
-                locators(row.sourceLocators()));
+                locators(row.sourceLocators()), "vector", null, List.of(row.id()), List.of(row.id()),
+                row.authorityTier(), row.versionLabel(), row.effectiveFrom(), row.effectiveTo(),
+                row.publishedParseVersion());
     }
 }

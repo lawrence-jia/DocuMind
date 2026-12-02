@@ -2,6 +2,7 @@ package com.documind.kb.service.impl;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
+import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
 
 import com.documind.kb.dao.mapper.KnowledgeChunkMapper;
@@ -81,7 +82,7 @@ class Sag2LexicalBm25Test {
                         "md",
                         0.4);
 
-        when(mapper.searchKeywords("col", "系统 E-402", 50)).thenReturn(List.of(noisy, exact));
+        when(mapper.searchKeywords(eq("col"), eq("系统 E-402"), eq(50), any(java.time.OffsetDateTime.class))).thenReturn(List.of(noisy, exact));
         when(mapper.countEligibleKeywordChunks("col")).thenReturn(500L);
         when(mapper.countKeywordTermDocs(eq("col"), anyList()))
                 .thenReturn(

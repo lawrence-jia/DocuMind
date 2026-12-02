@@ -7,6 +7,9 @@
     WHERE c.kb_id=#{kb} AND d.deleted=0 AND d.enabled=1 AND c.published AND c.deleted=0 AND c.enabled=1
       AND c.parse_version=d.published_parse_version
       AND c.id IN <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach>
+      AND d.lifecycle_status='active'
+      AND (d.effective_from IS NULL OR d.effective_from &lt;= CURRENT_TIMESTAMP)
+      AND (d.effective_to IS NULL OR d.effective_to &gt; CURRENT_TIMESTAMP)
     ORDER BY c.id
   </select>
   <select id="original" resultType="com.documind.kb.dao.mapper.RetrievalPatchMapper$Original">
@@ -17,6 +20,9 @@
     JOIN t_knowledge_base kb ON kb.id=c.kb_id
     WHERE c.kb_id=#{kb} AND c.id=#{id} AND c.chunk_type='text' AND c.published AND c.enabled=1 AND c.deleted=0
       AND kb.deleted=0 AND d.deleted=0 AND d.enabled=1 AND d.published_parse_version=c.parse_version
+      AND d.lifecycle_status='active'
+      AND (d.effective_from IS NULL OR d.effective_from &lt;= CURRENT_TIMESTAMP)
+      AND (d.effective_to IS NULL OR d.effective_to &gt; CURRENT_TIMESTAMP)
   </select>
   <insert id="insert">
     INSERT INTO t_retrieval_patch(id,kb_id,kind,identity_key,sample_ref,search_text,topic,section_title)
@@ -90,15 +96,15 @@
       AND (p.kind&lt;&gt;'wiki' OR p.status='draft' OR EXISTS(SELECT 1 FROM t_wiki_page w
         WHERE w.id=p.wiki_page_id AND w.kb_id=p.kb_id AND NOT w.dirty AND w.revision=p.wiki_revision))
   </sql>
-  <select id="validIds" resultType="string">
-    SELECT p.id FROM v_retrieval_current_patch p WHERE p.kb_id=#{kb}
+  <select id="validIds" resultType="string" flushCache="true" useCache="false">
+    SELECT p.id FROM documind_current_retrieval_patch_at(#{asOf}) p WHERE p.kb_id=#{kb}
     AND p.id IN <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach>
     <include refid="visiblePatch"/>
   </select>
   <select id="search" resultType="com.documind.kb.dao.mapper.RetrievalPatchMapper$Row">
     WITH ranked AS MATERIALIZED (
       SELECT p.id,p.kind,ts_rank_cd(p.search_vector,documind_keyword_query(#{query})) AS score
-      FROM v_retrieval_current_patch p JOIN t_knowledge_base kb ON kb.id=p.kb_id AND kb.keyword_enabled
+      FROM documind_current_retrieval_patch_at(#{asOf}) p JOIN t_knowledge_base kb ON kb.id=p.kb_id AND kb.keyword_enabled AND kb.deleted=0
       WHERE p.kb_id=#{kb} AND p.kind IN
       <foreach collection="kinds" item="kind" open="(" separator="," close=")">#{kind}</foreach>
       <include refid="visiblePatch"/>
@@ -109,8 +115,9 @@
   </select>
   <sql id="sourcesOfRanked">
     SELECT r.id,r.kind,s.chunk_id,s.doc_id,s.kb_id,s.doc_name,s.file_type,s.excerpt,
-      s.start_offset,s.from_cp,s.to_cp,s.parse_version,s.source_locators::text,r.score::double precision
-    FROM ranked r JOIN v_retrieval_patch_source s ON s.patch_id=r.id ORDER BY r.score DESC,r.id,s.ordinal
+      s.start_offset,s.from_cp,s.to_cp,s.parse_version,s.source_locators::text,r.score::double precision,
+      s.authority_tier,s.version_label,s.effective_from,s.effective_to
+    FROM ranked r JOIN documind_retrieval_patch_source_at(#{asOf}) s ON s.patch_id=r.id ORDER BY r.score DESC,r.id,s.ordinal
   </sql>
   <select id="embeddingInput" resultType="com.documind.kb.service.RetrievalPatchService$EmbeddingInput">
     SELECT p.search_text,kb.embedding_model,s.doc_id,s.parse_version
@@ -127,8 +134,8 @@
   <select id="searchIntervals" resultType="com.documind.kb.dao.mapper.RetrievalPatchMapper$Row">
     WITH ranked AS MATERIALIZED (
       SELECT p.id,p.kind,1-(p.embedding &lt;=> CAST(#{vector} AS vector)) AS score
-      FROM v_retrieval_current_patch p JOIN t_knowledge_base kb ON kb.id=p.kb_id
-      WHERE kb.id=#{kb} AND kb.vector_enabled AND kb.embedding_model=#{model}
+      FROM documind_current_retrieval_patch_at(#{asOf}) p JOIN t_knowledge_base kb ON kb.id=p.kb_id
+      WHERE kb.id=#{kb} AND kb.vector_enabled AND kb.deleted=0 AND kb.embedding_model=#{model}
         AND p.embedding_model=#{model} AND p.kind='interval'
         AND (p.status='active' OR (p.status='draft' AND p.id=#{draft,jdbcType=VARCHAR}))
         AND (p.embedding &lt;=> CAST(#{vector} AS vector)) &lt;= #{maxDistance}

@@ -30,6 +30,7 @@ import static org.mockito.Mockito.*;
 @ExtendWith(MockitoExtension.class)
 class KnowledgeDocumentChunkingTest {
     @Mock BizChangeLogContext audit;
+    @Mock org.springframework.context.ApplicationEventPublisher events;
     @Mock org.springframework.transaction.PlatformTransactionManager transactions;
     @Mock com.documind.foundation.mq.producer.MessageQueueProducer messageQueueProducer;
     @Mock com.documind.kb.schedule.KnowledgeFileCleanupService fileCleanup;
@@ -77,6 +78,49 @@ class KnowledgeDocumentChunkingTest {
     private void knowledgeBaseExists() {
         when(knowledgeBaseMapper.selectById("kb")).thenReturn(KnowledgeBaseDO.builder()
                 .id("kb").collectionName("space").embeddingModel("test-model").build());
+    }
+
+    @Test void governanceUpdateSupersedesInPlaceWithoutChunkingOrEmbedding() {
+        var target = document("{}");
+        target.setPublishedParseVersion(9L);
+        var predecessor = KnowledgeDocumentDO.builder().id("previous").kbId("kb")
+                .enabled(1).lifecycleStatus("active").publishedParseVersion(3L).build();
+        when(documentMapper.selectList(any())).thenReturn(List.of(target, predecessor));
+        knowledgeBaseExists();
+        var from = java.time.OffsetDateTime.parse("2026-12-01T00:00:00Z");
+
+        documents.updateGovernance("doc", new KnowledgeDocumentGovernanceRequest(
+                "family", "2026.12", "previous", "active", from, from.plusDays(1), 1));
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper<KnowledgeDocumentDO>> writes =
+                ArgumentCaptor.forClass(com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper.class);
+        verify(documentMapper, times(2)).update(writes.capture());
+        var metadata = writes.getAllValues().get(0);
+        assertTrue(metadata.getSqlSet().contains("lifecycle_status="));
+        assertTrue(metadata.getSqlSet().contains("effective_from="));
+        assertTrue(metadata.getSqlSet().contains("authority_tier="));
+        assertFalse(metadata.getSqlSet().contains("doc_name"));
+        assertFalse(metadata.getSqlSet().contains("published_parse_version"));
+        var supersession = writes.getAllValues().get(1);
+        assertTrue(supersession.getSqlSet().contains("lifecycle_status="));
+        assertTrue(supersession.getSqlSegment().contains("id ="));
+        assertTrue(supersession.getParamNameValuePairs().containsValue("previous"));
+        assertTrue(supersession.getParamNameValuePairs().containsValue("superseded"));
+        verify(events).publishEvent(new KnowledgeDocumentServiceImpl.DocumentGovernanceChanged("space"));
+        verifyNoInteractions(documentChunkingService, chunkService, extractionService, postprocessing,
+                indexWriter, vectorStoreService, taskService, messageQueueProducer);
+    }
+
+    @Test void governanceUpdateRejectsCrossKnowledgeBaseSupersession() {
+        when(documentMapper.selectList(any())).thenReturn(List.of(document("{}"),
+                KnowledgeDocumentDO.builder().id("previous").kbId("another-kb").enabled(1).build()));
+
+        assertThrows(ClientException.class, () -> documents.updateGovernance("doc",
+                new KnowledgeDocumentGovernanceRequest(null, null, "previous", "active", null, null, 2)));
+
+        verify(documentMapper, never()).update(any());
+        verifyNoInteractions(events, indexWriter);
     }
 
     @Test void workerUsesConfiguredWindowsAndPreallocatedIds() throws Exception {

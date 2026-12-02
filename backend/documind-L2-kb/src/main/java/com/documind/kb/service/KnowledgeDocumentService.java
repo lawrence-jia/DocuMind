@@ -2,6 +2,7 @@ package com.documind.kb.service;
 
 import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import com.documind.kb.controller.dto.KnowledgeDocumentGovernanceRequest;
 import com.documind.kb.controller.dto.KnowledgeDocumentPageRequest;
 import com.documind.kb.controller.dto.KnowledgeDocumentUpdateRequest;
 import com.documind.kb.controller.dto.KnowledgeDocumentUploadDTO;
@@ -54,6 +55,8 @@ public interface KnowledgeDocumentService {
      * 更新文档基础信息
      */
     void update(String docId, KnowledgeDocumentUpdateRequest requestParam);
+
+    void updateGovernance(String docId, KnowledgeDocumentGovernanceRequest request);
 
     /**
      * 分页查询文档

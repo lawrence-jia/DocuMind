@@ -6,7 +6,9 @@ import com.documind.kb.service.KnowledgeVectorSearchService.Hit;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
+import java.time.OffsetDateTime;
 import java.util.*;
+import java.util.stream.Stream;
 
 /**
  * WeKnora merge.go / merge_expand.go semantics, using current source bodies, never stale offsets.
@@ -15,8 +17,26 @@ final class KnowledgeRetrievalContext {
     private final KnowledgeChunkMapper chunks;
     private final ObjectMapper json = new ObjectMapper();
 
-    KnowledgeRetrievalContext(KnowledgeChunkMapper chunks) {
+    private final OffsetDateTime asOf;
+
+    KnowledgeRetrievalContext(KnowledgeChunkMapper chunks, OffsetDateTime asOf) {
         this.chunks = chunks;
+        this.asOf = asOf;
+    }
+
+    List<Hit> retainCurrent(String collection, List<Hit> hits) {
+        var cache = new HashMap<String, KnowledgeChunkDO>();
+        load(collection, hits.stream().flatMap(KnowledgeRetrievalContext::provenance).toList(), cache);
+        return hits.stream().filter(hit -> hit.publishedParseVersion() != null
+                && provenance(hit).allMatch(id -> {
+                    var row = cache.get(id);
+                    return row != null && same(row, hit.docId(), hit.kbId(), hit.publishedParseVersion());
+                })).toList();
+    }
+
+    private static Stream<String> provenance(Hit hit) {
+        return Stream.concat(Stream.of(hit.chunkId()),
+                Stream.concat(hit.matchedChunkIds().stream(), hit.contextChunkIds().stream()));
     }
 
     List<Hit> expand(String collection, List<Hit> ranked) {
@@ -35,12 +55,12 @@ final class KnowledgeRetrievalContext {
         var results = new LinkedHashMap<String, Hit>();
         for (var hit : ranked) {
             var seed = cache.get(hit.chunkId());
-            if (seed == null || !same(seed, hit.docId(), hit.kbId())) continue;
+            if (seed == null || !same(seed, hit.docId(), hit.kbId(), hit.publishedParseVersion())) continue;
             var selected = new LinkedHashMap<String, KnowledgeChunkDO>();
             var body = seed;
             var parent = cache.get(seed.getParentChunkId());
             if (parent != null
-                    && same(parent, seed.getDocId(), seed.getKbId())
+                    && same(parent, seed.getDocId(), seed.getKbId(), seed.getParseVersion())
                     && ("text".equals(seed.getChunkType())
                                     && "parent_text".equals(parent.getChunkType())
                             || seed.getChunkType().startsWith("image_")
@@ -48,7 +68,7 @@ final class KnowledgeRetrievalContext {
                 body = parent;
                 var grandparent = cache.get(parent.getParentChunkId());
                 if (grandparent != null
-                        && same(grandparent, seed.getDocId(), seed.getKbId())
+                        && same(grandparent, seed.getDocId(), seed.getKbId(), seed.getParseVersion())
                         && "parent_text".equals(grandparent.getChunkType())) body = grandparent;
             }
             String text = join(body.contextualBody(), seed.contextualBody());
@@ -103,7 +123,7 @@ final class KnowledgeRetrievalContext {
             for (String id : extra) {
                 var row = cache.get(id);
                 if (row != null
-                        && same(row, seed.getDocId(), seed.getKbId())
+                        && same(row, seed.getDocId(), seed.getKbId(), seed.getParseVersion())
                         && !Set.of("summary", "question").contains(row.getChunkType())) {
                     text = join(text, row.contextualBody());
                     selected.put(row.getId(), row);
@@ -113,22 +133,9 @@ final class KnowledgeRetrievalContext {
             var locators = new LinkedHashSet<Map<String, Object>>();
             for (var row : selected.values()) locators.addAll(locators(row.getSourceLocators()));
             var result =
-                    new Hit(
-                            evidence.isEmpty()
-                                    ? hit.chunkId()
-                                    : selected.keySet().iterator().next(),
-                            hit.docId(),
-                            hit.kbId(),
-                            text,
-                            hit.distance(),
-                            hit.docName(),
-                            hit.fileType(),
-                            List.copyOf(locators),
-                            hit.sourceType(),
-                            hit.score(),
-                            List.of(hit.chunkId()),
-                            List.copyOf(selected.keySet()));
-            String key = hit.kbId() + "/" + hit.docId() + "/" + text;
+                    hit.withContext(evidence.isEmpty() ? hit.chunkId() : selected.keySet().iterator().next(),
+                            text, List.copyOf(locators), List.of(hit.chunkId()), List.copyOf(selected.keySet()));
+            String key = hit.kbId() + "/" + hit.docId() + "/" + hit.publishedParseVersion() + "/" + text;
             var previous = results.get(key);
             if (previous == null) results.put(key, result);
             else {
@@ -136,19 +143,8 @@ final class KnowledgeRetrievalContext {
                 matches.add(hit.chunkId());
                 results.put(
                         key,
-                        new Hit(
-                                previous.chunkId(),
-                                previous.docId(),
-                                previous.kbId(),
-                                previous.content(),
-                                previous.distance(),
-                                previous.docName(),
-                                previous.fileType(),
-                                previous.sourceLocators(),
-                                previous.sourceType(),
-                                previous.score(),
-                                List.copyOf(matches),
-                                previous.contextChunkIds()));
+                        previous.withContext(previous.chunkId(), previous.content(), previous.sourceLocators(),
+                                List.copyOf(matches), previous.contextChunkIds()));
             }
         }
         return consolidate(List.copyOf(results.values()));
@@ -160,7 +156,8 @@ final class KnowledgeRetrievalContext {
             boolean merged = false;
             for (int i = 0; i < output.size(); i++) {
                 var previous = output.get(i);
-                if (!previous.docId().equals(next.docId()) || !previous.kbId().equals(next.kbId()))
+                if (!previous.docId().equals(next.docId()) || !previous.kbId().equals(next.kbId())
+                        || !Objects.equals(previous.publishedParseVersion(), next.publishedParseVersion()))
                     continue;
                 boolean shared =
                         previous.contextChunkIds().stream()
@@ -184,19 +181,8 @@ final class KnowledgeRetrievalContext {
                 locators.addAll(next.sourceLocators());
                 output.set(
                         i,
-                        new Hit(
-                                previous.chunkId(),
-                                previous.docId(),
-                                previous.kbId(),
-                                text,
-                                previous.distance(),
-                                previous.docName(),
-                                previous.fileType(),
-                                List.copyOf(locators),
-                                previous.sourceType(),
-                                previous.score(),
-                                List.copyOf(matches),
-                                List.copyOf(contexts)));
+                        previous.withContext(previous.chunkId(), text, List.copyOf(locators),
+                                List.copyOf(matches), List.copyOf(contexts)));
                 merged = true;
                 break;
             }
@@ -207,13 +193,14 @@ final class KnowledgeRetrievalContext {
 
     private boolean acceptableNeighbor(KnowledgeChunkDO row, KnowledgeChunkDO seed) {
         return row != null
-                && same(row, seed.getDocId(), seed.getKbId())
+                && same(row, seed.getDocId(), seed.getKbId(), seed.getParseVersion())
                 && "text".equals(row.getChunkType())
                 && Objects.equals(row.getParentChunkId(), seed.getParentChunkId());
     }
 
-    private static boolean same(KnowledgeChunkDO row, String doc, String kb) {
-        return Objects.equals(doc, row.getDocId()) && Objects.equals(kb, row.getKbId());
+    private static boolean same(KnowledgeChunkDO row, String doc, String kb, Long version) {
+        return Objects.equals(doc, row.getDocId()) && Objects.equals(kb, row.getKbId())
+                && Objects.equals(version, row.getParseVersion());
     }
 
     private void load(String collection, List<String> ids, Map<String, KnowledgeChunkDO> cache) {
@@ -225,7 +212,7 @@ final class KnowledgeRetrievalContext {
                         .toList();
         if (missing.isEmpty()) return;
         for (String id : missing) cache.put(id, null);
-        for (var row : chunks.eligibleChunks(collection, missing)) cache.put(row.getId(), row);
+        for (var row : chunks.eligibleChunks(collection, missing, asOf)) cache.put(row.getId(), row);
     }
 
     private List<String> ids(String value) {

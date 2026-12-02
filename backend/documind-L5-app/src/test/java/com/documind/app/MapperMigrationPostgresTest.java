@@ -55,6 +55,7 @@ import com.documind.rag.retrieval.RetrievalDiagnostics;
 import com.documind.repository.embedding.EmbeddingService;
 import com.documind.repository.rerank.ConfiguredReranker;
 import java.time.Duration;
+import java.time.OffsetDateTime;
 import java.util.Date;
 import java.util.List;
 import java.util.Map;
@@ -98,7 +99,8 @@ class MapperMigrationPostgresTest {
                         new ClassPathResource("db/migration/V10__sag2_lexical_search_upgrade.sql"),
                         new ClassPathResource("db/migration/V13__knowledge_data_sources.sql"),
                         new ClassPathResource("db/migration/V14__search_feedback_index.sql"),
-                        new ClassPathResource("db/migration/V15__document_serving_version_and_p0_governance.sql"))
+                        new ClassPathResource("db/migration/V15__document_serving_version_and_p0_governance.sql"),
+                        new ClassPathResource("db/migration/V16__document_governance_metadata.sql"))
                 .execute(source);
         jdbc = new JdbcTemplate(source);
         transactions = new DataSourceTransactionManager(source);
@@ -208,7 +210,9 @@ VALUES ('a','k','d',0,'📦cache','u',0,6,NULL,1), ('b','k','d',1,'che72','u',3,
                 new RagRetrievalService(
                         catalog,
                         mock(EmbeddingService.class),
-                        mock(KnowledgeVectorSearchService.class),
+                        new com.documind.kb.service.impl.PgKnowledgeVectorSearchService(
+                                mappers.getMapper(KnowledgeChunkMapper.class),
+                                new com.documind.repository.vector.config.RagVectorProperties()),
                         props,
                         mock(ConfiguredReranker.class),
                         service);
@@ -1199,6 +1203,45 @@ VALUES ('doc','kb','doc','current','txt','u')
         var row=com.documind.kb.dao.entity.KnowledgeChunkDO.builder().id(id).kbId("adaptive-kb").docId("adaptive-doc").content(body).contextHeader("## Context Heading").contentHash(cn.hutool.crypto.SecureUtil.sha256(body)).sourceLocators("[{\"page\":1,\"source_hash\":\"hash\"}]").chunkType(type).chunkIndex(index).parentChunkId(parent).enabled(1).parseVersion(1L).createdBy("u").build();
         row.buildIndexContent("Reference Title");mappers.getMapper(KnowledgeChunkMapper.class).insert(row);return row;
     }
+    @Test void recallAndFeedbackUseInclusiveStartExclusiveEndAndRequireActiveStatus() {
+        adaptiveFixture();
+        adaptiveChunk("governed", "text", "governance evidence", null, 0);
+        var from = OffsetDateTime.parse("2026-12-02T10:00:00Z");
+        var to = from.plusHours(1);
+        jdbc.update("""
+                UPDATE t_knowledge_document SET effective_from=?,effective_to=?,authority_tier=1,version_label='December'
+                WHERE id='adaptive-doc'
+                """, from, to);
+        jdbc.update("""
+                INSERT INTO t_retrieval_patch(id,kb_id,kind,identity_key,sample_ref,search_text,status)
+                VALUES ('governance-patch','adaptive-kb','question','governance-key','fixture','governance','active')
+                """);
+        jdbc.update("""
+                INSERT INTO t_retrieval_patch_source(patch_id,ordinal,doc_id,chunk_id,parse_version,content_stamp,from_cp,to_cp)
+                SELECT 'governance-patch',0,c.doc_id,c.id,c.parse_version,
+                       md5(jsonb_build_array(c.content,c.start_offset,c.end_offset,c.source_locators,c.parent_chunk_id)::text),0,10
+                FROM t_knowledge_chunk c WHERE c.id='governed'
+                """);
+        var chunks = mappers.getMapper(KnowledgeChunkMapper.class);
+        var patches = mappers.getMapper(RetrievalPatchMapper.class);
+        for (var outside : List.of(from.minusSeconds(1), to)) {
+            assertTrue(chunks.searchKeywords("adaptive", "governance", 10, outside).isEmpty());
+            assertTrue(patches.search("adaptive-kb", "governance", List.of("question"), null, 10, outside).isEmpty());
+        }
+        var hit = chunks.searchKeywords("adaptive", "governance", 10, from).get(0);
+        assertEquals(1, hit.authorityTier());
+        assertEquals("December", hit.versionLabel());
+        assertEquals(1L, hit.publishedParseVersion());
+        assertEquals(List.of("governance-patch"),
+                patches.validIds("adaptive-kb", List.of("governance-patch"), null, from));
+        assertFalse(patches.search("adaptive-kb", "governance", List.of("question"), null, 10, from).isEmpty());
+
+        jdbc.update("UPDATE t_knowledge_document SET lifecycle_status='superseded' WHERE id='adaptive-doc'");
+        assertTrue(chunks.eligibleChunks("adaptive", List.of("governed"), from).isEmpty());
+        assertTrue(chunks.searchKeywords("adaptive", "governance", 10, from).isEmpty());
+        assertTrue(patches.validIds("adaptive-kb", List.of("governance-patch"), null, from).isEmpty());
+    }
+
     @Test void adaptiveIndexesEnforceAncestorsAndResolveImagesWithoutLosingRecognizedText() {
         adaptiveFixture();adaptiveChunk("big-parent","parent_text","Original parent body",null,0);
         adaptiveChunk("small-text","text","![page](resource://AAAAAAAAAAAAAAAAAAAAAA)","big-parent",0);
@@ -1208,7 +1251,9 @@ VALUES ('doc','kb','doc','current','txt','u')
         jdbc.update("INSERT INTO t_knowledge_vector(id,collection_name,content,metadata,embedding) SELECT id,'adaptive',content,'{\"doc_id\":\"adaptive-doc\"}',?::vector FROM t_knowledge_chunk",vector);
         assertEquals(2,mapper.searchVectors("adaptive",vector,10).size()); // Never index/return parent_text.
         var keyword=search.searchKeywords("adaptive","Reference Heading",10);assertEquals(2,keyword.size());assertTrue(keyword.stream().allMatch(h->h.distance()==null && "keyword".equals(h.sourceType())));
-        var ocr=new com.documind.kb.service.KnowledgeVectorSearchService.Hit("ocr-child","adaptive-doc","adaptive-kb","old snapshot",0.1,"Reference Title","pdf");
+        var ocr=new KnowledgeVectorSearchService.Hit("ocr-child", "adaptive-doc", "adaptive-kb", "old snapshot", .1,
+                "Reference Title", "pdf", List.of(), "vector", null, List.of("ocr-child"), List.of("ocr-child"),
+                2, null, null, null, 1L);
         var expanded=search.expand("adaptive",List.of(ocr));assertEquals(1,expanded.size());assertTrue(expanded.get(0).content().contains("Original parent body"));assertTrue(expanded.get(0).content().contains("recognized equation 12345"));assertTrue(expanded.get(0).contextChunkIds().contains("big-parent"));
         assertTrue(search.expand("wrong-collection",List.of(ocr)).isEmpty());
         adaptiveChunk("chinese","text","苹果种植需要阳光，具有营养价值",null,99);assertTrue(search.searchKeywords("adaptive","种植",10).stream().anyMatch(h->h.chunkId().equals("chinese")));jdbc.update("UPDATE t_knowledge_chunk SET enabled=0 WHERE id='chinese'");
@@ -1219,7 +1264,9 @@ VALUES ('doc','kb','doc','current','txt','u')
         var hostile=adaptiveChunk("foreign","text","FOREIGN MUST NOT APPEAR",null,0);jdbc.update("UPDATE t_knowledge_chunk SET doc_id='other-doc' WHERE id='foreign'");
         jdbc.update("UPDATE t_knowledge_chunk SET pre_chunk_id='before',next_chunk_id='after',relation_chunks='[\"remote\",\"foreign\"]' WHERE id='seed'");
         var search=new com.documind.kb.service.impl.PgKnowledgeVectorSearchService(mappers.getMapper(KnowledgeChunkMapper.class),new com.documind.repository.vector.config.RagVectorProperties());
-        var seed=new com.documind.kb.service.KnowledgeVectorSearchService.Hit("seed","adaptive-doc","adaptive-kb","STALE snapshot with same old offsets",0.1,"Reference Title","pdf");
+        var seed=new KnowledgeVectorSearchService.Hit("seed", "adaptive-doc", "adaptive-kb", "STALE snapshot with same old offsets", .1,
+                "Reference Title", "pdf", List.of(), "vector", null, List.of("seed"), List.of("seed"),
+                2, null, null, null, 1L);
         var hit=search.expand("adaptive",List.of(seed)).get(0);assertTrue(hit.content().contains("CURRENT"));assertFalse(hit.content().contains("STALE"));assertTrue(hit.content().contains("before context"));assertTrue(hit.content().contains("after context"));assertTrue(hit.content().contains("far page evidence"));assertFalse(hit.content().contains("FOREIGN"));assertEquals(java.util.Set.of("before","seed","after","remote"),new java.util.HashSet<>(hit.contextChunkIds()));
     }
     private void wirePipeline(Object service,com.documind.kb.service.impl.ChunkEnrichmentProperties props) {
