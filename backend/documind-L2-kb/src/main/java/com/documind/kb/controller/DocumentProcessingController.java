@@ -115,7 +115,7 @@ public class DocumentProcessingController {
                 jdbc.queryForList(
                         "SELECT t.id,t.name FROM t_document_tag dt JOIN t_knowledge_tag t ON t.id=dt.tag_id WHERE dt.doc_id=? AND dt.parse_version=?",
                         id,
-                        version));
+                        doc.getPublishedParseVersion()));
         return Results.success(result);
     }
 

@@ -2,20 +2,21 @@
 <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
 <mapper namespace="com.documind.kb.dao.mapper.RetrievalPatchMapper">
   <select id="positions" resultType="com.documind.kb.service.RetrievalPatchService$Position">
-    SELECT c.kb_id,c.doc_id,c.id,coalesce(c.parse_version,d.chunk_version),c.start_offset,c.end_offset
+    SELECT c.kb_id,c.doc_id,c.id,c.parse_version,c.start_offset,c.end_offset
     FROM t_knowledge_chunk c JOIN t_knowledge_document d ON d.id=c.doc_id AND d.kb_id=c.kb_id
     WHERE c.kb_id=#{kb} AND d.deleted=0 AND d.enabled=1 AND c.published AND c.deleted=0 AND c.enabled=1
+      AND c.parse_version=d.published_parse_version
       AND c.id IN <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach>
     ORDER BY c.id
   </select>
   <select id="original" resultType="com.documind.kb.dao.mapper.RetrievalPatchMapper$Original">
-    SELECT c.id,c.doc_id,coalesce(c.parse_version,d.chunk_version) AS version,c.content,
+    SELECT c.id,c.doc_id,c.parse_version AS version,c.content,
       md5(jsonb_build_array(c.content,c.start_offset,c.end_offset,c.source_locators,c.parent_chunk_id)::text) AS stamp,
       c.start_offset,c.end_offset,c.chunk_index
     FROM t_knowledge_chunk c JOIN t_knowledge_document d ON d.id=c.doc_id AND d.kb_id=c.kb_id
     JOIN t_knowledge_base kb ON kb.id=c.kb_id
     WHERE c.kb_id=#{kb} AND c.id=#{id} AND c.chunk_type='text' AND c.published AND c.enabled=1 AND c.deleted=0
-      AND kb.deleted=0 AND d.deleted=0 AND d.enabled=1 AND d.chunk_version=coalesce(c.parse_version,d.chunk_version)
+      AND kb.deleted=0 AND d.deleted=0 AND d.enabled=1 AND d.published_parse_version=c.parse_version
   </select>
   <insert id="insert">
     INSERT INTO t_retrieval_patch(id,kb_id,kind,identity_key,sample_ref,search_text,topic,section_title)

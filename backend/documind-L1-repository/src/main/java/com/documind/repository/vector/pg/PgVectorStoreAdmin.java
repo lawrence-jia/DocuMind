@@ -26,21 +26,11 @@ public class PgVectorStoreAdmin implements VectorStoreAdmin {
     public void ensureVectorSpace(VectorSpaceSpec spec) {
         int expected = spec != null && spec.getDimension() > 0 ? spec.getDimension() : ragVectorProperties.getDimension();
         requirePhysicalDimension(expected);
-        String indexName = "idx_kv_embedding_hnsw";
+        if (hasEmbeddingIndex()) return;
 
-        Integer count = jdbcTemplate.queryForObject(
-                "SELECT COUNT(*) FROM pg_indexes WHERE schemaname = (SELECT n.nspname FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE c.oid='t_knowledge_vector'::regclass) AND tablename='t_knowledge_vector' AND indexname = ?", Integer.class, indexName);
-
-        if (count != null && count > 0) {
-            log.debug("HNSW 索引已存在: {}", indexName);
-            return;
-        }
-
-        int dimension = spec != null && spec.getDimension() > 0 ? spec.getDimension() : ragVectorProperties.getDimension();
-        log.info("创建 pgvector HNSW 索引，维度: {}", dimension);
-        jdbcTemplate.execute(String.format(
-                "CREATE INDEX IF NOT EXISTS %s ON t_knowledge_vector USING hnsw (embedding vector_cosine_ops)",
-                indexName));
+        log.info("创建 pgvector HNSW 索引，维度: {}", expected);
+        jdbcTemplate.execute(
+                "CREATE INDEX IF NOT EXISTS idx_kv_embedding ON t_knowledge_vector USING hnsw (embedding vector_cosine_ops)");
     }
 
     /** PG 没有独立 Collection 实体；这里只检查共享物理存储就绪，业务归属由知识库状态管理。 */
@@ -49,11 +39,21 @@ public class PgVectorStoreAdmin implements VectorStoreAdmin {
         if (spaceId == null || spaceId.getLogicalName() == null || spaceId.getLogicalName().isBlank()) return false;
         try {
             requirePhysicalDimension(ragVectorProperties.getDimension());
-            return Boolean.TRUE.equals(jdbcTemplate.queryForObject("""
-                    SELECT EXISTS(SELECT 1 FROM pg_index i JOIN pg_class idx ON idx.oid=i.indexrelid
-                    WHERE i.indrelid='t_knowledge_vector'::regclass AND idx.relname='idx_kv_embedding_hnsw' AND i.indisvalid)
-                    """, Boolean.class));
+            return hasEmbeddingIndex();
         } catch (org.springframework.dao.DataAccessException | com.documind.foundation.exceptions.ServiceException e) { return false; }
+    }
+
+    private boolean hasEmbeddingIndex() {
+        return Boolean.TRUE.equals(jdbcTemplate.queryForObject("""
+                SELECT EXISTS(
+                    SELECT 1 FROM pg_index i
+                    JOIN pg_class idx ON idx.oid=i.indexrelid
+                    JOIN pg_am am ON am.oid=idx.relam
+                    JOIN pg_attribute a ON a.attrelid=i.indrelid AND a.attnum=i.indkey[0]
+                    WHERE i.indrelid='t_knowledge_vector'::regclass AND i.indisvalid
+                      AND am.amname='hnsw' AND a.attname='embedding'
+                )
+                """, Boolean.class));
     }
 
     public void requirePhysicalDimension(int expected) {

@@ -32,7 +32,7 @@ public interface DocumentImageTaskMapper {
 
     int failures(@Param("doc") String doc, @Param("version") long version);
 
-    int cancelOtherAttempts(@Param("doc") String doc, @Param("version") long version);
+    int cancelVersion(@Param("doc") String doc, @Param("version") long version);
 
     void cancelDocument(@Param("doc") String doc);
 

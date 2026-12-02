@@ -19,11 +19,13 @@
           AND d.deleted = 0 AND d.enabled = 1
           AND EXISTS (
               SELECT 1 FROM t_knowledge_chunk c
-              WHERE c.doc_id = d.id AND c.kb_id = d.kb_id AND c.deleted = 0 AND c.enabled = 1
+              WHERE c.doc_id = d.id AND c.kb_id = d.kb_id AND c.deleted = 0
+                AND c.published AND c.parse_version=d.published_parse_version AND c.enabled = 1
           )
           AND NOT EXISTS (
               SELECT 1 FROM t_knowledge_chunk c
-              WHERE c.doc_id = d.id AND c.kb_id = d.kb_id AND c.deleted = 0 AND COALESCE(c.enabled, 0) &lt;> 1
+              WHERE c.doc_id = d.id AND c.kb_id = d.kb_id AND c.deleted = 0
+                AND c.published AND c.parse_version=d.published_parse_version AND COALESCE(c.enabled, 0) &lt;> 1
           )
           AND d.id IN
           <foreach collection="docIds" item="docId" open="(" separator="," close=")">#{docId}</foreach>

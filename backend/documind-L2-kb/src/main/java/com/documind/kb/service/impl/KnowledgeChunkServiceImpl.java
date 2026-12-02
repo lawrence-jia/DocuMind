@@ -36,6 +36,7 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -94,12 +95,12 @@ public class KnowledgeChunkServiceImpl implements KnowledgeChunkService {
     private final PlatformTransactionManager transactionManager;
 
     @Override
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public IPage<KnowledgeChunkVO> pageQuery(String docId, KnowledgeChunkPageRequest requestParam) {
         KnowledgeDocumentDO documentDO = documentMapper.selectById(docId);
         Assert.notNull(documentDO, () -> new ClientException("文档不存在"));
 
-        LambdaQueryWrapper<KnowledgeChunkDO> queryWrapper = new LambdaQueryWrapper<KnowledgeChunkDO>()
-                .eq(KnowledgeChunkDO::getDocId, docId)
+        LambdaQueryWrapper<KnowledgeChunkDO> queryWrapper = servingChunks(documentDO)
                 .eq(requestParam.getEnabled() != null, KnowledgeChunkDO::getEnabled, requestParam.getEnabled())
                 .orderByAsc(KnowledgeChunkDO::getChunkIndex);
 
@@ -156,8 +157,7 @@ public class KnowledgeChunkServiceImpl implements KnowledgeChunkService {
         return transaction().execute(status -> {
             Context current = recheckContext(before);
             // 文档行锁串行化人工新增，避免两个请求同时读取同一个 max(index)。
-            KnowledgeChunkDO latest = chunkMapper.selectOne(Wrappers.lambdaQuery(KnowledgeChunkDO.class)
-                    .eq(KnowledgeChunkDO::getDocId, docId)
+            KnowledgeChunkDO latest = chunkMapper.selectOne(servingChunks(current.document())
                     .orderByDesc(KnowledgeChunkDO::getChunkIndex).last("LIMIT 1"));
             int index = draft.getChunkIndex();
             if (requestParam.getIndex() == null) {
@@ -168,12 +168,12 @@ public class KnowledgeChunkServiceImpl implements KnowledgeChunkService {
             }
             // 显式序号和自动分配序号都做冲突检查。这里限制的是同文档的有效分块，
             // MyBatis-Plus 的 @TableLogic 会自动排除已逻辑删除的记录。
-            if (chunkMapper.selectCount(Wrappers.lambdaQuery(KnowledgeChunkDO.class)
-                    .eq(KnowledgeChunkDO::getDocId, docId)
+            if (chunkMapper.selectCount(servingChunks(current.document())
                     .eq(KnowledgeChunkDO::getChunkIndex, index)) > 0) {
                 throw new ClientException("分块序号已存在，请刷新后重试");
             }
             draft.setChunkIndex(index);
+            draft.setParseVersion(current.document().getPublishedParseVersion());
             requireUpdated(chunkMapper.insert(draft));
             // 使用最终序号重新组装元数据，复用刚才算好的向量数组。
             // 此处采用 INSERT；主键冲突直接失败，不能覆盖已存在的分块索引。
@@ -203,7 +203,7 @@ public class KnowledgeChunkServiceImpl implements KnowledgeChunkService {
         Assert.notNull(requestParam, () -> new ClientException("修改参数不能为空"));
         validateContent(requestParam.getContent());
         Context before = context(docId, false);
-        KnowledgeChunkDO snapshot = chunk(docId, chunkId, false);
+        KnowledgeChunkDO snapshot = chunk(before.document(), chunkId, false);
         if("parent_text".equals(snapshot.getChunkType()))throw new ClientException("父块随文档生成，请编辑文本子块或重新分块");
         KnowledgeChunkDO draft = BeanUtil.copyProperties(snapshot, KnowledgeChunkDO.class);
         draft.setContent(requestParam.getContent());
@@ -215,7 +215,7 @@ public class KnowledgeChunkServiceImpl implements KnowledgeChunkService {
         transaction().executeWithoutResult(status -> {
             Context current = recheckContext(before);
             // 重新读取并锁定当前块：如果模型计算期间正文、启停状态等变了，拒绝旧结果。
-            KnowledgeChunkDO row = recheckChunk(snapshot);
+            KnowledgeChunkDO row = recheckChunk(current.document(), snapshot);
             row.setContent(draft.getContent());
             row.setIndexContent(draft.getIndexContent());
             row.setContextBody(draft.getContextBody());
@@ -239,7 +239,7 @@ public class KnowledgeChunkServiceImpl implements KnowledgeChunkService {
     @LogRecord(type="KNOWLEDGE_CHUNK", subType="DELETE", bizNo="{{#chunkId}}", success="删除分块", fail="业务操作失败", extra=BizChangeLogContext.SNAPSHOT_EXPRESSION)
     public void delete(String docId, String chunkId) {
         Context current = context(docId, true);
-        KnowledgeChunkDO chunkDO = chunk(docId, chunkId, true);
+        KnowledgeChunkDO chunkDO = chunk(current.document(), chunkId, true);
         KnowledgeBaseDO kbDO = current.kb();
         if("parent_text".equals(chunkDO.getChunkType()))throw new ClientException("父块随文档生成，请删除文本子块或重新分块");
 
@@ -294,8 +294,8 @@ public class KnowledgeChunkServiceImpl implements KnowledgeChunkService {
     private void toggle(String docId, List<String> ids, boolean targetEnabled) {
         transaction().executeWithoutResult(status -> {
             // 整个流程短且不调用模型，直接在事务内按文档→知识库→分块顺序锁定。
-            context(docId, true);
-            List<KnowledgeChunkDO> rows = ids.stream().map(id -> chunk(docId, id, true)).toList();
+            Context current = context(docId, true);
+            List<KnowledgeChunkDO> rows = ids.stream().map(id -> chunk(current.document(), id, true)).toList();
             var before = rows.stream().map(row -> BeanUtil.copyProperties(row, KnowledgeChunkDO.class)).toList();
             audit.put(docId, before, rows.stream().map(row -> java.util.Map.of("id", row.getId(), "enabled", targetEnabled ? 1 : 0)).toList());
             for (KnowledgeChunkDO row : rows) {
@@ -352,6 +352,7 @@ public class KnowledgeChunkServiceImpl implements KnowledgeChunkService {
     private Context recheckContext(Context before) {
         Context current = context(before.document().getId(), true);
         if (!Objects.equals(current.document().getChunkVersion(), before.document().getChunkVersion())
+                || !Objects.equals(current.document().getPublishedParseVersion(), before.document().getPublishedParseVersion())
                 || !Objects.equals(current.document().getKbId(), before.document().getKbId())
                 || !Objects.equals(current.document().getEnabled(), before.document().getEnabled())
                 || !Objects.equals(current.document().getStatus(), before.document().getStatus())
@@ -363,14 +364,19 @@ public class KnowledgeChunkServiceImpl implements KnowledgeChunkService {
         return current;
     }
 
+    private LambdaQueryWrapper<KnowledgeChunkDO> servingChunks(KnowledgeDocumentDO document) {
+        return Wrappers.lambdaQuery(KnowledgeChunkDO.class)
+                .eq(KnowledgeChunkDO::getDocId, document.getId())
+                .eq(KnowledgeChunkDO::getPublished, true)
+                .eq(KnowledgeChunkDO::getParseVersion, document.getPublishedParseVersion());
+    }
+
     /**
      * 同时以块 ID 和文档 ID 查询，防止路径中的 docId 与实际归属不符。
      * @TableLogic 自动过滤已删除块；写阶段 FOR UPDATE 防止复查完成后又被并发修改。
      */
-    private KnowledgeChunkDO chunk(String docId, String chunkId, boolean lock) {
-        var query = Wrappers.lambdaQuery(KnowledgeChunkDO.class)
-                .eq(KnowledgeChunkDO::getId, requireChunkId(chunkId))
-                .eq(KnowledgeChunkDO::getDocId, docId);
+    private KnowledgeChunkDO chunk(KnowledgeDocumentDO document, String chunkId, boolean lock) {
+        var query = servingChunks(document).eq(KnowledgeChunkDO::getId, requireChunkId(chunkId));
         if (lock) query.last("FOR UPDATE");
         KnowledgeChunkDO row = chunkMapper.selectOne(query);
         Assert.notNull(row, () -> new ClientException("Chunk 不存在或不属于该文档"));
@@ -382,8 +388,8 @@ public class KnowledgeChunkServiceImpl implements KnowledgeChunkService {
      * 不只比较时间戳：时间精度有限，正文、状态、序号和归属也要直接比较。
      * Chunk 本身的字段复查与文档 chunkVersion 共同阻止陈旧计算结果写入。
      */
-    private KnowledgeChunkDO recheckChunk(KnowledgeChunkDO before) {
-        KnowledgeChunkDO row = chunk(before.getDocId(), before.getId(), true);
+    private KnowledgeChunkDO recheckChunk(KnowledgeDocumentDO document, KnowledgeChunkDO before) {
+        KnowledgeChunkDO row = chunk(document, before.getId(), true);
         if (!Objects.equals(row.getContent(), before.getContent())
                 || !Objects.equals(row.getEnabled(), before.getEnabled())
                 || !Objects.equals(row.getChunkIndex(), before.getChunkIndex())

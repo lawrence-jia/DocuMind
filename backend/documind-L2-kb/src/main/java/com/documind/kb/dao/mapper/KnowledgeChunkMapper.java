@@ -21,6 +21,8 @@ public interface KnowledgeChunkMapper extends BaseMapper<KnowledgeChunkDO> {
     boolean hasAtLeastCollectionVectors(@Param("collectionName") String collectionName,
                                         @Param("threshold") int threshold);
 
+    boolean hasStagedCollectionVectors(@Param("collectionName") String collectionName);
+
     boolean supportsHnswIterativeScan();
 
     String enableHnswIterativeScan();

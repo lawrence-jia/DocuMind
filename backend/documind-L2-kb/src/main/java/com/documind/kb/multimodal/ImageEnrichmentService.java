@@ -58,13 +58,16 @@ public class ImageEnrichmentService {
 
     public record Event(String id) {}
 
+    public void retireVersion(String docId, long version) {
+        jobs.cancelVersion(docId, version);
+    }
+
     /** Called in the main publication transaction, after text chunks and vectors exist. */
     public boolean plan(
             KnowledgeDocumentDO document,
             KnowledgeDocumentChunkLogDO task,
             List<KnowledgeChunkDO> rows,
             DocumentExtraction extraction) {
-        jobs.cancelOtherAttempts(document.getId(), task.getTaskVersion());
         if (!properties.isEnabled() || extraction.assets().isEmpty()) return false;
         var references = ImageReferences.scan(extraction.markdown()).stream()
                 .collect(Collectors.groupingBy(ImageReferences.Reference::value));
@@ -233,7 +236,11 @@ public class ImageEnrichmentService {
                                 var parent = chunks.selectById(job.getParentChunkId());
                                 if (!current(document, job)
                                         || parent == null
-                                        || !Integer.valueOf(1).equals(parent.getEnabled())) {
+                                        || !Integer.valueOf(1).equals(parent.getEnabled())
+                                        || !Boolean.TRUE.equals(parent.getPublished())
+                                        || !Objects.equals(parent.getDocId(), job.getDocId())
+                                        || !Objects.equals(parent.getParseVersion(), job.getParseVersion())) {
+                                    storage.release(job.getDocId(), job.getParseVersion(), job.getId());
                                     jobs.finish(job, "cancelled", "父文档或父切片已变化", null);
                                     finalizeAttempt(job);
                                     return;
@@ -319,7 +326,11 @@ public class ImageEnrichmentService {
                         stored, KnowledgeDocumentChunkLogDO.class);
         int failed = jobs.failures(job.getDocId(), job.getParseVersion());
         log.setStage("postprocess");
-        int count=Math.toIntExact(chunks.selectCount(Wrappers.lambdaQuery(KnowledgeChunkDO.class).eq(KnowledgeChunkDO::getDocId,job.getDocId()).ne(KnowledgeChunkDO::getChunkType,"parent_text")));
+        int count = Math.toIntExact(chunks.selectCount(Wrappers.lambdaQuery(KnowledgeChunkDO.class)
+                .eq(KnowledgeChunkDO::getDocId, job.getDocId())
+                .eq(KnowledgeChunkDO::getParseVersion, job.getParseVersion())
+                .eq(KnowledgeChunkDO::getPublished, true)
+                .ne(KnowledgeChunkDO::getChunkType, "parent_text")));
         log.setChunkCount(count);
         documents.update(Wrappers.lambdaUpdate(KnowledgeDocumentDO.class).eq(KnowledgeDocumentDO::getId,document.getId()).set(KnowledgeDocumentDO::getChunkCount,count));
         tasks.recordProgress(log);
@@ -341,6 +352,7 @@ public class ImageEnrichmentService {
                 && Integer.valueOf(1).equals(document.getEnabled())
                 && "running".equals(document.getStatus())
                 && Objects.equals(document.getChunkVersion(), job.getParseVersion())
+                && Objects.equals(document.getPublishedParseVersion(), job.getParseVersion())
                 && Objects.equals(document.getChunkTaskId(), job.getTaskId());
     }
 

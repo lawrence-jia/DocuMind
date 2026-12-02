@@ -25,7 +25,7 @@ import java.util.concurrent.ConcurrentHashMap;
  * <p>检索采用两阶段路径以兼顾 HNSW 索引性能与业务过滤正确性：先在内层单表 {@code ann} CTE 按 {@code collection_name}
  * 获取有序 ANN 候选（在 pgvector 0.8+ 只读事务中开启 {@code hnsw.iterative_scan=relaxed_order} 避免 {@code ef_search}
  * 提前截断），再在外层关联文档/分块/知识库业务表完成启停与祖先约束过滤及展示正文拼接；当集合向量达到候选上限且后过滤导致不足
- * {@code topK} 时，自动回退至 {@code MATERIALIZED} 精确路径兜底，避免召回坍塌。
+ * {@code topK} 时，或暂存向量占用候选窗口时，自动回退至 {@code MATERIALIZED} 精确路径兜底，避免召回坍塌。
  * 查询遵循 PostgreSQL 语句快照；禁用提交后的新查询会过滤，已开始的查询不被追溯取消。
  */
 @Service
@@ -537,7 +537,8 @@ public class PgKnowledgeVectorSearchService implements KnowledgeVectorSearchServ
                 chunks.searchVectors(collectionName, vectorLiteral, topK);
         int candidateLimit = annCandidateLimit(topK);
         if ((rows == null ? 0 : rows.size()) < topK
-                && chunks.hasAtLeastCollectionVectors(collectionName, candidateLimit)) {
+                && (chunks.hasAtLeastCollectionVectors(collectionName, candidateLimit)
+                        || chunks.hasStagedCollectionVectors(collectionName))) {
             return chunks.searchVectorsExact(collectionName, vectorLiteral, topK);
         }
         return rows;

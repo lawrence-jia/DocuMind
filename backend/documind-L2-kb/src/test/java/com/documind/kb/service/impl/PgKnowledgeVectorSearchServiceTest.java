@@ -71,6 +71,20 @@ class PgKnowledgeVectorSearchServiceTest {
     }
 
     @Test
+    void stagedVectorsTriggerExactFallbackInSmallCollection() {
+        var mapper = mock(KnowledgeChunkMapper.class);
+        when(mapper.searchVectors(eq("col"), anyString(), eq(1))).thenReturn(List.of());
+        when(mapper.hasStagedCollectionVectors("col")).thenReturn(true);
+        var oldHit = new KnowledgeChunkMapper.VectorHit(
+                "published", "doc", "kb", "previous source", "doc.md", "md", 0.25);
+        when(mapper.searchVectorsExact(eq("col"), anyString(), eq(1))).thenReturn(List.of(oldHit));
+
+        var service = new PgKnowledgeVectorSearchService(mapper, props768());
+
+        assertEquals("published", service.search("col", unitVector768(), 1).get(0).chunkId());
+    }
+
+    @Test
     void smallCollectionBelowCandidateThresholdDoesNotTriggerExactScan() {
         var mapper = mock(KnowledgeChunkMapper.class);
         when(mapper.searchVectors(eq("tiny"), anyString(), eq(5))).thenReturn(List.of());

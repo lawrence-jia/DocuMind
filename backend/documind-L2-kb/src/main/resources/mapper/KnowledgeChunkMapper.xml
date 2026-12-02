@@ -21,10 +21,10 @@
     </sql>
     <sql id="eligible">
         kb.collection_name=#{collectionName} AND kb.deleted=0 AND d.deleted=0 AND d.enabled=1
-        AND c.deleted=0 AND c.enabled=1 AND c.published=TRUE
+        AND c.deleted=0 AND c.enabled=1 AND c.published=TRUE AND c.parse_version=d.published_parse_version
         AND (c.parent_chunk_id IS NULL OR EXISTS(
-          SELECT 1 FROM t_knowledge_chunk p WHERE p.id=c.parent_chunk_id AND p.doc_id=c.doc_id AND p.kb_id=c.kb_id AND p.deleted=0 AND p.enabled=1 AND p.published=TRUE
-          AND (p.parent_chunk_id IS NULL OR EXISTS(SELECT 1 FROM t_knowledge_chunk gp WHERE gp.id=p.parent_chunk_id AND gp.doc_id=p.doc_id AND gp.kb_id=p.kb_id AND gp.deleted=0 AND gp.enabled=1 AND gp.published=TRUE))))
+          SELECT 1 FROM t_knowledge_chunk p WHERE p.id=c.parent_chunk_id AND p.doc_id=c.doc_id AND p.kb_id=c.kb_id AND p.deleted=0 AND p.enabled=1 AND p.published=TRUE AND p.parse_version=c.parse_version
+          AND (p.parent_chunk_id IS NULL OR EXISTS(SELECT 1 FROM t_knowledge_chunk gp WHERE gp.id=p.parent_chunk_id AND gp.doc_id=p.doc_id AND gp.kb_id=p.kb_id AND gp.deleted=0 AND gp.enabled=1 AND gp.published=TRUE AND gp.parse_version=c.parse_version))))
     </sql>
     <sql id="displayContent">CASE WHEN c.context_header &lt;&gt; '' THEN c.context_header || E'\n\n' || COALESCE(NULLIF(c.context_body,''),c.content) ELSE COALESCE(NULLIF(c.context_body,''),c.content) END</sql>
     <select id="searchVectors" resultMap="vectorHit">
@@ -63,6 +63,15 @@
             LIMIT #{threshold}
         ) sampled
     </select>
+    <select id="hasStagedCollectionVectors" resultType="boolean">
+        SELECT EXISTS(
+            SELECT 1 FROM t_knowledge_base kb
+            JOIN t_knowledge_document d ON d.kb_id=kb.id
+            JOIN t_knowledge_chunk c ON c.doc_id=d.id AND c.kb_id=kb.id
+            JOIN t_knowledge_vector v ON v.id=c.id AND v.collection_name=kb.collection_name
+            WHERE kb.collection_name=#{collectionName} AND c.deleted=0 AND NOT c.published
+        )
+    </select>
     <select id="supportsHnswIterativeScan" resultType="boolean">
         SELECT CAST('[0]' AS vector) IS NOT NULL
            AND EXISTS (SELECT 1 FROM pg_settings WHERE name='hnsw.iterative_scan')
@@ -97,6 +106,11 @@
               AND c.deleted = 0
               AND c.enabled = 1
               AND c.published = TRUE
+              AND EXISTS (
+                  SELECT 1 FROM t_knowledge_document d
+                  WHERE d.id=c.doc_id AND d.kb_id=c.kb_id AND d.deleted=0 AND d.enabled=1
+                    AND d.published_parse_version=c.parse_version
+              )
               AND c.chunk_type &lt;&gt; 'parent_text'
               AND c.index_content ||| #{question}
             ORDER BY distance DESC
@@ -120,6 +134,11 @@
               AND c.deleted = 0
               AND c.enabled = 1
               AND c.published = TRUE
+              AND EXISTS (
+                  SELECT 1 FROM t_knowledge_document d
+                  WHERE d.id=c.doc_id AND d.kb_id=c.kb_id AND d.deleted=0 AND d.enabled=1
+                    AND d.published_parse_version=c.parse_version
+              )
               AND c.chunk_type &lt;&gt; 'parent_text'
               AND c.index_content &amp;&amp;&amp; #{term}
             ORDER BY distance DESC
@@ -154,7 +173,7 @@
             CROSS JOIN q
             WHERE kb.collection_name=#{collectionName} AND kb.deleted=0 AND kb.keyword_enabled=TRUE
               AND d.deleted=0 AND d.enabled=1
-              AND c.deleted=0 AND c.enabled=1 AND c.published=TRUE AND c.chunk_type&lt;&gt;'parent_text'
+              AND c.deleted=0 AND c.enabled=1 AND c.published=TRUE AND c.parse_version=d.published_parse_version AND c.chunk_type&lt;&gt;'parent_text'
               AND c.search_vector @@ q.query
             ORDER BY distance DESC, c.id
             LIMIT LEAST(1000, GREATEST(#{limit} * 4, 200))
@@ -182,7 +201,7 @@
             CROSS JOIN q
             WHERE kb.collection_name=#{collectionName} AND kb.deleted=0 AND kb.keyword_enabled=TRUE
               AND d.deleted=0 AND d.enabled=1
-              AND c.deleted=0 AND c.enabled=1 AND c.published=TRUE AND c.chunk_type&lt;&gt;'parent_text'
+              AND c.deleted=0 AND c.enabled=1 AND c.published=TRUE AND c.parse_version=d.published_parse_version AND c.chunk_type&lt;&gt;'parent_text'
               AND c.search_vector @@ q.term_q
               <if test="excludedIds != null and excludedIds.size() > 0">
                 AND c.id NOT IN
@@ -207,7 +226,7 @@
         JOIN t_knowledge_base kb ON kb.id=d.kb_id
         WHERE kb.collection_name=#{collectionName} AND kb.deleted=0 AND kb.keyword_enabled=TRUE
           AND d.deleted=0 AND d.enabled=1
-          AND c.deleted=0 AND c.enabled=1 AND c.published=TRUE AND c.chunk_type&lt;&gt;'parent_text'
+          AND c.deleted=0 AND c.enabled=1 AND c.published=TRUE AND c.parse_version=d.published_parse_version AND c.chunk_type&lt;&gt;'parent_text'
     </select>
     <select id="countKeywordTermDocs" resultMap="termDocFreq">
         WITH target_kb AS (
@@ -221,8 +240,9 @@
         SELECT q.term,
                COALESCE((SELECT count(*)
                          FROM t_knowledge_chunk c
-                         WHERE c.kb_id IN (SELECT id FROM target_kb)
-                           AND c.deleted=0 AND c.enabled=1 AND c.published=TRUE
+                         JOIN t_knowledge_document d ON d.id=c.doc_id AND d.kb_id=c.kb_id
+                         WHERE d.deleted=0 AND d.enabled=1 AND c.kb_id IN (SELECT id FROM target_kb)
+                           AND c.deleted=0 AND c.enabled=1 AND c.published=TRUE AND c.parse_version=d.published_parse_version
                            AND c.chunk_type&lt;&gt;'parent_text'
                            AND c.search_vector @@ to_tsquery('simple', quote_literal(q.term))), 0) AS doc_count
         FROM query_terms q

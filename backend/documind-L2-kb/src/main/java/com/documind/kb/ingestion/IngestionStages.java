@@ -99,6 +99,31 @@ public class IngestionStages {
                 """,
                 doc,
                 version);
+        discardUnpublished(doc, version);
+    }
+
+    /** Serialize cleanup with publication and recheck any selection made by the recovery sweep. */
+    public void discardCandidate(String doc, long version, boolean onlyInactive) {
+        var documents = jdbc.queryForList(
+                """
+                SELECT published_parse_version,chunk_version,status,enabled,deleted
+                FROM t_knowledge_document WHERE id=? FOR UPDATE
+                """,
+                doc);
+        if (!documents.isEmpty()) {
+            var current = documents.get(0);
+            if (Objects.equals(current.get("published_parse_version"), version)) return;
+            if (onlyInactive
+                    && Objects.equals(current.get("chunk_version"), version)
+                    && Integer.valueOf(0).equals(current.get("deleted"))
+                    && Integer.valueOf(1).equals(current.get("enabled"))
+                    && ("running".equals(current.get("status")) || "finalizing".equals(current.get("status"))))
+                return;
+        }
+        discardUnpublished(doc, version);
+    }
+
+    private void discardUnpublished(String doc, long version) {
         jdbc.update(
                 """
                 DELETE FROM t_knowledge_vector WHERE id IN (

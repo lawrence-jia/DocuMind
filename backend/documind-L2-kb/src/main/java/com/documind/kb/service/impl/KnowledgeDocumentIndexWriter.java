@@ -1,5 +1,6 @@
 package com.documind.kb.service.impl;
 
+import cn.hutool.crypto.SecureUtil;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.documind.doc.parser.DocumentExtraction;
 import com.documind.kb.dao.entity.*;
@@ -57,11 +58,11 @@ public class KnowledgeDocumentIndexWriter {
             if (policy.vector(kb)
                     && (kb.getEmbeddingModel() == null || kb.getEmbeddingModel().isBlank()))
                 throw new IllegalStateException("向量索引已开启，但未配置 Embedding 模型");
-            if (policy.vector(kb)) models.resolve(kb.getEmbeddingModel());
+            String modelSignature = policy.vector(kb) ? modelSignature(kb.getEmbeddingModel()) : null;
             stages.record(task, stage, "done", Map.of("chunks", rows.size()), null);
             stage = "chunking";
             stages.record(task, stage, "running", Map.of("chunks_planned", rows.size()), null);
-            tx(() -> stageChunks(doc, kb, rows, task, enrichment));
+            tx(() -> stageChunks(doc, kb, rows, task));
             stage = "embedding";
             stages.record(
                     task,
@@ -75,18 +76,27 @@ public class KnowledgeDocumentIndexWriter {
                     null);
             var indexed = rows.stream().filter(c -> "text".equals(c.getChunkType())).toList();
             long start = System.nanoTime();
+            Map<String, String> vectorSources =
+                    policy.vector(kb) && !indexed.isEmpty() ? previousVectorSources(doc, kb, modelSignature) : Map.of();
             for (int offset = 0; offset < indexed.size(); offset += INDEX_WINDOW_SIZE) {
                 var window =
                         indexed.subList(
                                 offset, Math.min(indexed.size(), offset + INDEX_WINDOW_SIZE));
                 check(task, kb);
-                List<VectorChunk> vectors =
-                        policy.vector(kb)
-                                ? embeddings.embedChunks(
-                                        items(doc, window),
-                                        kb.getEmbeddingModel(),
-                                        vectorProperties.getDimension())
-                                : List.of();
+                var misses = new ArrayList<ChunkEmbeddingService.ChunkItem>();
+                var copies = new ArrayList<Object[]>();
+                if (policy.vector(kb)) {
+                    for (var chunk : window) {
+                        var item = embeddingItem(chunk, kb.getEmbeddingModel(), modelSignature);
+                        String hash = (String) item.metadata().get("embedding_input_sha256");
+                        String sourceId = vectorSources.putIfAbsent(hash, item.chunkId());
+                        if (sourceId == null) misses.add(item);
+                        else copies.add(new Object[] {item.chunkId(), kb.getCollectionName(),
+                                item.content(), stages.encode(item.metadata()), sourceId});
+                    }
+                }
+                List<VectorChunk> vectors = misses.isEmpty() ? List.of() : embeddings.embedChunks(
+                        misses, kb.getEmbeddingModel(), vectorProperties.getDimension());
                 final int written = offset + window.size();
                 tx(
                         () -> {
@@ -94,6 +104,7 @@ public class KnowledgeDocumentIndexWriter {
                             if (!vectors.isEmpty())
                                 vectorStoreService.indexDocumentChunks(
                                         kb.getCollectionName(), doc.getId(), vectors);
+                            copyVectors(copies);
                             stages.record(
                                     task,
                                     "embedding",
@@ -122,7 +133,7 @@ public class KnowledgeDocumentIndexWriter {
                             indexed.size()),
                     null);
             stage = "multimodal";
-            tx(() -> publish(doc, kb, rows, task, extraction));
+            tx(() -> publish(doc, kb, rows, task, extraction, enrichment));
         } catch (RuntimeException failure) {
             rollback(doc.getId(), task.getTaskVersion());
             stages.record(task, stage, "failed", Map.of(), failure.getMessage());
@@ -160,7 +171,7 @@ public class KnowledgeDocumentIndexWriter {
             c.setImageRef(Utf8Text.clean(c.getImageRef()));
             c.setPublished(false);
             c.setParseVersion(doc.getChunkVersion());
-            c.setContentHash(cn.hutool.crypto.SecureUtil.sha256(clean));
+            c.setContentHash(SecureUtil.sha256(clean));
             c.setCharCount(clean.codePointCount(0, clean.length()));
             c.setTokenCount(Math.max(1, clean.length() / 2));
             c.buildIndexContent(docName);
@@ -171,11 +182,11 @@ public class KnowledgeDocumentIndexWriter {
             KnowledgeDocumentDO doc,
             KnowledgeBaseDO kb,
             List<KnowledgeChunkDO> rows,
-            KnowledgeDocumentChunkLogDO task,
-            ChunkEnrichmentProperties enrichment) {
-        check(task, kb);
+            KnowledgeDocumentChunkLogDO task) {
+        var current = check(task, kb);
+        if (Objects.equals(current.getPublishedParseVersion(), task.getTaskVersion()))
+            throw new IllegalStateException("分块版本已发布");
         long start = System.nanoTime();
-        storage.retire(doc.getId());
         long bytes = 0;
         for (int i = 0; i < rows.size(); i += INDEX_WINDOW_SIZE)
             bytes +=
@@ -185,25 +196,7 @@ public class KnowledgeDocumentIndexWriter {
                             policy.keyword(kb),
                             vectorProperties.getDimension());
         storage.reserve(kb, doc.getId(), task.getTaskVersion(), "source", bytes);
-        vectorStoreService.deleteDocumentVectors(kb.getCollectionName(), doc.getId());
-        chunkMapper.delete(
-                Wrappers.lambdaQuery(KnowledgeChunkDO.class)
-                        .eq(KnowledgeChunkDO::getDocId, doc.getId()));
-        postprocessing.retireDocument(doc.getId());
         for (var c : rows) chunkMapper.insert(c);
-        jdbc.update(
-                "UPDATE t_knowledge_document SET pending_subtasks_count=0,processing_errors='[]',summary=NULL,summary_profile=NULL,processing_config=?::jsonb WHERE id=?",
-                stages.encode(
-                        Map.of(
-                                "enrichment",
-                                enrichment,
-                                "vector",
-                                policy.vector(kb),
-                                "keyword",
-                                policy.keyword(kb),
-                                "embeddingModel",
-                                Objects.requireNonNullElse(kb.getEmbeddingModel(), ""))),
-                doc.getId());
         stages.record(
                 task,
                 "chunking",
@@ -218,13 +211,16 @@ public class KnowledgeDocumentIndexWriter {
             KnowledgeBaseDO kb,
             List<KnowledgeChunkDO> rows,
             KnowledgeDocumentChunkLogDO task,
-            DocumentExtraction extraction) {
-        check(task, kb);
+            DocumentExtraction extraction,
+            ChunkEnrichmentProperties enrichment) {
+        var current = check(task, kb);
+        long previousVersion = current.getPublishedParseVersion();
+        long version = task.getTaskVersion();
+        if (previousVersion == version) throw new IllegalStateException("分块版本已发布");
         jdbc.update(
                 "UPDATE t_knowledge_chunk SET published=TRUE WHERE doc_id=? AND parse_version=? AND deleted=0",
                 doc.getId(),
-                task.getTaskVersion());
-        storage.commit(doc.getId(), task.getTaskVersion(), "source");
+                version);
         int count =
                 (int) rows.stream().filter(c -> !"parent_text".equals(c.getChunkType())).count();
         task.setChunkCount(count);
@@ -232,6 +228,7 @@ public class KnowledgeDocumentIndexWriter {
         documentMapper.update(
                 Wrappers.lambdaUpdate(KnowledgeDocumentDO.class)
                         .eq(KnowledgeDocumentDO::getId, doc.getId())
+                        .set(KnowledgeDocumentDO::getPublishedParseVersion, version)
                         .set(KnowledgeDocumentDO::getFileUrl, doc.getFileUrl())
                         .set(KnowledgeDocumentDO::getDocName, doc.getDocName())
                         .set(KnowledgeDocumentDO::getFileType, doc.getFileType())
@@ -243,6 +240,30 @@ public class KnowledgeDocumentIndexWriter {
                                 doc.getChunkingDiagnostics(),
                                 "typeHandler=com.documind.foundation.database.JsonbTypeHandler")
                         .set(KnowledgeDocumentDO::getUpdateTime, new Date()));
+        jdbc.update(
+                """
+                UPDATE t_knowledge_document SET pending_subtasks_count=0,processing_errors='[]',
+                    summary=NULL,summary_profile=NULL,processing_config=?::jsonb WHERE id=?
+                """,
+                stages.encode(
+                        Map.of(
+                                "enrichment", enrichment,
+                                "vector", policy.vector(kb),
+                                "keyword", policy.keyword(kb),
+                                "embeddingModel", Objects.requireNonNullElse(kb.getEmbeddingModel(), ""))),
+                doc.getId());
+        storage.commit(doc.getId(), version, "source");
+        images.retireVersion(doc.getId(), previousVersion);
+        postprocessing.retireVersion(doc.getId(), previousVersion);
+        jdbc.update(
+                """
+                DELETE FROM t_knowledge_vector v USING t_knowledge_chunk c
+                WHERE v.id=c.id AND c.doc_id=? AND c.parse_version=?
+                """,
+                doc.getId(), previousVersion);
+        jdbc.update("DELETE FROM t_knowledge_chunk WHERE doc_id=? AND parse_version=?",
+                doc.getId(), previousVersion);
+        storage.retire(doc.getId(), previousVersion);
         taskService.publishSource(task, doc);
         taskService.recordProgress(task);
         stages.record(task, "multimodal", "running", Map.of(), null);
@@ -257,31 +278,69 @@ public class KnowledgeDocumentIndexWriter {
         }
     }
 
-    private List<ChunkEmbeddingService.ChunkItem> items(
-            KnowledgeDocumentDO doc, List<KnowledgeChunkDO> rows) {
-        return rows.stream()
-                .map(
-                        c ->
-                                new ChunkEmbeddingService.ChunkItem(
-                                        c.getId(),
-                                        c.getChunkIndex(),
-                                        c.getContent(),
-                                        Map.of(
-                                                "doc_id",
-                                                doc.getId(),
-                                                "kb_id",
-                                                doc.getKbId(),
-                                                "parse_version",
-                                                Objects.requireNonNullElse(
-                                                        doc.getChunkVersion(), 0L),
-                                                "chunk_type",
-                                                c.getChunkType()),
-                                        c.embeddingContent()))
-                .toList();
+    private String modelSignature(String model) {
+        var resolved = models.resolve(model);
+        // Configuration IDs can continue to exist after the provider, model or deployment changes.
+        return SecureUtil.sha256(stages.encode(List.of(
+                resolved.client().provider(), resolved.candidate().getModel(), resolved.candidate().getUrl())));
     }
 
-    private void check(KnowledgeDocumentChunkLogDO task, KnowledgeBaseDO expected) {
-        taskService.requireRunning(task);
+    private Map<String, String> previousVectorSources(
+            KnowledgeDocumentDO doc, KnowledgeBaseDO kb, String modelSignature) {
+        // The map is scoped to this model and dimension. Keep IDs so reuse never loads vectors into memory.
+        return jdbc.query(
+                """
+                SELECT v.metadata->>'embedding_input_sha256' AS input_hash, v.id
+                FROM t_knowledge_document d
+                JOIN t_knowledge_chunk c ON c.doc_id=d.id AND c.kb_id=d.kb_id
+                    AND c.parse_version=d.published_parse_version AND c.published AND c.deleted=0
+                JOIN t_knowledge_vector v ON v.id=c.id AND v.collection_name=?
+                    AND v.metadata->>'doc_id'=d.id AND v.content=c.content
+                WHERE d.id=? AND d.deleted=0 AND v.metadata->>'embedding_model'=?
+                  AND v.metadata->>'embedding_model_signature'=?
+                  AND v.metadata->>'embedding_dimension'=? AND vector_dims(v.embedding)=?
+                  AND v.metadata->>'embedding_input_sha256' IS NOT NULL
+                """,
+                rs -> {
+                    var sources = new HashMap<String, String>();
+                    while (rs.next()) sources.putIfAbsent(rs.getString("input_hash"), rs.getString("id"));
+                    return sources;
+                },
+                kb.getCollectionName(), doc.getId(), kb.getEmbeddingModel(), modelSignature,
+                Integer.toString(vectorProperties.getDimension()), vectorProperties.getDimension());
+    }
+
+    private ChunkEmbeddingService.ChunkItem embeddingItem(
+            KnowledgeChunkDO c, String model, String modelSignature) {
+        String input = c.embeddingContent();
+        return new ChunkEmbeddingService.ChunkItem(c.getId(), c.getChunkIndex(), c.getContent(),
+                Map.of(
+                        "doc_id", c.getDocId(),
+                        "kb_id", c.getKbId(),
+                        "parse_version", c.getParseVersion(),
+                        "chunk_type", c.getChunkType(),
+                        "chunk_index", c.getChunkIndex(),
+                        "embedding_input_sha256", SecureUtil.sha256(input),
+                        "embedding_model", model,
+                        "embedding_model_signature", modelSignature,
+                        "embedding_dimension", vectorProperties.getDimension()),
+                input);
+    }
+
+    private void copyVectors(List<Object[]> copies) {
+        if (copies.isEmpty()) return;
+        int[] inserted = jdbc.batchUpdate(
+                """
+                INSERT INTO t_knowledge_vector(id,collection_name,content,metadata,embedding)
+                SELECT ?,?,?,?::jsonb,embedding FROM t_knowledge_vector WHERE id=?
+                """,
+                copies);
+        if (Arrays.stream(inserted).anyMatch(count -> count == 0))
+            throw new IllegalStateException("复用向量时来源已失效");
+    }
+
+    private KnowledgeDocumentDO check(KnowledgeDocumentChunkLogDO task, KnowledgeBaseDO expected) {
+        var current = taskService.requireRunning(task);
         var actual = knowledgeBaseMapper.selectById(expected.getId());
         if (actual == null
                 || !Objects.equals(actual.getEmbeddingModel(), expected.getEmbeddingModel())
@@ -290,6 +349,7 @@ public class KnowledgeDocumentIndexWriter {
                 || policy.keyword(actual) != policy.keyword(expected)
                 || !Objects.equals(actual.getEnrichmentConfig(), expected.getEnrichmentConfig()))
             throw new IllegalStateException("知识库配置已变化，本次索引结果未发布");
+        return current;
     }
 
     private void tx(Runnable action) {
@@ -297,28 +357,26 @@ public class KnowledgeDocumentIndexWriter {
     }
 
     public void rollback(String doc, long version) {
-        tx(
-                () -> {
-                    jdbc.update(
-                            "DELETE FROM t_knowledge_vector WHERE id IN (SELECT id FROM t_knowledge_chunk WHERE doc_id=? AND parse_version=? AND published=FALSE)",
-                            doc,
-                            version);
-                    jdbc.update(
-                            "DELETE FROM t_knowledge_chunk WHERE doc_id=? AND parse_version=? AND published=FALSE",
-                            doc,
-                            version);
-                    storage.release(doc, version, "source");
-                });
+        tx(() -> stages.discardCandidate(doc, version, false));
     }
 
     @Scheduled(fixedDelayString = "${rag.document.index-cleanup-ms:60000}")
     public void recoverStaged() {
-        var attempts =
-                jdbc.queryForList(
-                        "SELECT DISTINCT c.doc_id,c.parse_version FROM t_knowledge_chunk c LEFT JOIN t_knowledge_document d ON d.id=c.doc_id WHERE c.published=FALSE AND (d.id IS NULL OR d.deleted=1 OR d.status NOT IN ('running','finalizing') OR d.chunk_version<>c.parse_version)");
-        for (var row : attempts)
-            rollback((String) row.get("doc_id"), ((Number) row.get("parse_version")).longValue());
-        jdbc.update(
-                "DELETE FROM t_document_index_allocation a WHERE status='reserved' AND NOT EXISTS(SELECT 1 FROM t_knowledge_document d WHERE d.id=a.doc_id AND d.chunk_version=a.parse_version AND d.status IN ('running','finalizing') AND d.deleted=0 AND d.enabled=1)");
+        var attempts = jdbc.queryForList(
+                """
+                SELECT a.doc_id,a.parse_version FROM (
+                    SELECT doc_id,parse_version FROM t_knowledge_chunk WHERE NOT published AND parse_version IS NOT NULL
+                    UNION
+                    SELECT doc_id,parse_version FROM t_document_index_allocation WHERE status='reserved'
+                ) a LEFT JOIN t_knowledge_document d ON d.id=a.doc_id
+                WHERE d.published_parse_version IS DISTINCT FROM a.parse_version
+                  AND (d.id IS NULL OR d.deleted=1 OR d.enabled<>1
+                       OR d.status NOT IN ('running','finalizing') OR d.chunk_version<>a.parse_version)
+                """);
+        for (var row : attempts) {
+            String doc = (String) row.get("doc_id");
+            long version = ((Number) row.get("parse_version")).longValue();
+            tx(() -> stages.discardCandidate(doc, version, true));
+        }
     }
 }

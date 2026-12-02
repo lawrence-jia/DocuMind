@@ -116,6 +116,9 @@ public class KnowledgeDocumentDO {
     private String chunkTaskId;
     private Long chunkVersion;
 
+    /** 当前对外服务的分块版本。 */
+    private Long publishedParseVersion;
+
     /**
      * 创建人
      */

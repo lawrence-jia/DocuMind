@@ -98,6 +98,7 @@ public class DocumentPostprocessingService {
         var current = lockDocument(doc.getId());
         if (current == null
                 || !Objects.equals(current.getChunkVersion(), task.getTaskVersion())
+                || !Objects.equals(current.getPublishedParseVersion(), task.getTaskVersion())
                 || !Objects.equals(current.getChunkTaskId(), task.getId())) return;
         var kb = bases.selectById(doc.getKbId());
         if (kb == null) return;
@@ -358,7 +359,7 @@ public class DocumentPostprocessingService {
 
     public boolean renew(Work w) {
         return jdbc.update(
-                        "UPDATE t_document_enrichment_task t SET lease_until=CURRENT_TIMESTAMP+make_interval(secs=>?),update_time=CURRENT_TIMESTAMP WHERE t.id=? AND lease_token=? AND status='running' AND lease_until>CURRENT_TIMESTAMP AND EXISTS(SELECT 1 FROM t_knowledge_document d WHERE d.id=t.doc_id AND d.kb_id=t.kb_id AND d.chunk_version=t.parse_version AND d.status='finalizing' AND d.deleted=0 AND d.enabled=1)",
+                        "UPDATE t_document_enrichment_task t SET lease_until=CURRENT_TIMESTAMP+make_interval(secs=>?),update_time=CURRENT_TIMESTAMP WHERE t.id=? AND lease_token=? AND status='running' AND lease_until>CURRENT_TIMESTAMP AND EXISTS(SELECT 1 FROM t_knowledge_document d WHERE d.id=t.doc_id AND d.kb_id=t.kb_id AND d.chunk_version=t.parse_version AND d.published_parse_version=t.parse_version AND d.status='finalizing' AND d.deleted=0 AND d.enabled=1)",
                         w.config.getLeaseSeconds(),
                         w.id,
                         w.token)
@@ -677,7 +678,12 @@ public class DocumentPostprocessingService {
                 tx(
                         () -> {
                             for (var c : result.generated) {
-                                jdbc.update("DELETE FROM t_knowledge_vector WHERE id=?", c.getId());
+                                jdbc.update(
+                                        """
+                                        DELETE FROM t_knowledge_vector v USING t_knowledge_chunk c
+                                        WHERE v.id=c.id AND c.id=? AND c.generation_task_id=? AND NOT c.published
+                                        """,
+                                        c.getId(), w.id);
                                 jdbc.update(
                                         "DELETE FROM t_knowledge_chunk WHERE id=? AND published=FALSE",
                                         c.getId());
@@ -706,6 +712,7 @@ public class DocumentPostprocessingService {
             if (now == null
                     || !Boolean.TRUE.equals(now.getPublished())
                     || !Integer.valueOf(1).equals(now.getEnabled())
+                    || !Objects.equals(now.getParseVersion(), doc.getPublishedParseVersion())
                     || !Objects.equals(now.getContentHash(), c.getContentHash()))
                 throw new IllegalStateException("来源块已变化");
         }
@@ -848,7 +855,7 @@ public class DocumentPostprocessingService {
                         .sourceLocators("[]")
                         .evidenceChunkIds(encode(evidence))
                         .parentChunkId(parent)
-                        .parseVersion(doc.getChunkVersion())
+                        .parseVersion(doc.getPublishedParseVersion())
                         .published(false)
                         .enabled(1)
                         .createdBy("postprocess")
@@ -859,7 +866,8 @@ public class DocumentPostprocessingService {
     }
 
     private void publishTags(Work w, KnowledgeDocumentDO doc, JsonNode data) {
-        jdbc.update("DELETE FROM t_document_tag WHERE doc_id=?", doc.getId());
+        jdbc.update("DELETE FROM t_document_tag WHERE doc_id=? AND parse_version=?",
+                doc.getId(), doc.getPublishedParseVersion());
         int count = 0;
         var seen = new HashSet<String>();
         for (var tag : data.path("tags")) {
@@ -893,7 +901,7 @@ public class DocumentPostprocessingService {
                     "INSERT INTO t_document_tag(doc_id,tag_id,parse_version) VALUES(?,?,?) ON CONFLICT DO NOTHING",
                     doc.getId(),
                     id,
-                    doc.getChunkVersion());
+                    doc.getPublishedParseVersion());
         }
     }
 
@@ -913,6 +921,7 @@ public class DocumentPostprocessingService {
                 && Integer.valueOf(1).equals(doc.getEnabled())
                 && Objects.equals(doc.getKbId(), work.get("kb_id"))
                 && Objects.equals(doc.getChunkVersion(), number(work, "parse_version"))
+                && Objects.equals(doc.getPublishedParseVersion(), number(work, "parse_version"))
                 && Objects.equals(doc.getChunkTaskId(), work.get("task_id"))
                 && (finalizing
                         ? "finalizing".equals(doc.getStatus())
@@ -954,29 +963,33 @@ public class DocumentPostprocessingService {
         jdbc.update("DELETE FROM t_document_index_allocation WHERE kb_id=?", id);
     }
 
+    public void retireVersion(String id, long version) {
+        cancelJobs("doc_id=? AND parse_version=?", id, version);
+        for (String table : CHUNK_DERIVATIVES)
+            jdbc.update("DELETE FROM " + table + " x USING t_knowledge_chunk c"
+                            + " WHERE x.chunk_id=c.id AND x.doc_id=c.doc_id AND c.doc_id=? AND c.parse_version=?",
+                    id, version);
+        jdbc.update("DELETE FROM t_chunk_graph_edge WHERE doc_id=? AND parse_version=?", id, version);
+        jdbc.update("DELETE FROM t_document_tag WHERE doc_id=? AND parse_version=?", id, version);
+    }
+
+    private static final List<String> CHUNK_DERIVATIVES =
+            List.of("t_chunk_entity", "t_knowledge_graph_node", "t_knowledge_graph_relation");
+
     private void retire(String column, String id) {
-        jdbc.update(
-                "UPDATE t_document_postprocess SET status='cancelled',lease_token=NULL,lease_until=NULL WHERE "
-                        + column
-                        + "=? AND status IN ('pending','running')",
-                id);
-        jdbc.update(
-                "UPDATE t_document_enrichment_task SET status='cancelled',lease_token=NULL,lease_until=NULL WHERE "
-                        + column
-                        + "=? AND status IN ('pending','running')",
-                id);
-        jdbc.update(
-                "UPDATE t_wiki_ingest_op SET status='cancelled' WHERE "
-                        + column
-                        + "=? AND status IN ('pending','running')",
-                id);
-        for (String table :
-                List.of(
-                        "t_chunk_entity",
-                        "t_chunk_graph_edge",
-                        "t_knowledge_graph_node",
-                        "t_knowledge_graph_relation"))
+        cancelJobs(column + "=?", id);
+        for (String table : CHUNK_DERIVATIVES)
             jdbc.update("DELETE FROM " + table + " WHERE " + column + "=?", id);
+        jdbc.update("DELETE FROM t_chunk_graph_edge WHERE " + column + "=?", id);
         if ("doc_id".equals(column)) jdbc.update("DELETE FROM t_document_tag WHERE doc_id=?", id);
+    }
+
+    private void cancelJobs(String scope, Object... args) {
+        for (String table : List.of("t_document_postprocess", "t_document_enrichment_task"))
+            jdbc.update("UPDATE " + table + " SET status='cancelled',lease_token=NULL,lease_until=NULL"
+                            + " WHERE " + scope + " AND status IN ('pending','running')",
+                    args);
+        jdbc.update("UPDATE t_wiki_ingest_op SET status='cancelled' WHERE "
+                + scope + " AND status IN ('pending','running')", args);
     }
 }

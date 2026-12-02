@@ -14,7 +14,7 @@
  <update id="retry">UPDATE t_document_image_task SET status='pending',dispatched_at=NULL,error_message=#{error},lease_until=NULL,available_at=CURRENT_TIMESTAMP+LEAST(60,attempts*5)*INTERVAL '1 second',update_time=CURRENT_TIMESTAMP WHERE id=#{t.id} AND status='running' AND lease_token=#{t.leaseToken}</update>
  <select id="unfinished" resultType="int">SELECT count(*) FROM t_document_image_task WHERE doc_id=#{doc} AND parse_version=#{version} AND status IN ('pending','running')</select>
  <select id="failures" resultType="int">SELECT count(*) FROM t_document_image_task WHERE doc_id=#{doc} AND parse_version=#{version} AND status='failed'</select>
- <update id="cancelOtherAttempts">UPDATE t_document_image_task SET status='cancelled',lease_until=NULL,update_time=CURRENT_TIMESTAMP WHERE doc_id=#{doc} AND parse_version&lt;&gt;#{version} AND status IN ('pending','running')</update>
+ <update id="cancelVersion">UPDATE t_document_image_task SET status='cancelled',lease_token=NULL,lease_until=NULL,update_time=CURRENT_TIMESTAMP WHERE doc_id=#{doc} AND parse_version=#{version} AND status IN ('pending','running')</update>
  <update id="cancelDocument">UPDATE t_document_image_task SET status='cancelled',lease_until=NULL,update_time=CURRENT_TIMESTAMP WHERE doc_id=#{doc} AND status IN ('pending','running')</update>
  <select id="forDocument" resultType="com.documind.kb.multimodal.ImageTask">SELECT <include refid="columns"/> FROM t_document_image_task WHERE doc_id=#{doc} ORDER BY parse_version DESC,id LIMIT 500</select>
 </mapper>

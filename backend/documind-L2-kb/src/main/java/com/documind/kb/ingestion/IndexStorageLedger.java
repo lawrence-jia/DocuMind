@@ -91,6 +91,10 @@ public class IndexStorageLedger {
         jdbc.update("DELETE FROM t_document_index_allocation WHERE doc_id=?", doc);
     }
 
+    public void retire(String doc, long version) {
+        jdbc.update("DELETE FROM t_document_index_allocation WHERE doc_id=? AND parse_version=?", doc, version);
+    }
+
     public record Usage(long quotaBytes, long usedBytes, long reservedBytes) {}
 
     public Usage usage(String scope) {
