@@ -32,8 +32,13 @@ public interface KnowledgeChunkMapper extends BaseMapper<KnowledgeChunkDO> {
                                        @Param("vector") String vector, @Param("limit") int limit,
             @Param("asOf") OffsetDateTime asOf);
 
+    default boolean hasAtLeastCollectionVectors(String collectionName, int threshold) {
+        return hasAtLeastCollectionVectors(collectionName, threshold, OffsetDateTime.now(ZoneOffset.UTC));
+    }
+
     boolean hasAtLeastCollectionVectors(@Param("collectionName") String collectionName,
-                                        @Param("threshold") int threshold);
+                                        @Param("threshold") int threshold,
+                                        @Param("asOf") OffsetDateTime asOf);
 
     boolean hasStagedCollectionVectors(@Param("collectionName") String collectionName);
 

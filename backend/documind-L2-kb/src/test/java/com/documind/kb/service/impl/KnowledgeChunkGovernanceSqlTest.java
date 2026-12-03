@@ -60,6 +60,28 @@ class KnowledgeChunkGovernanceSqlTest {
         assertSingleTableCandidate("searchKeywordByTermBm25", "bm25_hits", "t_knowledge_chunk");
     }
 
+    @Test void candidateCtesAndVectorCountPrefilterServingWindow() {
+        for (String statement : List.of("searchVectors", "searchKeywordsBm25", "searchKeywordByTermBm25")) {
+            String sql = normalized(bound("KnowledgeChunkMapper", statement));
+            var candidate = Pattern.compile("with (?:ann|bm25_hits) as (?:materialized )?\\((.*?)\\)(?:, qualified as \\(|\\s+select )").matcher(sql);
+            assertTrue(candidate.find(), statement);
+            String inner = candidate.group(1);
+            assertTrue(inner.contains("serving_eligible=true") || inner.contains("serving_eligible = true"), statement);
+            assertTrue(inner.contains("doc_effective_from_bound <= ?"), statement);
+            assertTrue(inner.contains("doc_effective_to_bound > ?"), statement);
+        }
+        String countSql = normalized(bound("KnowledgeChunkMapper", "hasAtLeastCollectionVectors"));
+        assertTrue(countSql.contains("serving_eligible=true"));
+        assertTrue(countSql.contains("doc_effective_from_bound <= ?"));
+        assertTrue(countSql.contains("doc_effective_to_bound > ?"));
+
+        String dfSql = normalized(bound("KnowledgeChunkMapper", "countKeywordTermDocs"));
+        assertTrue(dfSql.contains("c.serving_eligible = true"));
+        assertTrue(dfSql.contains("c.deleted = 0 and c.enabled = 1 and c.chunk_type <> 'parent_text'"));
+        assertTrue(dfSql.contains("limit 500"));
+        assertFalse(dfSql.contains("t_knowledge_document"));
+    }
+
     @Test void keywordFallbackFiltersTheEligibleSetBeforeLimiting() {
         for (String statement : List.of("searchKeywords", "searchKeywordByTerm")) {
             String sql = normalized(bound("KnowledgeChunkMapper", statement));
@@ -131,7 +153,8 @@ class KnowledgeChunkGovernanceSqlTest {
 
     private static BoundSql bound(String mapper, String statement) {
         return MAPPERS.getMappedStatement(NAMESPACE + mapper + "." + statement).getBoundSql(Map.of(
-                "asOf", AS_OF, "ids", List.of("chunk"), "names", List.of("entity"), "kinds", List.of("interval")));
+                "asOf", AS_OF, "ids", List.of("chunk"), "names", List.of("entity"),
+                "kinds", List.of("interval"), "terms", List.of("tax")));
     }
 
     private static String normalized(BoundSql query) {

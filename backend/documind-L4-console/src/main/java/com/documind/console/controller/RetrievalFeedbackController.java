@@ -17,8 +17,10 @@ import com.documind.rag.service.RetrievalMemoryService;
 
 import lombok.RequiredArgsConstructor;
 
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.web.bind.annotation.*;
 
+import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.Map;
 
@@ -31,6 +33,8 @@ public class RetrievalFeedbackController {
     private final RagPromptBuilder prompts;
     private final EmbeddingService embeddings;
     private final RetrievalMemoryService memory;
+    @Value("${documind.benchmark.as-of:false}")
+    private boolean benchmarkAsOf;
 
     @PostMapping("/learn")
     public Result<RetrievalMemoryService.Outcome> learn(
@@ -69,7 +73,18 @@ public class RetrievalFeedbackController {
             List<Kind> kinds,
             String draft,
             Integer topK,
-            Integer candidateBudget) {}
+            Integer candidateBudget,
+            OffsetDateTime evaluationAsOf) {
+        public Replay(
+                String question,
+                List<String> queries,
+                List<Kind> kinds,
+                String draft,
+                Integer topK,
+                Integer candidateBudget) {
+            this(question, queries, kinds, draft, topK, candidateBudget, null);
+        }
+    }
 
     public record ReplayResult(
             Map<String, List<RetrievalDiagnostics.Candidate>> stages,
@@ -93,7 +108,8 @@ public class RetrievalFeedbackController {
         var diagnostics = new RetrievalDiagnostics(replay.candidateBudget());
         var result =
                 retrieval.retrieveRouted(
-                        List.of(target), () -> false, kinds, replay.draft(), diagnostics);
+                        List.of(target), () -> false, kinds, replay.draft(), diagnostics,
+                        benchmarkAsOf ? replay.evaluationAsOf() : null);
         var sent =
                 result.isEmpty()
                         ? List.<RagCitation>of()

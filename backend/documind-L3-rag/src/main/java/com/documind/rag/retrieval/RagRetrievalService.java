@@ -444,7 +444,17 @@ public class RagRetrievalService {
             List<Kind> kinds,
             String draft,
             RetrievalDiagnostics diagnostics) {
-        OffsetDateTime asOf = OffsetDateTime.now(ZoneOffset.UTC);
+        return retrieveRouted(targets, cancelled, kinds, draft, diagnostics, null);
+    }
+
+    public List<RagEvidence> retrieveRouted(
+            List<Target> targets,
+            BooleanSupplier cancelled,
+            List<Kind> kinds,
+            String draft,
+            RetrievalDiagnostics diagnostics,
+            OffsetDateTime evaluationAsOf) {
+        OffsetDateTime asOf = evaluationAsOf != null ? evaluationAsOf : OffsetDateTime.now(ZoneOffset.UTC);
         if (targets.isEmpty() || targets.size() > 6) throw new ClientException("检索范围不合法");
         var scopes = new LinkedHashMap<String, KnowledgeBaseCatalog.Scope>();
         for (var target : targets) {

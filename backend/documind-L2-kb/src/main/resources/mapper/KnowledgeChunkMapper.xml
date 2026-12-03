@@ -65,7 +65,11 @@
             SELECT v.id,v.collection_name,v.content,v.metadata,
                    v.embedding &lt;=> CAST(#{vector} AS vector) AS distance
             FROM t_knowledge_vector v
-            WHERE v.collection_name=#{collectionName} AND v.embedding IS NOT NULL
+            WHERE v.collection_name=#{collectionName}
+              AND v.serving_eligible=TRUE
+              AND v.doc_effective_from_bound &lt;= #{asOf}
+              AND v.doc_effective_to_bound &gt; #{asOf}
+              AND v.embedding IS NOT NULL
             ORDER BY v.embedding &lt;=> CAST(#{vector} AS vector)
             LIMIT LEAST(1000, GREATEST(#{limit} * 4, 80))
         )
@@ -95,7 +99,11 @@
     <select id="hasAtLeastCollectionVectors" resultType="boolean">
         SELECT count(*) >= #{threshold} FROM (
             SELECT 1 FROM t_knowledge_vector
-            WHERE collection_name=#{collectionName} AND embedding IS NOT NULL
+            WHERE collection_name=#{collectionName}
+              AND serving_eligible=TRUE
+              AND doc_effective_from_bound &lt;= #{asOf}
+              AND doc_effective_to_bound &gt; #{asOf}
+              AND embedding IS NOT NULL
             LIMIT #{threshold}
         ) sampled
     </select>
@@ -149,10 +157,9 @@
             SELECT c.id, c.doc_id, c.kb_id, pdb.score(c.id) AS distance
             FROM t_knowledge_chunk c
             WHERE c.kb_id = #{kbId}
-              AND c.deleted = 0
-              AND c.enabled = 1
-              AND c.published = TRUE
-              AND c.chunk_type &lt;&gt; 'parent_text'
+              AND c.serving_eligible = TRUE
+              AND c.doc_effective_from_bound &lt;= #{asOf}
+              AND c.doc_effective_to_bound &gt; #{asOf}
               AND c.index_content ||| #{question}
             ORDER BY distance DESC
             LIMIT #{candidateLimit}
@@ -175,10 +182,9 @@
             SELECT c.id, c.doc_id, c.kb_id, pdb.score(c.id) AS distance
             FROM t_knowledge_chunk c
             WHERE c.kb_id = #{kbId}
-              AND c.deleted = 0
-              AND c.enabled = 1
-              AND c.published = TRUE
-              AND c.chunk_type &lt;&gt; 'parent_text'
+              AND c.serving_eligible = TRUE
+              AND c.doc_effective_from_bound &lt;= #{asOf}
+              AND c.doc_effective_to_bound &gt; #{asOf}
               AND c.index_content &amp;&amp;&amp; #{term}
             ORDER BY distance DESC
             LIMIT #{candidateLimit}
@@ -258,29 +264,30 @@
     <select id="countEligibleKeywordChunks" resultType="long">
         SELECT count(*)
         FROM t_knowledge_chunk c
-        JOIN t_knowledge_document d ON d.id=c.doc_id AND d.kb_id=c.kb_id
-        JOIN t_knowledge_base kb ON kb.id=d.kb_id
+        JOIN t_knowledge_base kb ON kb.id=c.kb_id
         WHERE kb.collection_name=#{collectionName} AND kb.deleted=0 AND kb.keyword_enabled=TRUE
-          AND d.deleted=0 AND d.enabled=1 AND d.lifecycle_status='active'
-          AND c.deleted=0 AND c.enabled=1 AND c.published=TRUE AND c.parse_version=d.published_parse_version AND c.chunk_type&lt;&gt;'parent_text'
+          AND c.serving_eligible=TRUE
     </select>
     <select id="countKeywordTermDocs" resultMap="termDocFreq">
-        WITH target_kb AS (
+        WITH target_kb AS MATERIALIZED (
             SELECT id FROM t_knowledge_base
             WHERE collection_name=#{collectionName} AND deleted=0 AND keyword_enabled=TRUE
+            LIMIT 1
         ),
         query_terms(term) AS (
             VALUES
             <foreach collection="terms" item="term" separator=",">(#{term})</foreach>
         )
         SELECT q.term,
-               COALESCE((SELECT count(*)
-                         FROM t_knowledge_chunk c
-                         JOIN t_knowledge_document d ON d.id=c.doc_id AND d.kb_id=c.kb_id
-                         WHERE d.deleted=0 AND d.enabled=1 AND d.lifecycle_status='active' AND c.kb_id IN (SELECT id FROM target_kb)
-                           AND c.deleted=0 AND c.enabled=1 AND c.published=TRUE AND c.parse_version=d.published_parse_version
-                           AND c.chunk_type&lt;&gt;'parent_text'
-                           AND c.search_vector @@ to_tsquery('simple', quote_literal(q.term))), 0) AS doc_count
+               COALESCE((SELECT count(*) FROM (
+                             SELECT 1
+                             FROM t_knowledge_chunk c
+                             WHERE c.kb_id = (SELECT id FROM target_kb)
+                               AND c.serving_eligible = TRUE
+                               AND c.deleted = 0 AND c.enabled = 1 AND c.chunk_type &lt;&gt; 'parent_text'
+                               AND c.search_vector @@ to_tsquery('simple', quote_literal(q.term))
+                             LIMIT 500
+                         ) capped), 0) AS doc_count
         FROM query_terms q
     </select>
     <select id="searchEntities" resultMap="vectorHit">

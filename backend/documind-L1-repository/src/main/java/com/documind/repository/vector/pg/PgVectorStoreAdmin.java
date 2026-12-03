@@ -28,9 +28,9 @@ public class PgVectorStoreAdmin implements VectorStoreAdmin {
         requirePhysicalDimension(expected);
         if (hasEmbeddingIndex()) return;
 
-        log.info("创建 pgvector HNSW 索引，维度: {}", expected);
+        log.info("创建 pgvector partial HNSW 索引，维度: {}", expected);
         jdbcTemplate.execute(
-                "CREATE INDEX IF NOT EXISTS idx_kv_embedding ON t_knowledge_vector USING hnsw (embedding vector_cosine_ops)");
+                "CREATE INDEX IF NOT EXISTS idx_kv_embedding_serving ON t_knowledge_vector USING hnsw (embedding vector_cosine_ops) WHERE serving_eligible = TRUE AND embedding IS NOT NULL");
     }
 
     /** PG 没有独立 Collection 实体；这里只检查共享物理存储就绪，业务归属由知识库状态管理。 */

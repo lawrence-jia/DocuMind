@@ -39,7 +39,7 @@ public class PgKnowledgeVectorSearchService implements KnowledgeVectorSearchServ
     private static final int ANN_MIN_CANDIDATES = 80;
     private static final int ANN_CANDIDATE_MULTIPLIER = 4;
     private static final int ANN_MAX_CANDIDATES = 1000;
-    private static final int MAX_EXPANSION_DF_TERMS = 64;
+    private static final int MAX_EXPANSION_DF_TERMS = 24;
     private static final int MAX_SQL_KEYWORD_TERMS = 6;
     private static final long LARGE_CORPUS_PRUNE_THRESHOLD = 1000L;
     private static final double MAX_SQL_TERM_DF_RATIO = 0.10;
@@ -602,7 +602,7 @@ public class PgKnowledgeVectorSearchService implements KnowledgeVectorSearchServ
             Integer budget = chunks.hnswSearchBudget();
             if (budget != null && budget > 0) candidateLimit = Math.min(candidateLimit, budget);
         }
-        if (chunks.hasAtLeastCollectionVectors(collectionName, candidateLimit)
+        if (chunks.hasAtLeastCollectionVectors(collectionName, candidateLimit, asOf)
                 || chunks.hasStagedCollectionVectors(collectionName)) {
             return chunks.searchVectorsExact(collectionName, vectorLiteral, topK, asOf);
         }

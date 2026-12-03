@@ -52,7 +52,7 @@ class PgKnowledgeVectorSearchServiceTest {
 
         verify(mapper, times(1)).supportsHnswIterativeScan();
         verify(mapper, times(2)).enableHnswIterativeScan();
-        verify(mapper, never()).hasAtLeastCollectionVectors(anyString(), anyInt());
+        verify(mapper, never()).hasAtLeastCollectionVectors(anyString(), anyInt(), any(OffsetDateTime.class));
         verify(mapper, never()).searchVectorsExact(anyString(), anyString(), anyInt(), any(java.time.OffsetDateTime.class));
     }
 
@@ -60,7 +60,7 @@ class PgKnowledgeVectorSearchServiceTest {
     void fallsBackToExactSearchWhenPostFilteringTruncatesDenseCollection() {
         var mapper = mock(KnowledgeChunkMapper.class);
         when(mapper.searchVectors(eq("col"), anyString(), eq(2), any(java.time.OffsetDateTime.class))).thenReturn(List.of());
-        when(mapper.hasAtLeastCollectionVectors("col", 80)).thenReturn(true);
+        when(mapper.hasAtLeastCollectionVectors(eq("col"), eq(80), any(OffsetDateTime.class))).thenReturn(true);
         var exactHit =
                 new KnowledgeChunkMapper.VectorHit(
                         "c201", "d2", "kb1", "valid chunk", "doc.md", "md", 0.25);
@@ -198,7 +198,7 @@ class PgKnowledgeVectorSearchServiceTest {
     void smallCollectionBelowCandidateThresholdDoesNotTriggerExactScan() {
         var mapper = mock(KnowledgeChunkMapper.class);
         when(mapper.searchVectors(eq("tiny"), anyString(), eq(5), any(java.time.OffsetDateTime.class))).thenReturn(List.of());
-        when(mapper.hasAtLeastCollectionVectors("tiny", 80)).thenReturn(false);
+        when(mapper.hasAtLeastCollectionVectors(eq("tiny"), eq(80), any(OffsetDateTime.class))).thenReturn(false);
 
         var service = new PgKnowledgeVectorSearchService(mapper, props768());
         var hits = service.search("tiny", unitVector768(), 5);
