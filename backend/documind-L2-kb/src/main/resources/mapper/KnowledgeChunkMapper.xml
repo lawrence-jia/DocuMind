@@ -60,25 +60,51 @@
           AND d.id IN
           <foreach collection="ids" item="id" open="(" close=")" separator=",">#{id}</foreach>
     </select>
+    <sql id="vectorServingWindow">
+        v.collection_name=#{collectionName}
+        AND v.serving_eligible=TRUE
+        AND v.doc_effective_from_bound &lt;= #{asOf}
+        AND v.doc_effective_to_bound &gt; #{asOf}
+        AND v.embedding IS NOT NULL
+    </sql>
+    <sql id="vectorEligible">
+        <include refid="eligible"/> AND kb.vector_enabled=TRUE AND c.chunk_type&lt;&gt;'parent_text'
+    </sql>
+    <sql id="vectorCandidateLimit">LEAST(1000, GREATEST(#{limit} * 4, 80))</sql>
     <select id="searchVectors" resultMap="vectorHit">
         WITH ann AS (
             SELECT v.id,v.collection_name,v.content,v.metadata,
                    v.embedding &lt;=> CAST(#{vector} AS vector) AS distance
             FROM t_knowledge_vector v
-            WHERE v.collection_name=#{collectionName}
-              AND v.serving_eligible=TRUE
-              AND v.doc_effective_from_bound &lt;= #{asOf}
-              AND v.doc_effective_to_bound &gt; #{asOf}
-              AND v.embedding IS NOT NULL
+            WHERE <include refid="vectorServingWindow"/>
             ORDER BY v.embedding &lt;=> CAST(#{vector} AS vector)
-            LIMIT LEAST(1000, GREATEST(#{limit} * 4, 80))
+            LIMIT <include refid="vectorCandidateLimit"/>
         )
         SELECT a.id,c.doc_id,c.kb_id,<include refid="displayContent"/> AS content,
                d.doc_name,d.file_type,a.distance,c.source_locators::text AS source_locators, <include refid="governanceColumns"/>
         <include refid="scope"/>
         JOIN ann a ON a.id=c.id AND a.collection_name=kb.collection_name
-        WHERE <include refid="eligible"/> AND kb.vector_enabled=TRUE AND c.chunk_type&lt;&gt;'parent_text'
+        WHERE <include refid="vectorEligible"/>
           AND a.metadata->>'doc_id'=d.id AND a.content=c.content
+        ORDER BY a.distance,a.id LIMIT #{limit}
+    </select>
+    <select id="searchVectorsExactInWindow" resultMap="vectorHit">
+        WITH window_vectors AS MATERIALIZED (
+            SELECT v.id,v.embedding &lt;=> CAST(#{vector} AS vector) AS distance
+            FROM t_knowledge_vector v
+            WHERE <include refid="vectorServingWindow"/>
+        ),
+        candidates AS (
+            SELECT id,distance FROM window_vectors
+            ORDER BY distance,id LIMIT <include refid="vectorCandidateLimit"/>
+        )
+        SELECT a.id,c.doc_id,c.kb_id,<include refid="displayContent"/> AS content,
+               d.doc_name,d.file_type,a.distance,c.source_locators::text AS source_locators, <include refid="governanceColumns"/>
+        <include refid="scope"/>
+        JOIN candidates a ON a.id=c.id
+        JOIN t_knowledge_vector v ON v.id=c.id AND v.collection_name=kb.collection_name
+        WHERE <include refid="vectorEligible"/>
+          AND v.metadata->>'doc_id'=d.id AND v.content=c.content
         ORDER BY a.distance,a.id LIMIT #{limit}
     </select>
     <select id="searchVectorsExact" resultMap="vectorHit">
@@ -88,7 +114,7 @@
                    <include refid="governanceColumns"/>
             <include refid="scope"/>
             JOIN t_knowledge_vector v ON v.id=c.id AND v.collection_name=kb.collection_name
-            WHERE <include refid="eligible"/> AND kb.vector_enabled=TRUE AND c.chunk_type&lt;&gt;'parent_text'
+            WHERE <include refid="vectorEligible"/>
               AND v.metadata->>'doc_id'=d.id AND v.content=c.content AND v.embedding IS NOT NULL
         )
         SELECT id,doc_id,kb_id,content,doc_name,file_type,source_locators,
@@ -98,12 +124,8 @@
     </select>
     <select id="hasAtLeastCollectionVectors" resultType="boolean">
         SELECT count(*) >= #{threshold} FROM (
-            SELECT 1 FROM t_knowledge_vector
-            WHERE collection_name=#{collectionName}
-              AND serving_eligible=TRUE
-              AND doc_effective_from_bound &lt;= #{asOf}
-              AND doc_effective_to_bound &gt; #{asOf}
-              AND embedding IS NOT NULL
+            SELECT 1 FROM t_knowledge_vector v
+            WHERE <include refid="vectorServingWindow"/>
             LIMIT #{threshold}
         ) sampled
     </select>

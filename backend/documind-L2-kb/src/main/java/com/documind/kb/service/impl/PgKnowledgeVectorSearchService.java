@@ -27,15 +27,15 @@ import java.util.function.Supplier;
 /**
  * pgvector 检索的业务过滤：向量保留不等于允许返回，业务表是启停状态的唯一来源。
  *
- * <p>检索采用两阶段路径以兼顾 HNSW 索引性能与业务过滤正确性：先在内层单表 {@code ann} CTE 按 {@code collection_name}
- * 获取有序 ANN 候选（在 pgvector 0.8+ 只读事务中开启 {@code hnsw.iterative_scan=relaxed_order} 避免 {@code ef_search}
- * 提前截断），再在外层关联文档/分块/知识库业务表完成启停与祖先约束过滤及展示正文拼接；当集合向量达到候选上限且后过滤导致不足
- * {@code topK} 时，或暂存向量占用候选窗口时，自动回退至 {@code MATERIALIZED} 精确路径兜底，避免召回坍塌。
+ * <p>时间窗内向量较少时先按治理投影缩小范围，再精确排序。范围较大时先取有序 ANN 候选；在 pgvector 0.8+ 只读事务中开启
+ * {@code hnsw.iterative_scan=relaxed_order} 避免 {@code ef_search} 提前截断。两条路径均关联业务表校验启停状态、发布时间窗与祖先约束。
+ * 当结果不足 {@code topK} 且候选达到上限或存在暂存向量时，回退到直接按业务表过滤的精确查询。
  * 查询遵循 PostgreSQL 语句快照；禁用提交后的新查询会过滤，已开始的查询不被追溯取消。
  */
 @Service
 @ConditionalOnProperty(name = "rag.vector.type", havingValue = "pg", matchIfMissing = true)
 public class PgKnowledgeVectorSearchService implements KnowledgeVectorSearchService {
+    private static final int EXACT_WINDOW_THRESHOLD = 8192;
     private static final int ANN_MIN_CANDIDATES = 80;
     private static final int ANN_CANDIDATE_MULTIPLIER = 4;
     private static final int ANN_MAX_CANDIDATES = 1000;
@@ -656,8 +656,6 @@ public class PgKnowledgeVectorSearchService implements KnowledgeVectorSearchServ
         }
         if (!nonzero) throw new ClientException("余弦检索不接受零向量");
 
-        // 节点 3: 先经单表 ann CTE 走 HNSW / collection 索引取有序候选，再关联业务表过滤并拼接展示正文；
-        // 若集合向量达到候选上限且后过滤导致不足 topK，则自动回退 MATERIALIZED 精确路径兜底，避免召回坍塌
         String vectorLiteral = literal.toString();
         List<KnowledgeChunkMapper.VectorHit> rows =
                 readTransaction != null
@@ -672,16 +670,18 @@ public class PgKnowledgeVectorSearchService implements KnowledgeVectorSearchServ
 
     private List<KnowledgeChunkMapper.VectorHit> executeVectorSearch(
             String collectionName, String vectorLiteral, int topK, OffsetDateTime asOf) {
-        boolean iterativeScan = readTransaction != null && supportsHnswIterativeScan();
+        boolean useAnn = chunks.hasAtLeastCollectionVectors(collectionName, EXACT_WINDOW_THRESHOLD, asOf);
+        boolean iterativeScan = useAnn && readTransaction != null && supportsHnswIterativeScan();
         if (iterativeScan) {
             chunks.enableHnswIterativeScan();
         }
-        List<KnowledgeChunkMapper.VectorHit> rows =
-                chunks.searchVectors(collectionName, vectorLiteral, topK, asOf);
+        List<KnowledgeChunkMapper.VectorHit> rows = useAnn
+                ? chunks.searchVectors(collectionName, vectorLiteral, topK, asOf)
+                : chunks.searchVectorsExactInWindow(collectionName, vectorLiteral, topK, asOf);
         if (rows != null && rows.size() >= topK) return rows;
         int candidateLimit = annCandidateLimit(topK);
         // A non-iterative HNSW scan can stop at ef_search before filling the SQL window.
-        if (!iterativeScan) {
+        if (useAnn && !iterativeScan) {
             Integer budget = chunks.hnswSearchBudget();
             if (budget != null && budget > 0) candidateLimit = Math.min(candidateLimit, budget);
         }

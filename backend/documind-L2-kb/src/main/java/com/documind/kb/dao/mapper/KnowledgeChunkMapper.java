@@ -24,6 +24,10 @@ public interface KnowledgeChunkMapper extends BaseMapper<KnowledgeChunkDO> {
                                   @Param("vector") String vector, @Param("limit") int limit,
             @Param("asOf") OffsetDateTime asOf);
 
+    List<VectorHit> searchVectorsExactInWindow(
+            @Param("collectionName") String collectionName, @Param("vector") String vector,
+            @Param("limit") int limit, @Param("asOf") OffsetDateTime asOf);
+
     default List<VectorHit> searchVectorsExact(String collectionName, String vector, int limit) {
         return searchVectorsExact(collectionName, vector, limit, OffsetDateTime.now(ZoneOffset.UTC));
     }

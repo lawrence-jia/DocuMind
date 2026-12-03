@@ -1691,10 +1691,11 @@ VALUES ('doc','kb','doc','current','txt','u')
     }
 
     @Test
-    void vectorSearchRecoversViaExactFallbackWhenTopAnnCandidatesAreFilteredOut() {
+    void vectorSearchInSmallWindowFiltersDisabledAndNotYetEffectiveChunks() {
         adaptiveFixture();
-        String queryVec = "[1" + ",0".repeat(767) + "]";
-        // Fill the entire 80-candidate ANN window with closer vectors belonging to disabled chunks.
+        var effectiveFrom = java.time.OffsetDateTime.parse("2026-01-01T00:00:00Z");
+        jdbc.update("UPDATE t_knowledge_document SET effective_from=? WHERE id='adaptive-doc'", effectiveFrom);
+        // A query without eligibility filtering would fill its candidate window with these closer vectors.
         String closerVec = "[" + String.format("%.4f", 0.99f) + ",0".repeat(767) + "]";
         for (int i = 0; i < 85; i++) {
             String id = "disabled-" + i;
@@ -1738,7 +1739,8 @@ VALUES ('doc','kb','doc','current','txt','u')
                         transactions);
         float[] query = new float[768];
         query[0] = 1.0f;
-        var hits = search.search("adaptive", query, 2);
+        assertTrue(search.search("adaptive", query, 2, effectiveFrom.minusSeconds(1)).isEmpty());
+        var hits = search.search("adaptive", query, 2, effectiveFrom);
         assertEquals(2, hits.size());
         assertEquals(
                 java.util.Set.of("enabled-target-1", "enabled-target-2"),

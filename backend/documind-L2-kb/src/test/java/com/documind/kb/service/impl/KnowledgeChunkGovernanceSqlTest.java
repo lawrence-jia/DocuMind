@@ -41,9 +41,9 @@ class KnowledgeChunkGovernanceSqlTest {
     }
 
     @Test void everyChunkEvidenceQueryUsesTheSameBoundHalfOpenWindow() {
-        for (String statement : List.of("searchVectors", "searchVectorsExact", "searchKeywordsBm25",
-                "searchKeywordByTermBm25", "searchKeywords", "searchKeywordByTerm", "searchEntities", "eligibleChunks",
-                "publishedVersions")) {
+        for (String statement : List.of("searchVectors", "searchVectorsExactInWindow", "searchVectorsExact",
+                "searchKeywordsBm25", "searchKeywordByTermBm25", "searchKeywords", "searchKeywordByTerm", "searchEntities",
+                "eligibleChunks", "publishedVersions")) {
             var query = bound("KnowledgeChunkMapper", statement);
             String sql = normalized(query);
             assertTrue(sql.contains("d.lifecycle_status='active'"), statement);
@@ -80,6 +80,32 @@ class KnowledgeChunkGovernanceSqlTest {
         assertTrue(dfSql.contains("c.deleted = 0 and c.enabled = 1 and c.chunk_type <> 'parent_text'"));
         assertTrue(dfSql.contains("limit 500"));
         assertFalse(dfSql.contains("t_knowledge_document"));
+    }
+
+    @Test void exactVectorWindowScoresBeforeReadingSourceAndKeepsAnUnprojectedFallback() {
+        String sql = normalized(bound("KnowledgeChunkMapper", "searchVectorsExactInWindow"));
+        int candidateStart = sql.indexOf("), candidates as (");
+        assertTrue(candidateStart > 0);
+        String window = sql.substring(0, candidateStart);
+        assertTrue(window.startsWith("with window_vectors as materialized ( select v.id,v.embedding <=>"));
+        assertTrue(window.contains("from t_knowledge_vector v where v.collection_name=?"));
+        assertTrue(window.contains("v.serving_eligible=true"));
+        assertTrue(window.contains("v.doc_effective_from_bound <= ?"));
+        assertTrue(window.contains("v.doc_effective_to_bound > ?"));
+        assertFalse(window.contains(" join "));
+
+        String candidatesAndHits = sql.substring(candidateStart);
+        assertTrue(candidatesAndHits.contains("from window_vectors order by distance,id limit least(1000, greatest(? * 4, 80))"));
+        assertTrue(candidatesAndHits.contains("v.collection_name=kb.collection_name"));
+        assertTrue(candidatesAndHits.contains("kb.vector_enabled=true and c.chunk_type<>'parent_text'"));
+        assertTrue(candidatesAndHits.contains("gp.parse_version=c.parse_version"));
+        assertTrue(candidatesAndHits.contains("v.metadata->>'doc_id'=d.id and v.content=c.content"));
+        assertTrue(candidatesAndHits.endsWith("order by a.distance,a.id limit ?"));
+
+        String fallback = normalized(bound("KnowledgeChunkMapper", "searchVectorsExact"));
+        assertFalse(fallback.contains("serving_eligible"));
+        assertFalse(fallback.contains("doc_effective_from_bound"));
+        assertFalse(fallback.contains("doc_effective_to_bound"));
     }
 
     @Test void keywordFallbackFiltersTheEligibleSetBeforeLimiting() {

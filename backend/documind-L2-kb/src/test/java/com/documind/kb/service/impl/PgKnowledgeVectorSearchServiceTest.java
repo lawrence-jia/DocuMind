@@ -34,16 +34,17 @@ class PgKnowledgeVectorSearchServiceTest {
     }
 
     @Test
-    void fastPathSkipsFallbackAndEnablesIterativeScanOnceInsideReadTransaction() {
+    void broadWindowSkipsFallbackAndEnablesIterativeScanOnceInsideReadTransaction() {
         var mapper = mock(KnowledgeChunkMapper.class);
         var txManager = mock(PlatformTransactionManager.class);
         when(txManager.getTransaction(any(TransactionDefinition.class)))
                 .thenReturn(new SimpleTransactionStatus());
         when(mapper.supportsHnswIterativeScan()).thenReturn(true);
+        when(mapper.hasAtLeastCollectionVectors(eq("col"), eq(8192), any(OffsetDateTime.class))).thenReturn(true);
         var hit =
                 new KnowledgeChunkMapper.VectorHit(
                         "c1", "d1", "kb1", "body", "doc.md", "md", 0.12);
-        when(mapper.searchVectors(eq("col"), anyString(), eq(1), any(java.time.OffsetDateTime.class))).thenReturn(List.of(hit));
+        when(mapper.searchVectors(eq("col"), anyString(), eq(1), any(OffsetDateTime.class))).thenReturn(List.of(hit));
 
         var service = new PgKnowledgeVectorSearchService(mapper, props768(), txManager);
 
@@ -52,19 +53,39 @@ class PgKnowledgeVectorSearchServiceTest {
 
         verify(mapper, times(1)).supportsHnswIterativeScan();
         verify(mapper, times(2)).enableHnswIterativeScan();
-        verify(mapper, never()).hasAtLeastCollectionVectors(anyString(), anyInt(), any(OffsetDateTime.class));
-        verify(mapper, never()).searchVectorsExact(anyString(), anyString(), anyInt(), any(java.time.OffsetDateTime.class));
+        verify(mapper, times(2)).hasAtLeastCollectionVectors(eq("col"), eq(8192), any(OffsetDateTime.class));
+        verify(mapper, never()).hasAtLeastCollectionVectors(eq("col"), eq(80), any(OffsetDateTime.class));
+        verify(mapper, never()).searchVectorsExactInWindow(anyString(), anyString(), anyInt(), any(OffsetDateTime.class));
+        verify(mapper, never()).searchVectorsExact(anyString(), anyString(), anyInt(), any(OffsetDateTime.class));
     }
 
     @Test
-    void fallsBackToExactSearchWhenPostFilteringTruncatesDenseCollection() {
+    void selectiveWindowUsesExactCandidatesWithTheProbeTimestamp() {
         var mapper = mock(KnowledgeChunkMapper.class);
-        when(mapper.searchVectors(eq("col"), anyString(), eq(2), any(java.time.OffsetDateTime.class))).thenReturn(List.of());
-        when(mapper.hasAtLeastCollectionVectors(eq("col"), eq(80), any(OffsetDateTime.class))).thenReturn(true);
+        var asOf = OffsetDateTime.parse("2026-12-02T10:00:00Z");
+        var hit = new KnowledgeChunkMapper.VectorHit("c1", "d1", "kb1", "body", "doc.md", "md", 0.12);
+        when(mapper.searchVectorsExactInWindow(eq("col"), anyString(), eq(1), eq(asOf))).thenReturn(List.of(hit));
+
+        var service = new PgKnowledgeVectorSearchService(mapper, props768());
+
+        assertEquals(List.of("c1"), service.search("col", unitVector768(), 1, asOf).stream().map(Hit::chunkId).toList());
+        var order = inOrder(mapper);
+        order.verify(mapper).hasAtLeastCollectionVectors("col", 8192, asOf);
+        order.verify(mapper).searchVectorsExactInWindow(eq("col"), anyString(), eq(1), eq(asOf));
+        verifyNoMoreInteractions(mapper);
+    }
+
+    @Test
+    void fallsBackToExactSearchWhenNonIterativeAnnTruncatesBroadWindow() {
+        var mapper = mock(KnowledgeChunkMapper.class);
+        when(mapper.hasAtLeastCollectionVectors(eq("col"), eq(8192), any(OffsetDateTime.class))).thenReturn(true);
+        when(mapper.searchVectors(eq("col"), anyString(), eq(2), any(OffsetDateTime.class))).thenReturn(List.of());
+        when(mapper.hnswSearchBudget()).thenReturn(40);
+        when(mapper.hasAtLeastCollectionVectors(eq("col"), eq(40), any(OffsetDateTime.class))).thenReturn(true);
         var exactHit =
                 new KnowledgeChunkMapper.VectorHit(
                         "c201", "d2", "kb1", "valid chunk", "doc.md", "md", 0.25);
-        when(mapper.searchVectorsExact(eq("col"), anyString(), eq(2), any(java.time.OffsetDateTime.class)))
+        when(mapper.searchVectorsExact(eq("col"), anyString(), eq(2), any(OffsetDateTime.class)))
                 .thenReturn(List.of(exactHit));
 
         var service = new PgKnowledgeVectorSearchService(mapper, props768());
@@ -72,21 +93,24 @@ class PgKnowledgeVectorSearchServiceTest {
 
         assertEquals(1, hits.size());
         assertEquals("c201", hits.get(0).chunkId());
-        verify(mapper).searchVectorsExact(eq("col"), anyString(), eq(2), any(java.time.OffsetDateTime.class));
+        verify(mapper).searchVectorsExact(eq("col"), anyString(), eq(2), any(OffsetDateTime.class));
     }
 
     @Test
-    void stagedVectorsTriggerExactFallbackInSmallCollection() {
+    void stagedVectorsTriggerExactFallbackInSmallWindow() {
         var mapper = mock(KnowledgeChunkMapper.class);
-        when(mapper.searchVectors(eq("col"), anyString(), eq(1), any(java.time.OffsetDateTime.class))).thenReturn(List.of());
+        var asOf = OffsetDateTime.parse("2026-12-02T10:00:00Z");
+        when(mapper.searchVectorsExactInWindow(eq("col"), anyString(), eq(1), eq(asOf))).thenReturn(List.of());
         when(mapper.hasStagedCollectionVectors("col")).thenReturn(true);
         var oldHit = new KnowledgeChunkMapper.VectorHit(
                 "published", "doc", "kb", "previous source", "doc.md", "md", 0.25);
-        when(mapper.searchVectorsExact(eq("col"), anyString(), eq(1), any(java.time.OffsetDateTime.class))).thenReturn(List.of(oldHit));
+        when(mapper.searchVectorsExact(eq("col"), anyString(), eq(1), eq(asOf))).thenReturn(List.of(oldHit));
 
         var service = new PgKnowledgeVectorSearchService(mapper, props768());
 
-        assertEquals("published", service.search("col", unitVector768(), 1).get(0).chunkId());
+        assertEquals("published", service.search("col", unitVector768(), 1, asOf).get(0).chunkId());
+        verify(mapper).searchVectorsExact(eq("col"), anyString(), eq(1), eq(asOf));
+        verify(mapper, never()).hnswSearchBudget();
     }
 
     @Test
@@ -195,15 +219,29 @@ class PgKnowledgeVectorSearchServiceTest {
     }
 
     @Test
-    void smallCollectionBelowCandidateThresholdDoesNotTriggerExactScan() {
+    void unsaturatedSmallWindowReturnsAvailableHitsWithoutFullExactFallback() {
         var mapper = mock(KnowledgeChunkMapper.class);
-        when(mapper.searchVectors(eq("tiny"), anyString(), eq(5), any(java.time.OffsetDateTime.class))).thenReturn(List.of());
-        when(mapper.hasAtLeastCollectionVectors(eq("tiny"), eq(80), any(OffsetDateTime.class))).thenReturn(false);
+        var hit = new KnowledgeChunkMapper.VectorHit("c1", "d1", "kb1", "body", "doc.md", "md", 0.12);
+        when(mapper.searchVectorsExactInWindow(eq("tiny"), anyString(), eq(5), any(OffsetDateTime.class)))
+                .thenReturn(List.of(hit));
 
         var service = new PgKnowledgeVectorSearchService(mapper, props768());
         var hits = service.search("tiny", unitVector768(), 5);
 
-        assertTrue(hits.isEmpty());
-        verify(mapper, never()).searchVectorsExact(anyString(), anyString(), anyInt(), any(java.time.OffsetDateTime.class));
+        assertEquals(List.of("c1"), hits.stream().map(Hit::chunkId).toList());
+        verify(mapper, never()).searchVectorsExact(anyString(), anyString(), anyInt(), any(OffsetDateTime.class));
+    }
+
+    @Test
+    void saturatedExactCandidateWindowUsesFullExactFallback() {
+        var mapper = mock(KnowledgeChunkMapper.class);
+        var asOf = OffsetDateTime.parse("2026-12-02T10:00:00Z");
+        var hit = new KnowledgeChunkMapper.VectorHit("c81", "d1", "kb1", "body", "doc.md", "md", 0.12);
+        when(mapper.searchVectorsExactInWindow(eq("col"), anyString(), eq(1), eq(asOf))).thenReturn(List.of());
+        when(mapper.hasAtLeastCollectionVectors("col", 80, asOf)).thenReturn(true);
+        when(mapper.searchVectorsExact(eq("col"), anyString(), eq(1), eq(asOf))).thenReturn(List.of(hit));
+
+        var service = new PgKnowledgeVectorSearchService(mapper, props768());
+        assertEquals(List.of("c81"), service.search("col", unitVector768(), 1, asOf).stream().map(Hit::chunkId).toList());
     }
 }
