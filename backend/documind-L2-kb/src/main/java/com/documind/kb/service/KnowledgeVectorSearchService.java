@@ -28,6 +28,14 @@ public interface KnowledgeVectorSearchService {
     }
     List<Hit> searchKeywords(String collectionName, String question, int topK, OffsetDateTime asOf);
 
+    /** Sparse rank augmented with weighted synonym and vocabulary expansion terms. */
+    default List<Hit> searchKeywordsExpanded(
+            String collectionName, String question, Map<String, Double> extraTermWeights, int topK) {
+        return searchKeywordsExpanded(collectionName, question, extraTermWeights, topK, OffsetDateTime.now(ZoneOffset.UTC));
+    }
+    List<Hit> searchKeywordsExpanded(
+            String collectionName, String question, Map<String, Double> extraTermWeights, int topK, OffsetDateTime asOf);
+
     /** SAG2 multi-hop bridge-term expansion with seen-chunk exclusion and rank interleaving. */
     default List<Hit> expandByTerms(String collectionName, String question, List<ExpansionSeed> seeds,
                                     Set<String> excludedChunkIds, int termLimit, int candidateLimit) {

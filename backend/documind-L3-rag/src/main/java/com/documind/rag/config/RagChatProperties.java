@@ -54,6 +54,13 @@ public class RagChatProperties {
     @DecimalMin("0.0") @DecimalMax("1.0") private double mmrLambda = 0.70;
     /** SAG2 DPP 多样性开关（A/B 实验默认关闭以与基线 MMR 控制单一变量）。 */
     private boolean dppDiversityEnabled = false;
+    /** Table 2 同义词双向扩展与 Table 1 低置信度词表向量扩词兜底参数。 */
+    private boolean synonymExpansionEnabled = true;
+    private boolean termVectorExpansionEnabled = true;
+    @DecimalMin("0.5") @DecimalMax("0.99") private double termVectorMinSimilarity = 0.85;
+    @Min(1) @Max(20) private int termVectorMaxExpansions = 4;
+    /** 首轮精排 Top-1 分数低于该阈值（或空召回/候选过少）时触发 Table 1 词表向量扩词兜底；0 表示关闭。 */
+    @DecimalMin("0.0") @DecimalMax("1.0") private double termVectorFallbackThreshold = 0.45;
     /** SAG2 多跳桥接词扩展参数。 */
     private boolean multihopExpansionEnabled = true;
     @Min(0) @Max(2) private int multihopMaxHops = 1;
