@@ -30,6 +30,7 @@ import com.documind.repository.storage.config.RagStorageProperties;
 import com.documind.repository.storage.spi.ObjectStorageClient;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
+import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -39,7 +40,6 @@ import org.springframework.core.io.ClassPathResource;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
-import org.springframework.jdbc.datasource.init.ResourceDatabasePopulator;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import com.documind.kb.dao.mapper.RetrievalPatchMapper;
@@ -75,6 +75,10 @@ class MapperMigrationPostgresTest {
         String user = System.getenv().getOrDefault("DOCUMIND_TEST_DB_USER", "postgres");
         String password = System.getenv().getOrDefault("DOCUMIND_TEST_DB_PASSWORD", "postgres");
         admin = new JdbcTemplate(new DriverManagerDataSource(url, user, password));
+        // V11 checks public for this index, and V18 drops the unqualified name.
+        assertFalse(
+                admin.queryForObject("SELECT to_regclass('public.idx_chunk_bm25') IS NOT NULL", Boolean.class),
+                "The mapper migration fixture requires a database without a public BM25 index");
         admin.execute("CREATE SCHEMA " + schema);
         var source =
                 new DriverManagerDataSource(
@@ -85,24 +89,12 @@ class MapperMigrationPostgresTest {
                                 + ",public",
                         user,
                         password);
-        new ResourceDatabasePopulator(
-                        new ClassPathResource("db/migration/V1__baseline.sql"),
-                        new ClassPathResource("db/migration/V2__product_settings.sql"),
-                        new ClassPathResource("db/migration/V3__document_extraction.sql"),
-                        new ClassPathResource("db/migration/V4__parser_engine_registry.sql"),
-                        new ClassPathResource(
-                                "db/migration/V5__resource_catalog_and_chat_attachments.sql"),
-                        new ClassPathResource("db/migration/V6__document_processing_and_image_enrichment.sql"),
-                        new ClassPathResource("db/migration/V7__adaptive_chunking_and_retrieval_context.sql"),
-                        new ClassPathResource("db/migration/V8__canonical_chunk_context_body.sql"),
-                        new ClassPathResource("db/migration/V9__post_chunk_workflow.sql"),
-                        new ClassPathResource("db/migration/V10__sag2_lexical_search_upgrade.sql"),
-                        new ClassPathResource("db/migration/V13__knowledge_data_sources.sql"),
-                        new ClassPathResource("db/migration/V14__search_feedback_index.sql"),
-                        new ClassPathResource("db/migration/V15__document_serving_version_and_p0_governance.sql"),
-                        new ClassPathResource("db/migration/V16__document_governance_metadata.sql"),
-                        new ClassPathResource("db/migration/V17__config_fingerprints_and_reconciliation.sql"))
-                .execute(source);
+        Flyway.configure()
+                .dataSource(source)
+                .defaultSchema(schema)
+                .locations("classpath:db/migration")
+                .load()
+                .migrate();
         jdbc = new JdbcTemplate(source);
         transactions = new DataSourceTransactionManager(source);
         var factory = new MybatisSqlSessionFactoryBean();

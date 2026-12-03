@@ -60,6 +60,8 @@ import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.*;
 
+import static com.documind.kb.service.impl.DocumentSupersession.isPublishedActive;
+
 /**
  * 知识库文档服务实现
  */
@@ -258,13 +260,14 @@ public class KnowledgeDocumentServiceImpl implements KnowledgeDocumentService {
         validateReprocessStage(stage);
         var base = knowledgeBaseMapper.selectById(kbId);
         Assert.notNull(base, () -> new ClientException("知识库不存在"));
+        String knownSignature = knownEmbeddingSignature(base);
         return documentMapper.selectList(new LambdaQueryWrapper<KnowledgeDocumentDO>()
                         .eq(KnowledgeDocumentDO::getKbId, kbId).eq(KnowledgeDocumentDO::getEnabled, 1)
                         .eq(KnowledgeDocumentDO::getLifecycleStatus, "active")
                         .gt(KnowledgeDocumentDO::getPublishedParseVersion, 0)
                         .orderByAsc(KnowledgeDocumentDO::getId))
                 .stream().map(doc -> new StaleDocument(doc.getId(), doc.getDocName(),
-                        fingerprints.target(doc, base, null).staleStage(doc)))
+                        fingerprints.target(doc, base, null).staleStage(doc, knownSignature)))
                 .filter(doc -> doc.stage() != null && (stage == null || stage.equals(doc.stage())))
                 .toList();
     }
@@ -278,8 +281,7 @@ public class KnowledgeDocumentServiceImpl implements KnowledgeDocumentService {
         var base = knowledgeBaseMapper.selectById(doc.getKbId());
         Assert.notNull(base, () -> new ClientException("知识库不存在"));
         requireReady(base);
-        fingerprints.requireSameEmbeddingModel(doc, base);
-        String stale = fingerprints.target(doc, base, null).staleStage(doc);
+        String stale = reprocessStaleStage(doc, base);
         if (stage == null && stale == null) throw new ClientException("文档配置已是最新，请指定需要重跑的阶段");
         if (stage != null && stale != null && REPROCESS_STAGES.indexOf(stage) > REPROCESS_STAGES.indexOf(stale))
             throw new ClientException("文档需要从 " + stale + " 阶段开始重跑");
@@ -290,13 +292,23 @@ public class KnowledgeDocumentServiceImpl implements KnowledgeDocumentService {
         return new ReprocessTask(event.getTaskId(), event.getReprocessStage());
     }
 
-    private static void validateReprocessStage(String stage) {
-        if (stage != null && !REPROCESS_STAGES.contains(stage)) throw new ClientException("阶段必须为 parse、chunk 或 index");
+    private String reprocessStaleStage(KnowledgeDocumentDO document, KnowledgeBaseDO base) {
+        fingerprints.requireSameEmbeddingModel(document, base);
+        var target = fingerprints.target(document, base, null);
+        String knownSignature = knownEmbeddingSignature(base);
+        if (knownSignature != null && !knownSignature.equals(target.embeddingSignature())) {
+            throw new ClientException("知识库已有不同 Embedding 模型配置生成的向量，请恢复原配置或使用新的知识库");
+        }
+        return target.staleStage(document);
     }
 
-    private static boolean isPublishedActive(KnowledgeDocumentDO doc) {
-        return "active".equals(doc.getLifecycleStatus()) && Integer.valueOf(1).equals(doc.getEnabled())
-                && doc.getPublishedParseVersion() != null && doc.getPublishedParseVersion() > 0;
+    private String knownEmbeddingSignature(KnowledgeBaseDO base) {
+        return Boolean.FALSE.equals(base.getVectorEnabled()) ? null
+                : vectorStoreService.knownModelSignature(base.getCollectionName());
+    }
+
+    private static void validateReprocessStage(String stage) {
+        if (stage != null && !REPROCESS_STAGES.contains(stage)) throw new ClientException("阶段必须为 parse、chunk 或 index");
     }
 
     @Override
@@ -349,8 +361,7 @@ public class KnowledgeDocumentServiceImpl implements KnowledgeDocumentService {
             KnowledgeDocumentExtractionService.View reusable = null;
             if (stage != null) {
                 if (!isPublishedActive(documentDO)) throw new ClientException("文档已失效，不能定向重跑");
-                fingerprints.requireSameEmbeddingModel(documentDO, kbDO);
-                String stale = fingerprints.target(documentDO, kbDO, null).staleStage(documentDO);
+                String stale = reprocessStaleStage(documentDO, kbDO);
                 if (stale != null && REPROCESS_STAGES.indexOf(stale) < REPROCESS_STAGES.indexOf(stage)) stage = stale;
                 if (!"parse".equals(stage)) {
                     reusable = extractionService.publishedExtraction(documentDO);
@@ -604,10 +615,12 @@ public class KnowledgeDocumentServiceImpl implements KnowledgeDocumentService {
             throw new ClientException("生效开始时间必须早于结束时间");
         if (docId.equals(supersedes)) throw new ClientException("文档不能取代自身");
 
-        // Lock both document rows in id order, shared with concurrent governance edits.
+        documentMapper.lockGovernance(docId);
+        // Include the prior predecessor so switching or removing a scheduled relation can release its cutoff.
         var ids = supersedes == null ? List.of(docId) : List.of(docId, supersedes);
         var locked = documentMapper.selectList(new LambdaQueryWrapper<KnowledgeDocumentDO>()
-                .in(KnowledgeDocumentDO::getId, ids)
+                .and(rows -> rows.in(KnowledgeDocumentDO::getId, ids).or().apply(
+                        "id = (SELECT supersedes_doc_id FROM t_knowledge_document WHERE id = {0} AND deleted = 0)", docId))
                 .orderByAsc(KnowledgeDocumentDO::getId)
                 .last("FOR UPDATE"));
         var document = locked.stream().filter(row -> docId.equals(row.getId())).findFirst()
@@ -616,6 +629,7 @@ public class KnowledgeDocumentServiceImpl implements KnowledgeDocumentService {
         if (supersedes != null && (replaced == null || !document.getKbId().equals(replaced.getKbId())))
             throw new ClientException("被取代文档必须存在于同一知识库");
 
+        if (family == null && replaced != null) family = DocumentSupersession.familyOf(replaced);
         var after = BeanUtil.copyProperties(document, KnowledgeDocumentDO.class);
         after.setDocFamilyId(family == null ? docId : family);
         after.setVersionLabel(version);
@@ -624,9 +638,32 @@ public class KnowledgeDocumentServiceImpl implements KnowledgeDocumentService {
         after.setEffectiveFrom(request.effectiveFrom());
         after.setEffectiveTo(request.effectiveTo());
         after.setAuthorityTier(tier);
+        if ("archived".equals(status)) after.setMissingSince(null);
+
         String operator = UserContext.getUsername();
         var now = OffsetDateTime.now(ZoneOffset.UTC);
-        if (replaced != null) DocumentSupersession.validateSuccessor(after, now);
+        boolean changedRelation = !Objects.equals(document.getSupersedesDocId(), supersedes);
+        // Completed handoffs keep their historical relation and do not retire the same predecessor again.
+        boolean handoff = replaced != null && (changedRelation || "active".equals(replaced.getLifecycleStatus()));
+        if (replaced != null) {
+            DocumentSupersession.validateSuccessor(after, now);
+            if (handoff) DocumentSupersession.validatePredecessor(replaced, after);
+            else if (!after.getDocFamilyId().equals(DocumentSupersession.familyOf(replaced)))
+                throw new ClientException("文档家族必须和被取代文档一致");
+            if (changedRelation && documentMapper.predecessorChainContains(supersedes, docId))
+                throw new ClientException("文档的替代关系不能形成循环");
+        }
+        if (!DocumentSupersession.familyOf(document).equals(after.getDocFamilyId())
+                && documentMapper.exists(new LambdaQueryWrapper<KnowledgeDocumentDO>()
+                        .eq(KnowledgeDocumentDO::getKbId, document.getKbId())
+                        .eq(KnowledgeDocumentDO::getSupersedesDocId, docId)
+                        .and(rows -> rows.ne(KnowledgeDocumentDO::getDocFamilyId, after.getDocFamilyId())
+                                .or().isNull(KnowledgeDocumentDO::getDocFamilyId))))
+            throw new ClientException("文档家族必须和已关联的替代文档一致");
+
+        boolean published = DocumentSupersession.isPublished(document);
+        if (handoff && published && (!hasServingChunks(document) || !hasServingChunks(replaced)))
+            throw new ClientException("替代文档和被取代文档都必须有已发布的可检索分块");
         Date updated = Date.from(now.toInstant());
         documentMapper.update(new LambdaUpdateWrapper<KnowledgeDocumentDO>()
                 .eq(KnowledgeDocumentDO::getId, docId)
@@ -637,15 +674,27 @@ public class KnowledgeDocumentServiceImpl implements KnowledgeDocumentService {
                 .set(KnowledgeDocumentDO::getEffectiveFrom, after.getEffectiveFrom())
                 .set(KnowledgeDocumentDO::getEffectiveTo, after.getEffectiveTo())
                 .set(KnowledgeDocumentDO::getAuthorityTier, after.getAuthorityTier())
+                .set("archived".equals(status), KnowledgeDocumentDO::getMissingSince, null)
                 .set(KnowledgeDocumentDO::getUpdatedBy, operator)
                 .set(KnowledgeDocumentDO::getUpdateTime, updated));
-        if (document.getPublishedParseVersion() != null && document.getPublishedParseVersion() > 0
-                && replaced != null && "active".equals(replaced.getLifecycleStatus())) {
-            DocumentSupersession.handoff(documentMapper, replaced, after, operator, now);
+        if (published) {
+            var oldPredecessor = locked.stream().filter(row -> row.getId().equals(document.getSupersedesDocId()))
+                    .findFirst().orElse(null);
+            DocumentSupersession.releaseScheduledCutoff(documentMapper, oldPredecessor, document, after, operator, now);
+            if (handoff) DocumentSupersession.handoff(documentMapper, replaced, after, operator, now);
         }
         audit.put(docId, document, after);
         var base = knowledgeBaseMapper.selectById(document.getKbId());
         if (base != null) events.publishEvent(new DocumentGovernanceChanged(base.getCollectionName()));
+    }
+
+    private boolean hasServingChunks(KnowledgeDocumentDO document) {
+        return knowledgeChunkMapper.exists(new LambdaQueryWrapper<KnowledgeChunkDO>()
+                .eq(KnowledgeChunkDO::getDocId, document.getId())
+                .eq(KnowledgeChunkDO::getParseVersion, document.getPublishedParseVersion())
+                .eq(KnowledgeChunkDO::getPublished, true)
+                .eq(KnowledgeChunkDO::getEnabled, 1)
+                .ne(KnowledgeChunkDO::getChunkType, "parent_text"));
     }
 
     private static String governanceText(String value) {

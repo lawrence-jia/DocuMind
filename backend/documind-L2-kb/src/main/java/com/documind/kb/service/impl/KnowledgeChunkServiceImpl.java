@@ -151,7 +151,7 @@ public class KnowledgeChunkServiceImpl implements KnowledgeChunkService {
                 .deleted(0).build();
         fillContentStats(draft);
         // 第二阶段：模型调用没有数据库事务；失败时还没写任何业务数据。
-        VectorChunk prepared = embed(before, List.of(draft)).get(0);
+        VectorChunk prepared = embed(before, draft);
 
         // 第三阶段：从这里才开始数据库写事务，异常会阻止 execute 返回结果。
         return transaction().execute(status -> {
@@ -178,7 +178,7 @@ public class KnowledgeChunkServiceImpl implements KnowledgeChunkService {
             // 使用最终序号重新组装元数据，复用刚才算好的向量数组。
             // 此处采用 INSERT；主键冲突直接失败，不能覆盖已存在的分块索引。
             if(!Boolean.FALSE.equals(current.kb().getVectorEnabled()))vectorStoreService.indexDocumentChunks(current.kb().getCollectionName(), docId,
-                    List.of(vector(draft, current.document(), prepared.embedding())));
+                    List.of(vector(draft, current.document(), prepared)));
             // SQL 原子递增，避免先读计数再写回造成丢失更新；兼容历史 NULL 计数。
             requireUpdated(documentMapper.update(Wrappers.lambdaUpdate(KnowledgeDocumentDO.class)
                     .eq(KnowledgeDocumentDO::getId, docId)
@@ -211,7 +211,7 @@ public class KnowledgeChunkServiceImpl implements KnowledgeChunkService {
         fillContentStats(draft);
         // 正文和向量始终同步；是否启用不影响索引新鲜度，只影响检索能否返回这个块。
         // 模型不可用时编辑失败且原数据保留，不能先保存正文再假装索引已更新。
-        VectorChunk prepared = embed(before, List.of(draft)).get(0);
+        VectorChunk prepared = embed(before, draft);
         transaction().executeWithoutResult(status -> {
             Context current = recheckContext(before);
             // 重新读取并锁定当前块：如果模型计算期间正文、启停状态等变了，拒绝旧结果。
@@ -225,7 +225,7 @@ public class KnowledgeChunkServiceImpl implements KnowledgeChunkService {
             requireUpdated(chunkMapper.updateById(row));
             audit.put(chunkId, snapshot, row);
             if(!Boolean.FALSE.equals(current.kb().getVectorEnabled()))vectorStoreService.updateChunk(current.kb().getCollectionName(), docId,
-                    vector(row, current.document(), prepared.embedding()));
+                    vector(row, current.document(), prepared));
         });
     }
 
@@ -358,6 +358,7 @@ public class KnowledgeChunkServiceImpl implements KnowledgeChunkService {
                 || !Objects.equals(current.document().getStatus(), before.document().getStatus())
                 || !Objects.equals(current.document().getUpdateTime(), before.document().getUpdateTime())
                 || !Objects.equals(current.kb().getEmbeddingModel(), before.kb().getEmbeddingModel())
+                || Boolean.FALSE.equals(current.kb().getVectorEnabled()) != Boolean.FALSE.equals(before.kb().getVectorEnabled())
                 || !Objects.equals(current.kb().getCollectionName(), before.kb().getCollectionName())) {
             throw new ClientException("文档或模型配置已变化，请刷新后重试");
         }
@@ -405,19 +406,20 @@ public class KnowledgeChunkServiceImpl implements KnowledgeChunkService {
      * ChunkEmbeddingService 负责结果条数及维度校验，本方法不执行数据库写入。
      * embeddingText 统一使用文档标题、ContextHeader 与原文；向量表的 content 始终保留原文。
      */
-    private List<VectorChunk> embed(Context context, List<KnowledgeChunkDO> rows) {
-        rows.forEach(row -> row.buildIndexContent(context.document().getDocName()));
-        List<ChunkEmbeddingService.ChunkItem> items = rows.stream()
-                .map(row -> new ChunkEmbeddingService.ChunkItem(row.getId(), row.getChunkIndex(),
-                        row.getContent(), metadata(row, context.document()),row.embeddingContent())).toList();
-        if(Boolean.FALSE.equals(context.kb().getVectorEnabled()))return rows.stream().map(c->vector(c,context.document(),null)).toList();
-        return chunkEmbeddingService.embedChunks(items, context.kb().getEmbeddingModel(),
-                ragVectorProperties.getDimension());
+    private VectorChunk embed(Context context, KnowledgeChunkDO row) {
+        row.buildIndexContent(context.document().getDocName());
+        if (Boolean.FALSE.equals(context.kb().getVectorEnabled())) return null;
+        var item = new ChunkEmbeddingService.ChunkItem(row.getId(), row.getChunkIndex(), row.getContent(),
+                metadata(row, context.document()), row.embeddingContent());
+        return chunkEmbeddingService.embedChunks(List.of(item), context.kb().getEmbeddingModel(),
+                ragVectorProperties.getDimension()).get(0);
     }
 
-    /** 以写入时的正文、最终序号和文档信息组装索引，复用已算向量，不再请求模型。 */
-    private VectorChunk vector(KnowledgeChunkDO row, KnowledgeDocumentDO doc, float[] embedding) {
-        return new VectorChunk(row.getId(), row.getChunkIndex(), row.getContent(), metadata(row, doc), embedding);
+    /** 以写入时的正文和序号更新索引元数据，保留向量所属的模型空间。 */
+    private VectorChunk vector(KnowledgeChunkDO row, KnowledgeDocumentDO doc, VectorChunk prepared) {
+        Map<String, Object> meta = new LinkedHashMap<>(prepared.metadata());
+        meta.putAll(metadata(row, doc));
+        return new VectorChunk(row.getId(), row.getChunkIndex(), row.getContent(), meta, prepared.embedding());
     }
 
     /**

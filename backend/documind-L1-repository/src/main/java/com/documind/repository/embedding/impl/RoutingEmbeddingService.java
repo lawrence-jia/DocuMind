@@ -25,6 +25,11 @@ public class RoutingEmbeddingService implements EmbeddingService {
         this.modelSlots = new Semaphore(properties.getEmbeddingMaxConcurrent());
     }
     @Override
+    public String modelSignature(String modelId) {
+        return models.configuredSignature(modelId);
+    }
+
+    @Override
     public List<Float> embed(String text, String modelId) {
         return embedBatch(java.util.Collections.singletonList(text), modelId).get(0);
     }

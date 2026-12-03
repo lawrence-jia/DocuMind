@@ -8,6 +8,7 @@ import org.springframework.stereotype.Service;
 
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -35,6 +36,7 @@ public class ChunkEmbeddingService {
             return Collections.emptyList();
         }
 
+        String modelSignature = embeddingService.modelSignature(embeddingModel);
         List<String> texts = chunkItems.stream().map(item->item.embeddingText()==null?item.content():item.embeddingText()).toList();
         List<List<Float>> vectors = embeddingService.embedBatch(texts, embeddingModel);
 
@@ -63,11 +65,16 @@ public class ChunkEmbeddingService {
                 embeddingArray[j] = value;
             }
 
+            Map<String, Object> metadata = item.metadata() != null ? item.metadata() : Map.of();
+            if (modelSignature != null) {
+                metadata = new LinkedHashMap<>(metadata);
+                metadata.put("embedding_model_signature", modelSignature);
+            }
             result.add(VectorChunk.builder()
                     .chunkId(item.chunkId())
                     .index(item.index())
                     .content(item.content())
-                    .metadata(item.metadata() != null ? item.metadata() : Map.of())
+                    .metadata(metadata)
                     .embedding(embeddingArray)
                     .build());
         }

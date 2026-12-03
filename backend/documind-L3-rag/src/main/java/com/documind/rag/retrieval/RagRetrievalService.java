@@ -656,18 +656,31 @@ public class RagRetrievalService {
                         .filter(item -> item.content() != null && !item.content().isBlank())
                         .toList();
         boolean retry = allowRetry && selected.size() < resultLimit
-                && hasPublicationDrift(scopes, collapsed, current, asOf, cancelled);
+                && hasPublicationDrift(scopes, scored, current, asOf, cancelled);
         return new RetrievalPass(selected, retry);
     }
 
+    private record Publication(String kbId, String docId, long version) {}
+
     private boolean hasPublicationDrift(Map<String, KnowledgeBaseCatalog.Scope> scopes, List<ScoredEvidence> ranked,
             List<ScoredEvidence> current, OffsetDateTime asOf, BooleanSupplier cancelled) {
-        var retained = new HashSet<>(current);
+        var checked = new HashSet<Publication>();
+        for (var item : current) {
+            if (item.evidence() instanceof RagEvidence.Vector evidence
+                    && evidence.hit().publishedParseVersion() != null) {
+                var hit = evidence.hit();
+                checked.add(new Publication(hit.kbId(), hit.docId(), hit.publishedParseVersion()));
+            }
+        }
+        // Expansion can discard a seed whose chunks were retired. Check the original ranked hits.
         var rejected = new LinkedHashMap<String, List<KnowledgeVectorSearchService.Hit>>();
         for (var item : ranked) {
-            var hit = ((RagEvidence.Vector) item.evidence()).hit();
-            if (hit.publishedParseVersion() != null && !retained.contains(item)) {
-                rejected.computeIfAbsent(hit.kbId(), key -> new ArrayList<>()).add(hit);
+            if (item.evidence() instanceof RagEvidence.Vector evidence
+                    && evidence.hit().publishedParseVersion() != null) {
+                var hit = evidence.hit();
+                if (checked.add(new Publication(hit.kbId(), hit.docId(), hit.publishedParseVersion()))) {
+                    rejected.computeIfAbsent(hit.kbId(), key -> new ArrayList<>()).add(hit);
+                }
             }
         }
         for (var entry : rejected.entrySet()) {

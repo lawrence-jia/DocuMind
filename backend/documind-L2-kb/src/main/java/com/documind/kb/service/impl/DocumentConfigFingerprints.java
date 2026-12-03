@@ -30,11 +30,22 @@ public class DocumentConfigFingerprints {
     private final KnowledgeBaseMapper bases;
     private final EmbeddingModelRegistry models;
 
-    record Snapshot(String parse, String chunk, String index, String config) {
+    record Snapshot(String parse, String chunk, String index, String config, String legacyIndex,
+                    String embeddingSignature) {
+        Snapshot(String parse, String chunk, String index, String config) {
+            this(parse, chunk, index, config, null, null);
+        }
+
         String staleStage(KnowledgeDocumentDO document) {
+            return staleStage(document, null);
+        }
+
+        String staleStage(KnowledgeDocumentDO document, String knownSignature) {
             if (!parse.equals(document.getParseFingerprint())) return "parse";
             if (!chunk.equals(document.getChunkFingerprint())) return "chunk";
-            if (!index.equals(document.getIndexFingerprint())) return "index";
+            if (knownSignature != null && !knownSignature.equals(embeddingSignature)) return "index";
+            if (!index.equals(document.getIndexFingerprint())
+                    && (legacyIndex == null || !legacyIndex.equals(document.getIndexFingerprint()))) return "index";
             return null;
         }
     }
@@ -47,10 +58,18 @@ public class DocumentConfigFingerprints {
         var indexSettings = new LinkedHashMap<String, Object>(chunkSettings);
         indexSettings.put("documentName", document.getDocName());
         indexSettings.put("embeddingModel", base.getEmbeddingModel());
+        String embeddingSignature = embeddingSignature(base);
         indexSettings.put("vectorEnabled", policy.vector(base));
         indexSettings.put("keywordEnabled", policy.keyword(base));
         indexSettings.put("enrichmentConfig",
                 json.convertValue(policy.enrichment(base), new TypeReference<Map<String, Object>>() {}));
+        String legacyIndex = null;
+        if (embeddingSignature != null) {
+            if (document.getIndexFingerprint() != null && !read(document.getPublishedConfig()).has("embeddingModelSignature")) {
+                legacyIndex = SecureUtil.sha256(encode(indexSettings));
+            }
+            indexSettings.put("embeddingModelSignature", embeddingSignature);
+        }
 
         var config = new LinkedHashMap<>(indexSettings);
         config.put("sourceKey", parse.sourceKey());
@@ -61,17 +80,25 @@ public class DocumentConfigFingerprints {
         config.put("deferImageOcr", parse.deferImageOcr());
         config.put("extractionId", extractionId);
         return new Snapshot(parse.fingerprint(), SecureUtil.sha256(encode(chunkSettings)),
-                SecureUtil.sha256(encode(indexSettings)), encode(config));
+                SecureUtil.sha256(encode(indexSettings)), encode(config), legacyIndex, embeddingSignature);
     }
 
     void requireSameEmbeddingModel(KnowledgeDocumentDO document, KnowledgeBaseDO base) {
-        String publishedModel = read(document.getPublishedConfig()).path("embeddingModel").asText(null);
+        JsonNode published = read(document.getPublishedConfig());
+        String publishedModel = published.path("embeddingModel").asText(null);
+        String publishedSignature = published.path("embeddingModelSignature").asText(null);
         String targetModel = base.getEmbeddingModel();
-        if (publishedModel != null && !Objects.equals(publishedModel, targetModel)
-                && bases.hasIndexedData(base.getId(), base.getCollectionName())
-                && (targetModel == null || !models.matches(publishedModel, models.resolve(targetModel).candidate()))) {
+        boolean changedModel = publishedModel != null && !Objects.equals(publishedModel, targetModel);
+        boolean changedSignature = publishedSignature != null && policy.vector(base)
+                && !Objects.equals(publishedSignature, embeddingSignature(base));
+        if ((changedModel || changedSignature) && bases.hasIndexedData(base.getId(), base.getCollectionName())
+                && (changedSignature || targetModel == null || !models.matches(publishedModel, models.resolve(targetModel).candidate()))) {
             throw new ClientException("知识库已有分块/向量，不能更换 Embedding 模型");
         }
+    }
+
+    private String embeddingSignature(KnowledgeBaseDO base) {
+        return policy.vector(base) ? models.configuredSignature(base.getEmbeddingModel()) : null;
     }
 
     private JsonNode read(String value) {

@@ -3,6 +3,7 @@ package com.documind.repository.vector.pg;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.documind.repository.vector.VectorStoreService;
 import com.documind.repository.vector.model.VectorChunk;
+import com.documind.foundation.exceptions.ClientException;
 import com.documind.foundation.exceptions.ServiceException;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -33,6 +34,24 @@ public class PgVectorStoreService implements VectorStoreService {
     private final JdbcTemplate jdbcTemplate;
     private final ObjectMapper objectMapper;
 
+    @Override
+    public String knownModelSignature(String collectionName) {
+        return jdbcTemplate.query("""
+                SELECT metadata->>'embedding_model_signature' FROM t_knowledge_vector
+                WHERE collection_name = ? AND metadata ?? 'embedding_model_signature'
+                LIMIT 1
+                """, rs -> rs.next() ? rs.getString(1) : null, collectionName);
+    }
+
+    private void requireCompatibleModel(String collectionName, VectorChunk chunk) {
+        Object signature = chunk.metadata().get("embedding_model_signature");
+        if (signature == null) return;
+        String known = knownModelSignature(collectionName);
+        if (known != null && !known.equals(signature)) {
+            throw new ClientException("知识库已有不同 Embedding 模型配置生成的向量，请恢复原配置或使用新的知识库");
+        }
+    }
+
     /**
      * 【业务流程: 批量向量数据持久化】
      * 采用底层 JdbcTemplate 进行 BatchUpdate 批处理，
@@ -44,6 +63,7 @@ public class PgVectorStoreService implements VectorStoreService {
             return;
         }
 
+        requireCompatibleModel(collectionName, chunks.get(0));
         // ?::jsonb / ?::vector 是 PostgreSQL 的显式类型转换。
         // 参数使用 PreparedStatement 绑定，不把正文、元数据或向量直接拼进 SQL。
         jdbcTemplate.batchUpdate(
@@ -110,6 +130,7 @@ public class PgVectorStoreService implements VectorStoreService {
      */
     @Override
     public void updateChunk(String collectionName, String docId, VectorChunk chunk) {
+        requireCompatibleModel(collectionName, chunk);
         int updated = jdbcTemplate.update(
                 "INSERT INTO t_knowledge_vector (id, collection_name, content, metadata, embedding) " +
                         "VALUES (?, ?, ?, ?::jsonb, ?::vector) " +

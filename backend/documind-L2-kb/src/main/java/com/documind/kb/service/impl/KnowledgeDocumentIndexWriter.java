@@ -64,7 +64,7 @@ public class KnowledgeDocumentIndexWriter {
             if (policy.vector(kb)
                     && (kb.getEmbeddingModel() == null || kb.getEmbeddingModel().isBlank()))
                 throw new IllegalStateException("向量索引已开启，但未配置 Embedding 模型");
-            String modelSignature = policy.vector(kb) ? modelSignature(kb.getEmbeddingModel()) : null;
+            String modelSignature = policy.vector(kb) ? models.resolve(kb.getEmbeddingModel()).signature() : null;
             stages.record(task, stage, "done", Map.of("chunks", rows.size()), null);
             stage = "chunking";
             stages.record(task, stage, "running", Map.of("chunks_planned", rows.size()), null);
@@ -245,15 +245,7 @@ public class KnowledgeDocumentIndexWriter {
             throw new ClientException("文档已失效，重跑结果未发布");
         if (previousVersion == 0 && current.getSupersedesDocId() != null) {
             if (!validatedSuccessor) DocumentSupersession.validateSuccessor(current, now);
-            if (predecessor == null || !doc.getKbId().equals(predecessor.getKbId())
-                    || !"active".equals(predecessor.getLifecycleStatus())
-                    || !Integer.valueOf(1).equals(predecessor.getEnabled())
-                    || predecessor.getPublishedParseVersion() == null || predecessor.getPublishedParseVersion() <= 0
-                    || !Objects.equals(current.getSupersedesDocId(), predecessor.getId())
-                    || !Objects.equals(current.getDocFamilyId(),
-                            Objects.requireNonNullElse(predecessor.getDocFamilyId(), predecessor.getId()))) {
-                throw new ClientException("被取代文档的状态或家族已变化，新版本未发布");
-            }
+            DocumentSupersession.validatePredecessor(predecessor, current);
             DocumentSupersession.handoff(documentMapper, predecessor, current, current.getUpdatedBy(), now);
         }
         jdbc.update(
@@ -321,13 +313,6 @@ public class KnowledgeDocumentIndexWriter {
             postprocessing.plan(doc, task);
         }
         events.publishEvent(new KnowledgeDocumentServiceImpl.DocumentGovernanceChanged(kb.getCollectionName()));
-    }
-
-    private String modelSignature(String model) {
-        var resolved = models.resolve(model);
-        // Configuration IDs can continue to exist after the provider, model or deployment changes.
-        return SecureUtil.sha256(stages.encode(List.of(
-                resolved.client().provider(), resolved.candidate().getModel(), resolved.candidate().getUrl())));
     }
 
     private Map<String, String> previousVectorSources(

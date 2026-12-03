@@ -39,9 +39,8 @@ public class KnowledgeDataSourceReconciliation {
                 .and(status -> {
                     status.eq(KnowledgeDocumentDO::getLifecycleStatus, "active");
                     if (rolling) status.isNotNull(KnowledgeDocumentDO::getMissingSince);
-                    if (rolling && !discovered.isEmpty()) {
-                        // Recover older automatic feed archives when the item appears again.
-                        status.or(legacy -> legacy.eq(KnowledgeDocumentDO::getLifecycleStatus, "archived")
+                    if (!withdrawn && !discovered.isEmpty()) {
+                        status.or(automatic -> automatic.eq(KnowledgeDocumentDO::getLifecycleStatus, "archived")
                                 .eq(KnowledgeDocumentDO::getUpdatedBy, "system")
                                 .isNotNull(KnowledgeDocumentDO::getMissingSince)
                                 .in(KnowledgeDocumentDO::getSourceLocation, discovered));
@@ -60,7 +59,7 @@ public class KnowledgeDataSourceReconciliation {
                     .eq(KnowledgeDocumentDO::getId, row.getId())
                     .set(KnowledgeDocumentDO::getMissingSince, seen || rolling ? null : missing == null ? now : missing)
                     .set(KnowledgeDocumentDO::getUpdateTime, Date.from(now.toInstant()));
-            if (rolling && "archived".equals(row.getLifecycleStatus())) {
+            if (seen && "archived".equals(row.getLifecycleStatus())) {
                 update.set(KnowledgeDocumentDO::getLifecycleStatus, "active");
                 changedLifecycle = true;
             } else if (!rolling && confirm) {

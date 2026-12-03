@@ -86,9 +86,10 @@ class KnowledgeDocumentChunkingTest {
     @Test void governanceUpdateSupersedesInPlaceWithoutChunkingOrEmbedding() {
         var target = document("{}");
         target.setPublishedParseVersion(9L);
-        var predecessor = KnowledgeDocumentDO.builder().id("previous").kbId("kb")
+        var predecessor = KnowledgeDocumentDO.builder().id("previous").kbId("kb").docFamilyId("family")
                 .enabled(1).lifecycleStatus("active").publishedParseVersion(3L).build();
         when(documentMapper.selectList(any())).thenReturn(List.of(target, predecessor));
+        when(knowledgeChunkMapper.exists(any())).thenReturn(true);
         knowledgeBaseExists();
         var from = java.time.OffsetDateTime.now().minusHours(1);
 
@@ -136,6 +137,7 @@ class KnowledgeDocumentChunkingTest {
                 .enabled(1).lifecycleStatus("active").publishedParseVersion(3L)
                 .effectiveTo(shorten ? null : handoff.minusDays(1)).build();
         when(documentMapper.selectList(any())).thenReturn(List.of(target, predecessor));
+        when(knowledgeChunkMapper.exists(any())).thenReturn(true);
         knowledgeBaseExists();
 
         documents.updateGovernance("doc", new KnowledgeDocumentGovernanceRequest(

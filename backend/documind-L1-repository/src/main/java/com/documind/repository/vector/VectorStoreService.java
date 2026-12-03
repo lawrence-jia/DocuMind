@@ -8,6 +8,9 @@ import java.util.List;
  * 向量存储服务接口（数据平面）
  */
 public interface VectorStoreService {
+    /** 返回集合中已有向量的模型空间；历史向量可能未记录签名。 */
+    String knownModelSignature(String collectionName);
+
 
     /**
      * 批量建立文档分块的向量索引
