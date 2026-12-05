@@ -132,8 +132,9 @@ class RagFrameworkWebTest {
             public void cancel() {}
         });
         when(terms.normalize("Explain this")).thenReturn("normalized question");
-        when(rewrite.rewrite(eq("normalized question"), anyList(), eq("test-model"), any()))
-                .thenReturn(List.of("rephrased question"));
+        when(rewrite.understand(eq("normalized question"), anyList(), anyBoolean(), eq("test-model"), any()))
+                .thenReturn(new QueryRewriteService.RewriteResult(
+                        QueryRewriteService.QueryIntent.KB_SEARCH, List.of("rephrased question")));
         when(retrieval.retrieveRouted(eq(expectedTargets), any())).thenReturn(List.of());
         var scheduler = java.util.concurrent.Executors.newSingleThreadScheduledExecutor();
         try {

@@ -37,7 +37,14 @@ public class RagChatProperties {
 
     private boolean retrievalDiagnosticsEnabled;
     private boolean queryRewriteEnabled = true;
+    /** 是否在查询改写阶段顺带执行前置意图分流（零额外模型调用）。 */
+    private boolean intentRoutingEnabled = true;
+    /** 空召回兜底策略：FIXED 返回固定文案，MODEL 由大模型生成温和拒答与建议。 */
+    @NotNull private FallbackStrategy fallbackStrategy = FallbackStrategy.FIXED;
+    @NotBlank private String fallbackFixedMessage = "知识库暂无足够依据回答这个问题，请尝试补充资料或调整问题。";
     private boolean summaryEnabled = true;
+
+    public enum FallbackStrategy { FIXED, MODEL }
     /** WeKnora 加权 RRF 融合参数（默认 k=60，向量权重 0.7，关键词权重 0.3）。 */
     @Min(1) @Max(1000) private int rrfK = 60;
     @DecimalMin("0.0") @DecimalMax("10.0") private double rrfVectorWeight = 0.7;

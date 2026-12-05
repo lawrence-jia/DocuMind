@@ -291,15 +291,46 @@ public class RagChatService {
                 if (summary != null && !summary.isBlank()) rewriteHistory.add(new ChatMessage(ChatMessage.Role.USER, "对话摘要：" + prefix(summary, properties.getMaxSummaryChars())));
                 rewriteHistory.addAll(historyMessages);
 
-                // 【业务节点 3: 查询重写与子问题扩展】
-                // 结合历史多轮对话消除代词指代，发散生成多角度子查询以提升召回率
+                // 【业务节点 3: 查询重写、意图分流与子问题扩展】
+                // 结合历史多轮对话消除代词指代，在同一次调用中识别是否需要查库，发散生成多角度子查询以提升召回率
                 phase = "rewrite";
                 progress("understand");
-                trace.startStage("REWRITE", "查询改写", "QueryRewriteService",
-                        "rewrite", Map.of("question", question));
-                var queries = rewrite.rewrite(question, rewriteHistory, models.getChat().getDefaultModel(), this::intermediate);
+                trace.startStage("REWRITE", "查询改写与意图分流", "QueryRewriteService",
+                        "understand", Map.of("question", question));
+                var understood = rewrite.understand(
+                        question, rewriteHistory, attachmentContext.present(),
+                        models.getChat().getDefaultModel(), this::intermediate);
                 if (ended.get() || requested.get() != null) return;
-                trace.completeStage(Map.of("queries", queries));
+                if (understood == null) {
+                    understood = new QueryRewriteService.RewriteResult(
+                            QueryRewriteService.QueryIntent.KB_SEARCH, List.of(question));
+                }
+                boolean hasHistory = !historyMessages.isEmpty() || (summary != null && !summary.isBlank());
+                var intent = resolveIntent(understood.intent(), attachmentContext.present(), hasHistory);
+                var queries = understood.queries() == null || understood.queries().isEmpty()
+                        ? List.of(question)
+                        : understood.queries();
+                trace.completeStage(Map.of(
+                        "intent", intent.name(),
+                        "retrievalSkipped", intent != QueryRewriteService.QueryIntent.KB_SEARCH,
+                        "queries", queries));
+                switch (intent) {
+                    case CHITCHAT -> {
+                        answerDirect("你是 DocuMind 助手。自然、简洁地回应用户的打招呼或日常对话。不要声称检索过知识库，也不要编造来源编号。",
+                                summary, historyMessages);
+                        return;
+                    }
+                    case SUMMARIZE -> {
+                        answerDirect("你是 DocuMind 助手。仅根据已有对话历史和背景摘要完成用户的总结、提炼、翻译或改写请求；不要编造未在对话中出现的事实，不要声称重新检索了知识库，也不要伪造来源编号。",
+                                summary, historyMessages);
+                        return;
+                    }
+                    case ATTACHMENT_ONLY -> {
+                        answerAttachments(attachmentContext, summary, historyMessages);
+                        return;
+                    }
+                    case KB_SEARCH -> { }
+                }
 
                 // 【业务节点 4: 在用户指定的知识库中检索】
                 // 向量相似度检索 (pgvector) + 知识图谱召回 (LightRAG) + 倒数排名融合 (RRF)
@@ -337,8 +368,16 @@ public class RagChatService {
                                         "positions",
                                         diagnostic.positions()));
                 if (result.isEmpty()) {
-                    if(attachmentContext.present()){answerAttachments(attachmentContext,summary,historyMessages);return;}
-                    delta("知识库暂无足够依据回答这个问题，请尝试补充资料或调整问题。");
+                    if (attachmentContext.present()) {
+                        answerAttachments(attachmentContext, summary, historyMessages);
+                        return;
+                    }
+                    if (properties.getFallbackStrategy() == RagChatProperties.FallbackStrategy.MODEL) {
+                        answerDirect("你是 DocuMind 知识库问答助手。当前知识库未检索到与用户问题直接相关的证据。请明确告知用户知识库中暂无相关资料，严禁编造知识库内容或来源编号，并可简要给出补充资料或调整提问方向的建议。",
+                                summary, historyMessages);
+                        return;
+                    }
+                    delta(properties.getFallbackFixedMessage());
                     succeed();
                     return;
                 }
@@ -374,6 +413,23 @@ public class RagChatService {
                 }
                 requestEnd(ending);
             }
+        }
+
+        private QueryRewriteService.QueryIntent resolveIntent(
+                QueryRewriteService.QueryIntent rawIntent, boolean hasAttachment, boolean hasHistory) {
+            if (!properties.isIntentRoutingEnabled() || rawIntent == null) {
+                return QueryRewriteService.QueryIntent.KB_SEARCH;
+            }
+            return switch (rawIntent) {
+                case ATTACHMENT_ONLY -> hasAttachment
+                        ? QueryRewriteService.QueryIntent.ATTACHMENT_ONLY
+                        : QueryRewriteService.QueryIntent.KB_SEARCH;
+                case SUMMARIZE -> hasHistory
+                        ? QueryRewriteService.QueryIntent.SUMMARIZE
+                        : QueryRewriteService.QueryIntent.KB_SEARCH;
+                case CHITCHAT -> QueryRewriteService.QueryIntent.CHITCHAT;
+                case KB_SEARCH -> QueryRewriteService.QueryIntent.KB_SEARCH;
+            };
         }
 
         private void answerDirect(String system, String summary, List<ChatMessage> historyMessages) {

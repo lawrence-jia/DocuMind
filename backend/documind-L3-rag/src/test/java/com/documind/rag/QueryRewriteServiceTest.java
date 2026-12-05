@@ -32,4 +32,52 @@ class QueryRewriteServiceTest {
         properties.setMaxSearchQuestions(1);
         assertEquals(List.of("a"), service.rewrite("原问题", List.of(), "model", req -> "{\"rewrite\":\"a\",\"sub_questions\":[\"b\"]}"));
     }
+
+    @Test void understandParsesNonRetrievalIntentsWithoutRewritingQueries() {
+        var greeting = service.understand("你好", List.of(), false, "model",
+                req -> "{\"intent\":\"greeting\",\"rewrite\":\"\",\"sub_questions\":[]}");
+        assertEquals(QueryRewriteService.QueryIntent.CHITCHAT, greeting.intent());
+        assertFalse(greeting.needsRetrieval());
+        assertEquals(List.of("你好"), greeting.queries());
+
+        var chitchat = service.understand("讲个笑话", List.of(), false, "model",
+                req -> "{\"intent\":\"chitchat\",\"rewrite\":\"\",\"sub_questions\":[]}");
+        assertEquals(QueryRewriteService.QueryIntent.CHITCHAT, chitchat.intent());
+
+        var summarize = service.understand("总结一下上面的话", List.of(), false, "model",
+                req -> "{\"intent\":\"summarize\"}");
+        assertEquals(QueryRewriteService.QueryIntent.SUMMARIZE, summarize.intent());
+
+        for (String wire : List.of("attachment_only", "image_only", "doc_only")) {
+            var att = service.understand("看看这个图", List.of(), true, "model",
+                    req -> "{\"intent\":\"" + wire + "\"}");
+            assertEquals(QueryRewriteService.QueryIntent.ATTACHMENT_ONLY, att.intent());
+        }
+    }
+
+    @Test void understandDefaultsUnknownAndMalformedToKbSearch() {
+        var unknown = service.understand("原问题", List.of(), false, "model",
+                req -> "{\"intent\":\"unknown_intent\",\"rewrite\":\"改写问题\",\"sub_questions\":[]}");
+        assertEquals(QueryRewriteService.QueryIntent.KB_SEARCH, unknown.intent());
+        assertTrue(unknown.needsRetrieval());
+        assertEquals(List.of("改写问题"), unknown.queries());
+
+        var missing = service.understand("原问题", List.of(), false, "model",
+                req -> "{\"rewrite\":\"改写问题\",\"sub_questions\":[]}");
+        assertEquals(QueryRewriteService.QueryIntent.KB_SEARCH, missing.intent());
+        assertEquals(List.of("改写问题"), missing.queries());
+
+        var malformed = service.understand("原问题", List.of(), false, "model", req -> "not json");
+        assertEquals(QueryRewriteService.QueryIntent.KB_SEARCH, malformed.intent());
+        assertEquals(List.of("原问题"), malformed.queries());
+    }
+
+    @Test void disablingIntentRoutingForcesKbSearch() {
+        properties.setIntentRoutingEnabled(false);
+        var result = service.understand("你好", List.of(), false, "model",
+                req -> "{\"intent\":\"chitchat\",\"rewrite\":\"你好\",\"sub_questions\":[]}");
+        assertEquals(QueryRewriteService.QueryIntent.KB_SEARCH, result.intent());
+        assertTrue(result.needsRetrieval());
+        assertEquals(List.of("你好"), result.queries());
+    }
 }
