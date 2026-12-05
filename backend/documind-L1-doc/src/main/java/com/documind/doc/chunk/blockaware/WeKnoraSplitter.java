@@ -357,6 +357,13 @@ final class WeKnoraSplitter {
             chosen = tier;
             String reason = validate(chunks, len(text), cfg.size);
             if (reason == null) break;
+            if (strictHeadingBoundary
+                    && "heading".equals(tier)
+                    && "chunk exceeds 2x target size".equals(reason)) {
+                // Protected spans (code/tables/math) exceed 2x size under legacy too; keep heading
+                // tier so section context_headers are preserved.
+                break;
+            }
             rejected.add(new Rejection(tier, reason));
         }
         if (strictHeadingBoundary) {
@@ -509,13 +516,21 @@ final class WeKnoraSplitter {
 
         int[] points = text.codePoints().toArray();
         var out = new ArrayList<C>(chunks.size());
-        for (var c : chunks) {
+        for (int idx = 0; idx < chunks.size(); idx++) {
+            var c = chunks.get(idx);
             if (c.end - c.start != len(c.content)) {
                 out.add(c);
                 continue;
             }
             var splits = headingBounds.subMap(c.start, false, c.end, false).keySet();
             if (splits.isEmpty()) {
+                if (c.header.isEmpty()) {
+                    var floor = breadcrumbs.floorEntry(c.start);
+                    if (floor != null && !floor.getValue().isEmpty()) {
+                        out.add(new C(c.content, floor.getValue(), c.start, c.end, c.parentIndex));
+                        continue;
+                    }
+                }
                 out.add(c);
                 continue;
             }
@@ -525,9 +540,20 @@ final class WeKnoraSplitter {
             for (int segEnd : pointsToCut) {
                 if (segEnd <= segStart) continue;
                 String seg = part(points, segStart, segEnd);
-                if (segEnd < c.end && isHeadingOnly(seg)) {
-                    // Keep leading heading-only prefix attached to its following section
-                    continue;
+                if (isHeadingOnly(seg)) {
+                    if (segEnd < c.end) {
+                        // Keep leading heading-only prefix attached to its following section
+                        continue;
+                    }
+                    boolean coveredByNext =
+                            idx + 1 < chunks.size()
+                                    && chunks.get(idx + 1).start <= segStart
+                                    && chunks.get(idx + 1).end >= segEnd;
+                    if (coveredByNext) {
+                        // Drop trailing heading-only overlap stub; the next chunk owns this heading
+                        segStart = segEnd;
+                        continue;
+                    }
                 }
                 if (!strip(seg).isEmpty()) {
                     var floor = breadcrumbs.floorEntry(segStart);

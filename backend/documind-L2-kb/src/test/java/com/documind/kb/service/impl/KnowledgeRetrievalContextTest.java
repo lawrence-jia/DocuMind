@@ -133,4 +133,32 @@ class KnowledgeRetrievalContextTest {
         assertTrue(merged.contains("Failover sequence"));
         assertTrue(merged.contains("RTO is 15 minutes"));
     }
+
+    @Test
+    void shortChunkDoesNotExpandAcrossDifferentSectionHeaders() {
+        KnowledgeChunkMapper mapper = mock(KnowledgeChunkMapper.class);
+        var c0 = chunk("c0", 0, "Previous passage tail.", "## Passage 5457", null, "c1");
+        var c1 = chunk("c1", 1, "Short target chunk.", "## Passage 5458", "c0", "c2");
+        var c2 = chunk("c2", 2, "Next passage body.", "## Passage 5459", "c1", null);
+        when(mapper.eligibleChunks(eq("col"), eq(List.of("c1")), any())).thenReturn(List.of(c1));
+        when(mapper.eligibleChunks(eq("col"), eq(List.of("c0", "c2")), any()))
+                .thenReturn(List.of(c0, c2));
+
+        var out =
+                new KnowledgeRetrievalContext(mapper, OffsetDateTime.now(ZoneOffset.UTC))
+                        .expand("col", List.of(hit("c1", c1.getContent())));
+
+        assertEquals(1, out.size());
+        assertEquals("Short target chunk.", out.get(0).content());
+    }
+
+    @Test
+    void joinAvoidsTripleNewlineWhenAdjacentChunksAlreadyHaveTrailingNewline() {
+        assertEquals(
+                "description:\nIssue summary:",
+                KnowledgeRetrievalContext.join("description:\n", "Issue summary:"));
+        assertEquals(
+                "description:\n\nIssue summary:",
+                KnowledgeRetrievalContext.join("description:\n\n", "Issue summary:"));
+    }
 }

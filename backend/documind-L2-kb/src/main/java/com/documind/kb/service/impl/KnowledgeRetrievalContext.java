@@ -270,7 +270,13 @@ final class KnowledgeRetrievalContext {
         return row != null
                 && same(row, seed.getDocId(), seed.getKbId(), seed.getParseVersion())
                 && "text".equals(row.getChunkType())
-                && Objects.equals(row.getParentChunkId(), seed.getParentChunkId());
+                && Objects.equals(row.getParentChunkId(), seed.getParentChunkId())
+                && sameSectionHeader(row, seed);
+    }
+
+    private static boolean sameSectionHeader(KnowledgeChunkDO row, KnowledgeChunkDO seed) {
+        return normalizeHeader(row.getContextHeader())
+                .equals(normalizeHeader(seed.getContextHeader()));
     }
 
     private static boolean same(KnowledgeChunkDO row, String doc, String kb, Long version) {
@@ -320,6 +326,7 @@ final class KnowledgeRetrievalContext {
         if (right.contains(left)) return right;
         int size = overlap(left, right);
         if (size >= 10) return left + right.substring(right.offsetByCodePoints(0, size));
+        if (left.endsWith("\n") || right.startsWith("\n")) return left + right;
         return left + "\n\n" + right;
     }
 

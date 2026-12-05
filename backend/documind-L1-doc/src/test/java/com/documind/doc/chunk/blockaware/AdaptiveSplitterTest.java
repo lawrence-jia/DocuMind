@@ -224,4 +224,32 @@ class AdaptiveSplitterTest {
                     "Chunk merged across sibling heading boundary: " + slice.content());
         }
     }
+
+    @Test
+    void oversizedProtectedBlockKeepsHeadingTierAndDropsTrailingHeadingOverlapStub() {
+        String longCode = "```json\n" + "\"key\": \"value\",\n".repeat(90) + "```\n";
+        String text =
+                "## Passage 1\n\n"
+                        + "Intro text before oversized code block.\n\n"
+                        + longCode
+                        + "\n## Passage 2\n\n"
+                        + "Second passage content about VPN routing and SSO timeouts.\n\n"
+                        + "## Passage 3\n\n"
+                        + "Third passage content about billing rollups.\n";
+        var config = new HashMap<String, Object>();
+        config.put("chunkSize", 512);
+        config.put("overlapSize", 80);
+        var result = split(text, "heading", config);
+        assertEquals("heading", result.diagnostics().selectedTier());
+        exact(result);
+        for (var slice : result.slices()) {
+            assertFalse(slice.contextHeader().isBlank(), "Missing contextHeader: " + slice.content());
+            assertFalse(
+                    slice.content().strip().matches("^#{1,6}\\s+Passage\\s+\\d+$"),
+                    "Orphan heading-only chunk emitted: " + slice.content());
+            long headingCount =
+                    slice.content().lines().filter(l -> l.matches("^## Passage \\d+$")).count();
+            assertTrue(headingCount <= 1, "Cross-passage chunk: " + slice.content());
+        }
+    }
 }
