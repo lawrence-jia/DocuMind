@@ -62,4 +62,33 @@ class RagPromptBuilderTest {
         assertEquals(1, request.messages().size());
         assertThrows(IllegalArgumentException.class, () -> new ChatRequest("model", request.messages(), 0));
     }
+
+    @Test void longChunkPreservesBackHalfAnswerWindowAndLeadingHeading() {
+        properties.setMaxContextChars(200);
+        String filler = "Background description about unrelated legacy components and generic setup steps. ".repeat(6);
+        String longChunk = "# VPN Troubleshooting Guide\n\n"
+                + filler
+                + "\nThe root cause was bridge WAN mode switched to NAT rewriting 10.100.200.0/24.\n";
+        var prepared = builder.build("Why did NAT bridge mode break VPN routing?", result(longChunk), null, List.of(), "");
+        String snippet = prepared.citations().get(0).snippet();
+        assertTrue(snippet.codePointCount(0, snippet.length()) <= 200);
+        assertTrue(snippet.contains("# VPN Troubleshooting Guide"), snippet);
+        assertTrue(snippet.contains("NAT rewriting 10.100.200.0/24"), snippet);
+    }
+
+    @Test void fairShareBudgetPreventsTop1LongChunkFromStarvingTop2Evidence() {
+        properties.setMaxContextChars(800);
+        String first = "First long passage filler text. ".repeat(40);
+        String second = "Second hop answer: failover RTO is 15 minutes for EU region.";
+        var prepared = builder.build("What is the failover RTO?", result(first, second), null, List.of(), "");
+        assertEquals(2, prepared.citations().size());
+        assertTrue(prepared.citations().get(1).snippet().contains("RTO is 15 minutes"));
+    }
+
+    @Test void shortChunkUnderBudgetIsReturnedVerbatimWithoutEllipsis() {
+        properties.setMaxContextChars(500);
+        String exact = "Exact short evidence without truncation.";
+        var prepared = builder.build("short evidence", result(exact), null, List.of(), "");
+        assertEquals(exact, prepared.citations().get(0).snippet());
+    }
 }

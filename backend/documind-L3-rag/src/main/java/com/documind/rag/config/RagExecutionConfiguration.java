@@ -28,4 +28,16 @@ public class RagExecutionConfiguration {
         scheduler.setRemoveOnCancelPolicy(true);
         return scheduler;
     }
+
+    @Bean("ragSummaryExecutor")
+    public ThreadPoolTaskExecutor summaryExecutor() {
+        var executor = new ThreadPoolTaskExecutor();
+        executor.setCorePoolSize(2);
+        executor.setMaxPoolSize(4);
+        executor.setQueueCapacity(64);
+        executor.setThreadNamePrefix("rag-summary-");
+        executor.setRejectedExecutionHandler(new ThreadPoolExecutor.AbortPolicy());
+        executor.setWaitForTasksToCompleteOnShutdown(false);
+        return executor;
+    }
 }

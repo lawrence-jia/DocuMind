@@ -10,7 +10,11 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.regex.Pattern;
 
 @Component
 @RequiredArgsConstructor
@@ -25,28 +29,53 @@ public class RagPromptBuilder {
             不得编造未提供的来源，也不要把来源 ID 当作可公开下载文件的授权。
             """;
 
+    private static final int MIN_FAIR_SHARE_THRESHOLD = 200;
+    private static final int MAX_FAIR_SHARE_FLOOR = 400;
+    private static final int MIN_EXTRACTIVE_BUDGET = 32;
+    private static final Pattern EN_TOKEN = Pattern.compile("[a-z0-9_.-]{2,}");
+
     public RagPreparedPrompt build(String question, List<RagEvidence> evidenceItems,
             String summary, List<ChatMessage> history, String attachmentData) {
         int inputLimit = properties.getMaxInputBytes() - 512;
         try {
+            var nonBlank = new ArrayList<RagEvidence>(evidenceItems.size());
+            int totalCodePoints = 0;
+            for (var evidence : evidenceItems) {
+                if (evidence.content() != null && !evidence.content().isBlank()) {
+                    nonBlank.add(evidence);
+                    totalCodePoints += evidence.content().codePointCount(0, evidence.content().length());
+                }
+            }
             var sources = new ArrayList<RagCitation>();
             int remaining = properties.getMaxContextChars();
-            for (var evidence : evidenceItems) {
-                if (remaining == 0) break;
-                if (evidence.content() == null || evidence.content().isBlank()) continue;
-                int max = Math.min(remaining, evidence.content().codePointCount(0, evidence.content().length()));
+            boolean useFairShare =
+                    remaining >= MIN_FAIR_SHARE_THRESHOLD
+                            && nonBlank.size() > 1
+                            && totalCodePoints > remaining;
+            int minFloor = useFairShare ? Math.min(MAX_FAIR_SHARE_FLOOR, remaining / nonBlank.size()) : 0;
+            for (int idx = 0; idx < nonBlank.size(); idx++) {
+                var evidence = nonBlank.get(idx);
+                if (remaining <= 0) break;
+                int contentLen = evidence.content().codePointCount(0, evidence.content().length());
+                int itemCap =
+                        useFairShare
+                                ? Math.max(0, remaining - minFloor * (nonBlank.size() - 1 - idx))
+                                : remaining;
+                int max = Math.min(itemCap, contentLen);
                 int low = 0, high = max;
                 while (low < high) {
                     int mid = (low + high + 1) / 2;
-                    var candidate = citation(sources.size() + 1, evidence, prefix(evidence.content(), mid));
+                    String snippet = extractRelevantSnippet(question, evidence.content(), mid);
+                    var candidate = citation(sources.size() + 1, evidence, snippet);
                     sources.add(candidate);
                     boolean fits = bytes(question, null, List.of(), sources,attachmentData) <= inputLimit;
                     sources.remove(sources.size() - 1);
                     if (fits) low = mid; else high = mid - 1;
                 }
                 if (low == 0) continue;
-                sources.add(citation(sources.size() + 1, evidence, prefix(evidence.content(), low)));
-                remaining -= low;
+                String chosen = extractRelevantSnippet(question, evidence.content(), low);
+                sources.add(citation(sources.size() + 1, evidence, chosen));
+                remaining -= chosen.codePointCount(0, chosen.length());
             }
             if (sources.isEmpty()) throw new ClientException("没有可用知识依据，应返回无依据提示而不是请求模型生成");
             String selectedSummary = summary == null || summary.isBlank() || properties.getMaxSummaryChars() == 0
@@ -160,4 +189,183 @@ public class RagPromptBuilder {
     }
 
     private String prefix(String text, int points) { return text.substring(0, text.offsetByCodePoints(0, points)); }
+
+    /**
+     * Extracts a query-relevant window when {@code content} exceeds {@code maxCodePoints},
+     * preserving the leading section header if the best-matching segment lies later in the chunk.
+     */
+    static String extractRelevantSnippet(String question, String content, int maxCodePoints) {
+        if (content == null || content.isEmpty() || maxCodePoints <= 0) return "";
+        int totalCp = content.codePointCount(0, content.length());
+        if (totalCp <= maxCodePoints) return content;
+        if (maxCodePoints < MIN_EXTRACTIVE_BUDGET) {
+            return content.substring(0, content.offsetByCodePoints(0, maxCodePoints));
+        }
+        var tokens = queryTokens(question);
+        var segments = splitSegments(content);
+        if (segments.isEmpty()) {
+            return content.substring(0, content.offsetByCodePoints(0, maxCodePoints));
+        }
+
+        int bestIdx = 0;
+        int bestScore = 0;
+        for (int i = 0; i < segments.size(); i++) {
+            int score = scoreSegment(segments.get(i).text(), tokens);
+            if (score > bestScore) {
+                bestScore = score;
+                bestIdx = i;
+            }
+        }
+
+        if (bestScore == 0 || segments.get(bestIdx).endCp() <= maxCodePoints) {
+            int boundary = boundaryPrefixEndCp(segments, maxCodePoints);
+            if (boundary >= maxCodePoints / 2) {
+                return content.substring(0, content.offsetByCodePoints(0, boundary));
+            }
+            return content.substring(0, content.offsetByCodePoints(0, maxCodePoints));
+        }
+
+        String headerPrefix = "";
+        int firstNl = content.indexOf('\n');
+        if (firstNl > 0) {
+            String firstLine = content.substring(0, firstNl).strip();
+            int firstLineCp = firstLine.codePointCount(0, firstLine.length());
+            if ((firstLine.startsWith("#") || firstLineCp <= 80) && maxCodePoints >= 120 && firstLineCp + 6 < maxCodePoints / 2) {
+                headerPrefix = firstLine + "\n...\n";
+            }
+        }
+        int headerCp = headerPrefix.codePointCount(0, headerPrefix.length());
+        int windowBudget = maxCodePoints - headerCp;
+
+        int left = bestIdx;
+        int right = bestIdx;
+        int winStartCp = segments.get(bestIdx).startCp();
+        int winEndCp = segments.get(bestIdx).endCp();
+        while (winEndCp - winStartCp < windowBudget) {
+            boolean expanded = false;
+            if (left > 0) {
+                int candStart = segments.get(left - 1).startCp();
+                if (winEndCp - candStart <= windowBudget - 3) {
+                    left--;
+                    winStartCp = candStart;
+                    expanded = true;
+                }
+            }
+            if (right + 1 < segments.size()) {
+                int candEnd = segments.get(right + 1).endCp();
+                if (candEnd - winStartCp <= windowBudget - 3) {
+                    right++;
+                    winEndCp = candEnd;
+                    expanded = true;
+                }
+            }
+            if (!expanded) break;
+        }
+
+        int availableWindowCp = Math.max(1, windowBudget - (winEndCp < totalCp ? 3 : 0));
+        if (winEndCp - winStartCp > availableWindowCp) {
+            winEndCp = winStartCp + availableWindowCp;
+        }
+        String body = content.substring(
+                content.offsetByCodePoints(0, winStartCp),
+                content.offsetByCodePoints(0, winEndCp));
+        String lead = headerPrefix.isEmpty() && winStartCp > 0 && body.codePointCount(0, body.length()) + 3 <= windowBudget
+                ? "..."
+                : headerPrefix;
+        String suffix = winEndCp < totalCp ? "..." : "";
+        String combined = lead + body + suffix;
+        int combinedCp = combined.codePointCount(0, combined.length());
+        if (combinedCp > maxCodePoints) {
+            combined = combined.substring(0, combined.offsetByCodePoints(0, maxCodePoints));
+        }
+        return combined;
+    }
+
+    private static int boundaryPrefixEndCp(List<Segment> segments, int maxCodePoints) {
+        int end = 0;
+        for (var seg : segments) {
+            if (seg.endCp() <= maxCodePoints) end = seg.endCp();
+            else break;
+        }
+        return end;
+    }
+
+    private static Map<String, Integer> queryTokens(String question) {
+        var weights = new LinkedHashMap<String, Integer>();
+        if (question == null || question.isBlank()) return weights;
+        String lower = question.toLowerCase(Locale.ROOT);
+        var m = EN_TOKEN.matcher(lower);
+        while (m.find()) {
+            String tok = m.group();
+            weights.putIfAbsent(tok, tok.length());
+        }
+        var cjk = new StringBuilder();
+        for (int i = 0; i < lower.length(); ) {
+            int cp = lower.codePointAt(i);
+            i += Character.charCount(cp);
+            if (Character.UnicodeScript.of(cp) == Character.UnicodeScript.HAN) {
+                cjk.appendCodePoint(cp);
+            } else if (cjk.length() > 0) {
+                addCjkBigrams(cjk.toString(), weights);
+                cjk.setLength(0);
+            }
+        }
+        if (cjk.length() > 0) addCjkBigrams(cjk.toString(), weights);
+        return weights;
+    }
+
+    private static void addCjkBigrams(String run, Map<String, Integer> weights) {
+        int len = run.codePointCount(0, run.length());
+        if (len == 1) {
+            weights.putIfAbsent(run, 1);
+            return;
+        }
+        for (int i = 0; i < len - 1; i++) {
+            String bg = run.substring(run.offsetByCodePoints(0, i), run.offsetByCodePoints(0, i + 2));
+            weights.putIfAbsent(bg, 3);
+        }
+    }
+
+    private static int scoreSegment(String text, Map<String, Integer> tokens) {
+        if (tokens.isEmpty() || text.isBlank()) return 0;
+        String lower = text.toLowerCase(Locale.ROOT);
+        int score = 0;
+        for (var entry : tokens.entrySet()) {
+            if (lower.contains(entry.getKey())) score += entry.getValue();
+        }
+        return score;
+    }
+
+    private record Segment(int startCp, int endCp, String text) { }
+
+    private static List<Segment> splitSegments(String content) {
+        var out = new ArrayList<Segment>();
+        int startChar = 0;
+        int startCp = 0;
+        int curCp = 0;
+        for (int i = 0; i < content.length(); ) {
+            int cp = content.codePointAt(i);
+            int charLen = Character.charCount(cp);
+            boolean boundary = cp == '\n' || cp == '。' || cp == '！' || cp == '？';
+            if (!boundary && (cp == '.' || cp == '!' || cp == '?')) {
+                int nextIdx = i + charLen;
+                if (nextIdx >= content.length() || Character.isWhitespace(content.codePointAt(nextIdx))) {
+                    boundary = true;
+                }
+            }
+            i += charLen;
+            curCp++;
+            if (boundary) {
+                if (curCp > startCp) {
+                    out.add(new Segment(startCp, curCp, content.substring(startChar, i)));
+                }
+                startChar = i;
+                startCp = curCp;
+            }
+        }
+        if (curCp > startCp) {
+            out.add(new Segment(startCp, curCp, content.substring(startChar)));
+        }
+        return out;
+    }
 }
