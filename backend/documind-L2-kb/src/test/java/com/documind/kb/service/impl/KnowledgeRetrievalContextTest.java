@@ -98,6 +98,22 @@ class KnowledgeRetrievalContextTest {
     }
 
     @Test
+    void adjacentChunksWithBlankHeadersDoNotMerge() {
+        KnowledgeChunkMapper mapper = mock(KnowledgeChunkMapper.class);
+        String body0 = "A".repeat(380);
+        String body1 = "B".repeat(380);
+        var c0 = chunk("c0", 0, body0, "", null, "c1");
+        var c1 = chunk("c1", 1, body1, "", "c0", null);
+        when(mapper.eligibleChunks(eq("col"), anyList(), any())).thenReturn(List.of(c0, c1));
+
+        var out =
+                new KnowledgeRetrievalContext(mapper, OffsetDateTime.now(ZoneOffset.UTC))
+                        .expand("col", List.of(hit("c0", body0), hit("c1", body1)));
+
+        assertEquals(2, out.size());
+    }
+
+    @Test
     void shortChunkExpandsWithNeighborsUpToBudget() {
         KnowledgeChunkMapper mapper = mock(KnowledgeChunkMapper.class);
         var c0 = chunk("c0", 0, "Email header To: MedThink", "## Mail", null, "c1");

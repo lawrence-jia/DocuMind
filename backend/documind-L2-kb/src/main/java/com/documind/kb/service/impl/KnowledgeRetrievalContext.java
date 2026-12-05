@@ -255,6 +255,7 @@ final class KnowledgeRetrievalContext {
 
     private static String commonSectionHeader(List<KnowledgeChunkDO> rows) {
         String first = normalizeHeader(rows.get(0).getContextHeader());
+        if (first.isEmpty()) return null;
         for (int i = 1; i < rows.size(); i++) {
             if (!first.equals(normalizeHeader(rows.get(i).getContextHeader()))) return null;
         }

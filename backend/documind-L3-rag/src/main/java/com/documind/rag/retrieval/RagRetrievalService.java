@@ -155,7 +155,11 @@ public class RagRetrievalService {
 
     private record ScoredEvidence(RagEvidence evidence, double score, double modelScore) {}
 
-    private record Ranking(List<ScoredEvidence> items, boolean modelScored) {}
+    private record Ranking(List<ScoredEvidence> items, boolean modelScored, boolean jevScored) {
+        Ranking(List<ScoredEvidence> items, boolean modelScored) {
+            this(items, modelScored, false);
+        }
+    }
 
     private record RetrievalPass(List<RagEvidence> selected, boolean retry) {}
 
@@ -215,9 +219,9 @@ public class RagRetrievalService {
                 bestEntity.merge(hit.chunkId(), hit, (a, b) -> a.score() >= b.score() ? a : b);
         }
 
-        // WeKnora low-recall local keyword query expansion: trigger when keyword channel is sparse
+        // WeKnora low-recall local keyword query expansion: trigger only when primary keyword channel is sparse
         if (scope.keywordEnabled() && properties.isQueryExpansionEnabled()) {
-            if (bestKeyword.size() < recallTopK) {
+            if (bestKeyword.size() < properties.getTopK()) {
                 int expTopK = Math.min(200, Math.max(recallTopK * 2, properties.getTopK() * 2));
                 var seenVariants = new HashSet<String>();
                 for (String question : questions) {
@@ -431,7 +435,7 @@ public class RagRetrievalService {
         // JEV 判别式打分呈强两极分布，不能套用常规 Cross-Encoder 的 0.20 硬阈值过滤，否则会误杀二跳桥接句甚至导致 0 召回。
         var passing = usedJev ? valid : applyWeKnoraThreshold(valid);
         if (passing.isEmpty()) {
-            return new Ranking(List.of(), true);
+            return new Ranking(List.of(), true, usedJev);
         }
 
         boolean crossHop = previousEvidence != null && !previousEvidence.isEmpty();
@@ -463,7 +467,7 @@ public class RagRetrievalService {
             blended = new ArrayList<>(anchorClearRerankWinner(blended));
         }
         int preCollapseCap = Math.min(blended.size(), Math.max(resultLimit * 4, 20));
-        return new Ranking(blended.subList(0, preCollapseCap), true);
+        return new Ranking(blended.subList(0, preCollapseCap), true, usedJev);
     }
 
     /** WeKnora ModelPassage + fitPassages: prepend document title and trim overly long passages. */
@@ -479,13 +483,16 @@ public class RagRetrievalService {
         return passage;
     }
 
-    private List<RagEvidence> selectFinalTopK(List<ScoredEvidence> collapsed, int resultLimit) {
+    private List<RagEvidence> selectFinalTopK(
+            List<ScoredEvidence> collapsed, int resultLimit, boolean allowTop1Anchor) {
         if (collapsed.isEmpty() || resultLimit <= 0) return List.of();
         collapsed = collapsed.stream()
                 .map(item -> new ScoredEvidence(item.evidence(),
                         item.score() * authorityMultiplier(item.evidence()), item.modelScore()))
                 .sorted(Comparator.comparingDouble(ScoredEvidence::score).reversed()).toList();
-        collapsed = anchorClearRerankWinner(collapsed);
+        if (allowTop1Anchor) {
+            collapsed = anchorClearRerankWinner(collapsed);
+        }
         if (properties.isDppDiversityEnabled() && collapsed.size() > 1) {
             var ranked = collapsed.stream().map(ScoredEvidence::evidence).toList();
             return LocalDppReranker.rank(ranked, RagEvidence::content, resultLimit).stream()
@@ -706,7 +713,7 @@ public class RagRetrievalService {
         }
         var current = retainCurrent(scopes, collapsed, draft, asOf, cancelled);
         var selected =
-                selectFinalTopK(current, resultLimit).stream()
+                selectFinalTopK(current, resultLimit, !effectiveInitialRanking.jevScored()).stream()
                         .filter(item -> item.content() != null && !item.content().isBlank())
                         .toList();
         boolean retry = allowRetry && selected.size() < resultLimit
