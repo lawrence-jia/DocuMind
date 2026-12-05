@@ -147,10 +147,12 @@ final class KnowledgeRetrievalContext {
                                 List.copyOf(matches), previous.contextChunkIds()));
             }
         }
-        return consolidate(List.copyOf(results.values()));
+        return consolidate(List.copyOf(results.values()), cache);
     }
 
-    private List<Hit> consolidate(List<Hit> ranked) {
+    private static final int MAX_CONSOLIDATED_CHARS = 4000;
+
+    private List<Hit> consolidate(List<Hit> ranked, Map<String, KnowledgeChunkDO> cache) {
         var output = new ArrayList<Hit>();
         for (var next : ranked) {
             boolean merged = false;
@@ -164,15 +166,23 @@ final class KnowledgeRetrievalContext {
                                 .anyMatch(next.contextChunkIds()::contains);
                 boolean forward = overlap(previous.content(), next.content()) >= 10,
                         reverse = overlap(next.content(), previous.content()) >= 10;
+                int adjOrder = adjacentSameSectionOrder(previous, next, cache);
                 if (!shared
                         && !forward
                         && !reverse
+                        && adjOrder == 0
                         && !previous.content().contains(next.content())
                         && !next.content().contains(previous.content())) continue;
+                boolean reverseOrder = (reverse && !forward) || (adjOrder < 0 && !forward);
                 String text =
-                        reverse && !forward
+                        reverseOrder
                                 ? join(next.content(), previous.content())
                                 : join(previous.content(), next.content());
+                if (adjOrder != 0
+                        && !shared
+                        && !forward
+                        && !reverse
+                        && length(text) > MAX_CONSOLIDATED_CHARS) continue;
                 var matches = new LinkedHashSet<>(previous.matchedChunkIds());
                 matches.addAll(next.matchedChunkIds());
                 var contexts = new LinkedHashSet<>(previous.contextChunkIds());
@@ -189,6 +199,70 @@ final class KnowledgeRetrievalContext {
             if (!merged) output.add(next);
         }
         return List.copyOf(output);
+    }
+
+    /**
+     * Returns +1 if {@code previous} immediately precedes {@code next} in the same section,
+     * -1 if {@code next} immediately precedes {@code previous} in the same section, or 0 otherwise.
+     */
+    private static int adjacentSameSectionOrder(
+            Hit previous, Hit next, Map<String, KnowledgeChunkDO> cache) {
+        if (cache == null || cache.isEmpty()) return 0;
+        var prevRows = cachedRows(previous.contextChunkIds(), cache);
+        var nextRows = cachedRows(next.contextChunkIds(), cache);
+        if (prevRows.isEmpty() || nextRows.isEmpty()) return 0;
+
+        String prevHeader = commonSectionHeader(prevRows);
+        String nextHeader = commonSectionHeader(nextRows);
+        if (prevHeader == null || !prevHeader.equals(nextHeader)) return 0;
+
+        var prevIds = Set.copyOf(previous.contextChunkIds());
+        var nextIds = Set.copyOf(next.contextChunkIds());
+        for (var p : prevRows) {
+            if (p.getNextChunkId() != null && nextIds.contains(p.getNextChunkId())) return 1;
+        }
+        for (var n : nextRows) {
+            if (n.getNextChunkId() != null && prevIds.contains(n.getNextChunkId())) return -1;
+        }
+
+        int prevMin = Integer.MAX_VALUE, prevMax = Integer.MIN_VALUE;
+        for (var p : prevRows) {
+            if (p.getChunkIndex() == null) return 0;
+            prevMin = Math.min(prevMin, p.getChunkIndex());
+            prevMax = Math.max(prevMax, p.getChunkIndex());
+        }
+        int nextMin = Integer.MAX_VALUE, nextMax = Integer.MIN_VALUE;
+        for (var n : nextRows) {
+            if (n.getChunkIndex() == null) return 0;
+            nextMin = Math.min(nextMin, n.getChunkIndex());
+            nextMax = Math.max(nextMax, n.getChunkIndex());
+        }
+        if (prevMax + 1 == nextMin) return 1;
+        if (nextMax + 1 == prevMin) return -1;
+        return 0;
+    }
+
+    private static List<KnowledgeChunkDO> cachedRows(
+            List<String> ids, Map<String, KnowledgeChunkDO> cache) {
+        if (ids == null || ids.isEmpty()) return List.of();
+        var rows = new ArrayList<KnowledgeChunkDO>(ids.size());
+        for (String id : ids) {
+            var row = cache.get(id);
+            if (row != null) rows.add(row);
+        }
+        return rows;
+    }
+
+    private static String commonSectionHeader(List<KnowledgeChunkDO> rows) {
+        String first = normalizeHeader(rows.get(0).getContextHeader());
+        for (int i = 1; i < rows.size(); i++) {
+            if (!first.equals(normalizeHeader(rows.get(i).getContextHeader()))) return null;
+        }
+        return first;
+    }
+
+    private static String normalizeHeader(String header) {
+        return header == null ? "" : header.strip();
     }
 
     private boolean acceptableNeighbor(KnowledgeChunkDO row, KnowledgeChunkDO seed) {

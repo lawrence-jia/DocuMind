@@ -127,7 +127,7 @@ public class DocumentChunkingService {
         var normalized = new com.documind.doc.parser.ExtractionNormalizer().normalize(document);
         String text = normalized.markdown();
         if (options instanceof AdaptiveOptions adaptive)
-            return new AdaptiveSplitter().split(normalized, adaptive);
+            return new AdaptiveSplitter().split(normalized, adaptive, true);
         if (text.isBlank()) return new Result(normalized, List.of());
         int[] chars = text.codePoints().toArray();
         if (options instanceof FixedSizeOptions fixed && fixed.chunkSize() == -1)

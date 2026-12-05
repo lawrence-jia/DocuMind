@@ -191,4 +191,37 @@ class AdaptiveSplitterTest {
                                     <= 81);
         }
     }
+
+    @Test
+    void siblingHeadingsNeverMergeAcrossSectionBoundary() {
+        String text =
+                "# Enterprise Corpus\n\n"
+                        + "## Passage 649\n"
+                        + "First paragraph of passage 649 with enough content to exceed one chunk. "
+                        + "Alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi. "
+                        + "More details about RFC review and first telemetry dashboard.\n\n"
+                        + "We'll meet next week to review the RFC.\n\n"
+                        + "## Passage 650\n"
+                        + "Dedicated now supports NVIDIA H200 80GB reservations in EU Central.\n\n"
+                        + "## Passage 651\n"
+                        + "Another completely separate topic about billing rollups.\n";
+        var config = new HashMap<String, Object>();
+        config.put("chunkSize", 220);
+        config.put("overlapSize", 20);
+        var result =
+                new DocumentChunkingService(new com.fasterxml.jackson.databind.ObjectMapper())
+                        .splitDocument(
+                                new com.documind.doc.parser.DocumentExtraction(
+                                        text, "simple", Map.of(), List.of(), List.of()),
+                                AdaptiveOptions.from("heading", config));
+        exact(result);
+        for (var slice : result.slices()) {
+            boolean has649 = slice.content().contains("review the RFC");
+            boolean has650 = slice.content().contains("NVIDIA H200 80GB");
+            boolean has651 = slice.content().contains("billing rollups");
+            assertFalse(
+                    (has649 && has650) || (has650 && has651),
+                    "Chunk merged across sibling heading boundary: " + slice.content());
+        }
+    }
 }

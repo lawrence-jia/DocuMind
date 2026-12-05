@@ -215,11 +215,9 @@ public class RagRetrievalService {
                 bestEntity.merge(hit.chunkId(), hit, (a, b) -> a.score() >= b.score() ? a : b);
         }
 
-        // WeKnora low-recall local keyword query expansion
+        // WeKnora low-recall local keyword query expansion: trigger when keyword channel is sparse
         if (scope.keywordEnabled() && properties.isQueryExpansionEnabled()) {
-            var recalled = new HashSet<String>(bestVector.keySet());
-            recalled.addAll(bestKeyword.keySet());
-            if (recalled.size() < recallTopK) {
+            if (bestKeyword.size() < recallTopK) {
                 int expTopK = Math.min(200, Math.max(recallTopK * 2, properties.getTopK() * 2));
                 var seenVariants = new HashSet<String>();
                 for (String question : questions) {
@@ -461,6 +459,9 @@ public class RagRetrievalService {
                         .reversed()
                         .thenComparing(
                                 Comparator.comparingDouble(ScoredEvidence::modelScore).reversed()));
+        if (!usedJev) {
+            blended = new ArrayList<>(anchorClearRerankWinner(blended));
+        }
         int preCollapseCap = Math.min(blended.size(), Math.max(resultLimit * 4, 20));
         return new Ranking(blended.subList(0, preCollapseCap), true);
     }
@@ -484,6 +485,7 @@ public class RagRetrievalService {
                 .map(item -> new ScoredEvidence(item.evidence(),
                         item.score() * authorityMultiplier(item.evidence()), item.modelScore()))
                 .sorted(Comparator.comparingDouble(ScoredEvidence::score).reversed()).toList();
+        collapsed = anchorClearRerankWinner(collapsed);
         if (properties.isDppDiversityEnabled() && collapsed.size() > 1) {
             var ranked = collapsed.stream().map(ScoredEvidence::evidence).toList();
             return LocalDppReranker.rank(ranked, RagEvidence::content, resultLimit).stream()
@@ -510,23 +512,75 @@ public class RagRetrievalService {
         return 1.0;
     }
 
-    /** WeKnora 阈值过滤与阶梯降级：主阈值 -> 0.7x 降级（不低于 0.3）-> Top-1 兜底分（默认 0.15）。 */
-    private List<ConfiguredReranker.Rank> applyWeKnoraThreshold(
+    /**
+     * Protects a high-confidence Cross-Encoder winner from being demoted below #1 by RRF baseScore
+     * blending or authority multipliers.
+     */
+    private List<ScoredEvidence> anchorClearRerankWinner(List<ScoredEvidence> items) {
+        if (items == null || items.size() < 2) return items;
+        int bestIdx = 0;
+        double bestModel = items.get(0).modelScore();
+        double secondModel = Double.NEGATIVE_INFINITY;
+        for (int i = 1; i < items.size(); i++) {
+            double ms = items.get(i).modelScore();
+            if (ms > bestModel) {
+                secondModel = bestModel;
+                bestModel = ms;
+                bestIdx = i;
+            } else if (ms > secondModel) {
+                secondModel = ms;
+            }
+        }
+        if (bestIdx == 0) return items;
+        if (bestModel >= properties.getRerankTop1AnchorThreshold()
+                && (bestModel - secondModel) >= properties.getRerankTop1AnchorMargin()) {
+            var reordered = new ArrayList<ScoredEvidence>(items.size());
+            reordered.add(items.get(bestIdx));
+            for (int i = 0; i < items.size(); i++) {
+                if (i != bestIdx) reordered.add(items.get(i));
+            }
+            return reordered;
+        }
+        return items;
+    }
+
+    /**
+     * WeKnora 阈值过滤与阶梯降级 + 动态悬崖裁剪（保留 rerankMinKeep 保底，避免空返伤 Hit Rate）。
+     */
+    List<ConfiguredReranker.Rank> applyWeKnoraThreshold(
             List<ConfiguredReranker.Rank> scores) {
         if (scores.isEmpty()) return List.of();
         double threshold = properties.getRerankThreshold();
+        int minKeep = Math.max(1, properties.getRerankMinKeep());
         var passing = filterByThreshold(scores, threshold);
-        if (!passing.isEmpty()) return passing;
-        if (threshold > RERANK_DEGRADE_FLOOR) {
+        if (passing.isEmpty() && threshold > RERANK_DEGRADE_FLOOR) {
             double degraded = Math.max(threshold * RERANK_DEGRADE_FACTOR, RERANK_DEGRADE_FLOOR);
             passing = filterByThreshold(scores, degraded);
-            if (!passing.isEmpty()) return passing;
         }
-        ConfiguredReranker.Rank best = scores.get(0);
-        for (int i = 1; i < scores.size(); i++) {
-            if (scores.get(i).score() > best.score()) best = scores.get(i);
+        if (passing.isEmpty()) {
+            ConfiguredReranker.Rank best = scores.get(0);
+            for (int i = 1; i < scores.size(); i++) {
+                if (scores.get(i).score() > best.score()) best = scores.get(i);
+            }
+            return best.score() >= properties.getRerankFallbackMinScore() ? List.of(best) : List.of();
         }
-        return best.score() >= properties.getRerankFallbackMinScore() ? List.of(best) : List.of();
+        double cliffRatio = properties.getRerankCliffRatio();
+        if (cliffRatio <= 0.0 || passing.size() <= minKeep) {
+            return passing;
+        }
+        var sorted =
+                passing.stream()
+                        .sorted(Comparator.comparingDouble(ConfiguredReranker.Rank::score).reversed())
+                        .toList();
+        double cliffFloor = sorted.get(0).score() * cliffRatio;
+        var kept = new ArrayList<ConfiguredReranker.Rank>(sorted.size());
+        for (int i = 0; i < sorted.size(); i++) {
+            var row = sorted.get(i);
+            if (i < minKeep || row.score() >= cliffFloor) {
+                kept.add(row);
+            }
+        }
+        return kept;
     }
 
     private List<ConfiguredReranker.Rank> filterByThreshold(

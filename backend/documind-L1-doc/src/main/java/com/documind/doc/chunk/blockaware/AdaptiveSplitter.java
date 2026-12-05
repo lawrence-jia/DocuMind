@@ -57,13 +57,18 @@ public final class AdaptiveSplitter {
 
     public DocumentChunkingService.Result split(
             DocumentExtraction document, AdaptiveOptions options) {
+        return split(document, options, false);
+    }
+
+    public DocumentChunkingService.Result split(
+            DocumentExtraction document, AdaptiveOptions options, boolean strictHeadingBoundary) {
         if (WeKnoraSplitter.strip(document.markdown()).isEmpty())
             return new Result(
                     document,
                     List.of(),
                     List.of(),
                     new Diagnostics("legacy", List.of(), List.of(), null));
-        var output = WeKnoraSplitter.split(document.markdown(), options);
+        var output = WeKnoraSplitter.split(document.markdown(), options, strictHeadingBoundary);
         int[] source = document.markdown().codePoints().toArray();
         return new DocumentChunkingService.Result(
                 document,

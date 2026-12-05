@@ -47,6 +47,12 @@ public class RagChatProperties {
     /** WeKnora Rerank 阈值与兜底分数（低于阈值触发降级，仍全军覆没且低于兜底分则拒答）。 */
     @DecimalMin("-10.0") @DecimalMax("10.0") private double rerankThreshold = 0.20;
     @DecimalMin("-10.0") @DecimalMax("10.0") private double rerankFallbackMinScore = 0.15;
+    /** 精排 Top-1 锚定保护：当 Cross-Encoder 首名得分与领先优势达标时，防止后续 RRF/权威度加权将其挤出首位。 */
+    @DecimalMin("0.0") @DecimalMax("1.0") private double rerankTop1AnchorThreshold = 0.70;
+    @DecimalMin("0.0") @DecimalMax("1.0") private double rerankTop1AnchorMargin = 0.08;
+    /** 精排动态悬崖截断比例（0 关闭；开启时裁剪低于 topScore * ratio 的尾部噪声，同时保留至少 rerankMinKeep 条保底）。 */
+    @DecimalMin("0.0") @DecimalMax("1.0") private double rerankCliffRatio = 0.35;
+    @Min(1) @Max(50) private int rerankMinKeep = 2;
     /** 送入 Rerank 模型的单段最大字符数（对齐 WeKnora fitPassages，0 表示不截断）。 */
     @Min(0) @Max(32_000) private int rerankMaxPassageChars = 4000;
     /** WeKnora Rerank 后 MMR 多样性重排（默认 lambda=0.7）。 */

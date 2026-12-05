@@ -263,8 +263,12 @@ final class WeKnoraSplitter {
     }
 
     static Output split(String text, AdaptiveOptions options) {
+        return split(text, options, false);
+    }
+
+    static Output split(String text, AdaptiveOptions options, boolean strictHeadingBoundary) {
         if (!options.enableParentChild()) {
-            var p = single(text, Config.from(options));
+            var p = single(text, Config.from(options), strictHeadingBoundary);
             return new Output(p.chunks, List.of(), p.diagnostics);
         }
         var parentConfig =
@@ -283,12 +287,12 @@ final class WeKnoraSplitter {
                         options.tokenLimit(),
                         options.separators(),
                         options.languages());
-        var parentPass = single(text, parentConfig);
+        var parentPass = single(text, parentConfig, strictHeadingBoundary);
         var parents = new ArrayList<C>();
         var children = new ArrayList<C>();
         var traces = new ArrayList<ParentPass>();
         for (var parent : parentPass.chunks) {
-            var sub = single(parent.content, childConfig);
+            var sub = single(parent.content, childConfig, strictHeadingBoundary);
             traces.add(new ParentPass(parent.start, parent.end, sub.diagnostics));
             var mapped = new ArrayList<C>();
             int offset = parent.end - len(parent.content);
@@ -313,7 +317,7 @@ final class WeKnoraSplitter {
                         d.selectedTier(), d.tierChain(), d.rejected(), d.profile(), traces));
     }
 
-    static Pass single(String text, Config input) {
+    static Pass single(String text, Config input, boolean strictHeadingBoundary) {
         if (text.isEmpty())
             return new Pass(List.of(), new Diagnostics("legacy", List.of(), List.of(), null));
         var cfg = input.normalized();
@@ -341,7 +345,11 @@ final class WeKnoraSplitter {
             chunks =
                     switch (tier) {
                         case "heading" ->
-                                headings(text, cfg, profile == null ? profile(text) : profile);
+                                headings(
+                                        text,
+                                        cfg,
+                                        profile == null ? profile(text) : profile,
+                                        strictHeadingBoundary);
                         case "heuristic" -> heuristic(text, cfg);
                         default -> WeKnoraLegacy.split(text, cfg);
                     };
@@ -350,6 +358,10 @@ final class WeKnoraSplitter {
             String reason = validate(chunks, len(text), cfg.size);
             if (reason == null) break;
             rejected.add(new Rejection(tier, reason));
+        }
+        if (strictHeadingBoundary) {
+            chunks = splitAtHeadingBoundaries(chunks, text);
+            chunks = budget(chunks, cfg.budget());
         }
         return new Pass(
                 chunks,
@@ -382,7 +394,8 @@ final class WeKnoraSplitter {
         }
     }
 
-    static List<C> headings(String text, Config cfg, Profile profile) {
+    static List<C> headings(
+            String text, Config cfg, Profile profile, boolean strictHeadingBoundary) {
         int primary = profile.dominant();
         if (primary == 0) return WeKnoraLegacy.split(text, cfg);
         var bounds = new TreeMap<Integer, String>();
@@ -428,20 +441,103 @@ final class WeKnoraSplitter {
         for (var next : out) {
             if (!merged.isEmpty()) {
                 var last = merged.get(merged.size() - 1);
-                String common = common(last.header, next.header);
-                if (!common.isEmpty()
+                String targetHeader =
+                        strictHeadingBoundary ? last.header : common(last.header, next.header);
+                boolean sameSection =
+                        strictHeadingBoundary
+                                ? !last.header.isEmpty()
+                                        && ((Objects.equals(last.header, next.header)
+                                                        && !startsWithHeading(next.content))
+                                                || (isHeadingOnly(last.content)
+                                                        && !common(last.header, next.header)
+                                                                .isEmpty()))
+                                : !targetHeader.isEmpty();
+                if (sameSection
                         && last.end == next.start
                         && len(last.content) < Math.max(200, cfg.size / 2)
                         && len(last.content) + len(next.content) <= cfg.size) {
                     merged.set(
                             merged.size() - 1,
-                            new C(last.content + next.content, common, last.start, next.end));
+                            new C(last.content + next.content, targetHeader, last.start, next.end));
                     continue;
                 }
             }
             merged.add(next);
         }
         return merged;
+    }
+
+    private static boolean startsWithHeading(String content) {
+        if (content == null || content.isEmpty()) return false;
+        int nl = content.indexOf('\n');
+        String firstLine = nl >= 0 ? content.substring(0, nl) : content;
+        return HEADING.matcher(firstLine).matches();
+    }
+
+    private static boolean isHeadingOnly(String content) {
+        if (content == null || content.isEmpty()) return false;
+        boolean sawHeading = false;
+        for (String line : content.split("\n", -1)) {
+            String trimmed = strip(line);
+            if (trimmed.isEmpty()) continue;
+            if (!HEADING.matcher(line).matches()) return false;
+            sawHeading = true;
+        }
+        return sawHeading;
+    }
+
+    /**
+     * Splits any chunk that spans across internal Markdown heading lines so sibling sections
+     * never bleed into the same chunk even when fallback tiers (legacy/heuristic) are selected.
+     * A leading heading-only intro (no body text yet) stays attached to its first subsection.
+     */
+    private static List<C> splitAtHeadingBoundaries(List<C> chunks, String text) {
+        if (chunks.isEmpty() || text.isEmpty()) return chunks;
+        var headingBounds = new TreeMap<Integer, String>();
+        var breadcrumbs = new TreeMap<Integer, String>();
+        breadcrumbs.put(0, "");
+        var hierarchy = new Hierarchy();
+        for (var line : lines(text)) {
+            if (line.level > 0) {
+                hierarchy.observe(line.text);
+                String hashes = hierarchy.hashes();
+                headingBounds.put(line.start, hashes);
+                breadcrumbs.put(line.start, hashes);
+            }
+        }
+        if (headingBounds.isEmpty()) return chunks;
+
+        int[] points = text.codePoints().toArray();
+        var out = new ArrayList<C>(chunks.size());
+        for (var c : chunks) {
+            if (c.end - c.start != len(c.content)) {
+                out.add(c);
+                continue;
+            }
+            var splits = headingBounds.subMap(c.start, false, c.end, false).keySet();
+            if (splits.isEmpty()) {
+                out.add(c);
+                continue;
+            }
+            int segStart = c.start;
+            var pointsToCut = new ArrayList<Integer>(splits);
+            pointsToCut.add(c.end);
+            for (int segEnd : pointsToCut) {
+                if (segEnd <= segStart) continue;
+                String seg = part(points, segStart, segEnd);
+                if (segEnd < c.end && isHeadingOnly(seg)) {
+                    // Keep leading heading-only prefix attached to its following section
+                    continue;
+                }
+                if (!strip(seg).isEmpty()) {
+                    var floor = breadcrumbs.floorEntry(segStart);
+                    String hdr = floor != null && !floor.getValue().isEmpty() ? floor.getValue() : c.header;
+                    out.add(new C(seg, hdr, segStart, segEnd, c.parentIndex));
+                }
+                segStart = segEnd;
+            }
+        }
+        return out;
     }
 
     static String common(String a, String b) {
