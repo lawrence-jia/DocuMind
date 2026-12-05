@@ -87,4 +87,13 @@ public class RagChatProperties {
     @Min(1) @Max(32) private int maxConcurrentTasks = 4;
     @Min(0) @Max(1000) private int maxQueuedTasks = 16;
     @Min(1) @Max(1_000_000) private int maxAnswerChars = 100_000;
+
+    /** P0 有界 Agentic 检索（Round 0 预取 + 充分性门控 + 独立 Sub-Agent 补查）配置。 */
+    private boolean agenticRetrievalEnabled = false;
+    @Min(0) @Max(3) private int agenticMaxFollowUpRounds = 1;
+    @Min(1) @Max(4) private int agenticMaxQueriesPerRound = 2;
+    @Min(1) @Max(10) private int agenticMinEvidenceCount = 3;
+    @Min(1) @Max(30) private int agenticMaxEvidenceCount = 8;
+    @Min(128) @Max(8192) private int agenticGateMaxOutputTokens = 384;
+    private String agenticGateModel = "";
 }

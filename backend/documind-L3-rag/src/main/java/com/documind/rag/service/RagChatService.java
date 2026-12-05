@@ -7,6 +7,7 @@ import com.documind.rag.controller.dto.RagChatRequest;
 import com.documind.rag.history.RagHistoryStore;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.documind.rag.prompt.*;
+import com.documind.rag.retrieval.AgenticRetrievalOrchestrator;
 import com.documind.rag.retrieval.RagRetrievalService;
 import com.documind.rag.stream.RagEvents;
 import com.documind.rag.trace.RagTraceRecorder;
@@ -49,6 +50,7 @@ public class RagChatService {
 
     private final RagTraceRecorder traceRecorder;
     private final ConversationSummaryDispatcher summaryDispatcher;
+    private final Optional<AgenticRetrievalOrchestrator> agenticRetrieval;
 
     public RagChatService(ChatTaskService tasks, RagRetrievalService retrieval, RagPromptBuilder prompts,
                           RagHistoryStore history, QueryTermNormalizer terms, QueryRewriteService rewrite, ObjectMapper json,
@@ -58,7 +60,18 @@ public class RagChatService {
                           RagTraceRecorder traceRecorder) {
         this(tasks, retrieval, prompts, history, terms, rewrite, json, client, models, properties,
                 executor, deadlines, attachments, traceRecorder,
-                new AsyncConversationSummaryDispatcher(history, client, models, properties, json, executor, deadlines));
+                new AsyncConversationSummaryDispatcher(history, client, models, properties, json, executor, deadlines),
+                Optional.empty());
+    }
+
+    public RagChatService(ChatTaskService tasks, RagRetrievalService retrieval, RagPromptBuilder prompts,
+                          RagHistoryStore history, QueryTermNormalizer terms, QueryRewriteService rewrite, ObjectMapper json,
+                          ChatClient client, AiModelProperties models, RagChatProperties properties,
+                          @Qualifier("ragChatExecutor") Executor executor,
+                          @Qualifier("ragChatDeadlines") ScheduledExecutorService deadlines, ChatAttachmentService attachments,
+                          RagTraceRecorder traceRecorder, ConversationSummaryDispatcher summaryDispatcher) {
+        this(tasks, retrieval, prompts, history, terms, rewrite, json, client, models, properties,
+                executor, deadlines, attachments, traceRecorder, summaryDispatcher, Optional.empty());
     }
 
     @Autowired
@@ -67,13 +80,15 @@ public class RagChatService {
                           ChatClient client, AiModelProperties models, RagChatProperties properties,
                           @Qualifier("ragChatExecutor") Executor executor,
                           @Qualifier("ragChatDeadlines") ScheduledExecutorService deadlines, ChatAttachmentService attachments,
-                          RagTraceRecorder traceRecorder, ConversationSummaryDispatcher summaryDispatcher) {
+                          RagTraceRecorder traceRecorder, ConversationSummaryDispatcher summaryDispatcher,
+                          Optional<AgenticRetrievalOrchestrator> agenticRetrieval) {
         this.tasks = tasks;
         this.retrieval = retrieval;
         this.prompts = prompts;
         this.attachments = attachments;
         this.traceRecorder = traceRecorder;
         this.summaryDispatcher = summaryDispatcher;
+        this.agenticRetrieval = agenticRetrieval == null ? Optional.empty() : agenticRetrieval;
         this.history = history;
         this.terms = terms;
         this.rewrite = rewrite;
@@ -380,6 +395,30 @@ public class RagChatService {
                     delta(properties.getFallbackFixedMessage());
                     succeed();
                     return;
+                }
+
+                if (agenticRetrieval.isPresent() && properties.isAgenticRetrievalEnabled()) {
+                    phase = "agentic";
+                    progress("retrieve");
+                    trace.startStage("AGENTIC_RETRIEVAL", "证据充分性评估与补查",
+                            "AgenticRetrievalOrchestrator", "refine",
+                            Map.of("initialEvidenceCount", result.size()));
+                    var kbIds = targets.stream().map(RagRetrievalService.Target::kbId).toList();
+                    var refined = agenticRetrieval.get().refine(
+                            question, kbIds, result, cancelled, properties.getFeedbackKinds());
+                    if (ended.get() || requested.get() != null) return;
+                    int initialCount = result.size();
+                    result = refined.evidence();
+                    var agenticMeta = new LinkedHashMap<String, Object>();
+                    agenticMeta.put("round1Sufficient", refined.round1Sufficient());
+                    agenticMeta.put("followUpRounds", refined.followUpRounds());
+                    agenticMeta.put("followUpQueries", refined.followUpQueries());
+                    agenticMeta.put("unresolvedGaps", refined.unresolvedGaps());
+                    agenticMeta.put("initialEvidenceCount", initialCount);
+                    agenticMeta.put("finalEvidenceCount", result.size());
+                    agenticMeta.put("addedEvidenceCount", refined.addedEvidenceCount());
+                    agenticMeta.put("degraded", refined.degraded());
+                    trace.completeStage(agenticMeta);
                 }
 
                 // 【业务节点 5: 上下文组装与溯源引用构建】

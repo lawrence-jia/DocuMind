@@ -628,6 +628,18 @@ public class RagRetrievalService {
             String draft,
             RetrievalDiagnostics diagnostics,
             OffsetDateTime evaluationAsOf) {
+        return retrieveRouted(targets, cancelled, kinds, draft, diagnostics, evaluationAsOf, List.of(), null);
+    }
+
+    public List<RagEvidence> retrieveRouted(
+            List<Target> targets,
+            BooleanSupplier cancelled,
+            List<Kind> kinds,
+            String draft,
+            RetrievalDiagnostics diagnostics,
+            OffsetDateTime evaluationAsOf,
+            List<RagEvidence> priorEvidence,
+            String gapContext) {
         OffsetDateTime asOf = evaluationAsOf != null ? evaluationAsOf : OffsetDateTime.now(ZoneOffset.UTC);
         if (targets.isEmpty() || targets.size() > 6) throw new ClientException("检索范围不合法");
         var scopes = new LinkedHashMap<String, KnowledgeBaseCatalog.Scope>();
@@ -639,9 +651,9 @@ public class RagRetrievalService {
             scopes.computeIfAbsent(target.kbId(), catalog::requireReady);
         }
         var queryVectors = new HashMap<EmbeddingKey, float[]>();
-        var pass = retrievePass(targets, scopes, cancelled, kinds, draft, diagnostics, asOf, queryVectors, true);
+        var pass = retrievePass(targets, scopes, cancelled, kinds, draft, diagnostics, asOf, queryVectors, true, priorEvidence, gapContext);
         if (pass.retry()) {
-            pass = retrievePass(targets, scopes, cancelled, kinds, draft, diagnostics, asOf, queryVectors, false);
+            pass = retrievePass(targets, scopes, cancelled, kinds, draft, diagnostics, asOf, queryVectors, false, priorEvidence, gapContext);
         }
         var selected = pass.selected();
         if (diagnostics != null) {
@@ -658,7 +670,8 @@ public class RagRetrievalService {
     private RetrievalPass retrievePass(
             List<Target> targets, Map<String, KnowledgeBaseCatalog.Scope> scopes, BooleanSupplier cancelled,
             List<Kind> kinds, String draft, RetrievalDiagnostics diagnostics, OffsetDateTime asOf,
-            Map<EmbeddingKey, float[]> queryVectors, boolean allowRetry) {
+            Map<EmbeddingKey, float[]> queryVectors, boolean allowRetry,
+            List<RagEvidence> priorEvidence, String gapContext) {
         var questions = new LinkedHashSet<String>();
         var channels = new ArrayList<List<RagEvidence>>();
         List<ScoredEvidence> singleKbResult = List.of();
@@ -685,16 +698,29 @@ public class RagRetrievalService {
             }
         }
         var questionList = List.copyOf(questions);
+        var rankQuestions = new ArrayList<String>(questionList.size() + 1);
+        if (gapContext != null && !gapContext.isBlank()) {
+            rankQuestions.add(gapContext.strip());
+        }
+        rankQuestions.addAll(questionList);
+        var priorScored = priorEvidence == null || priorEvidence.isEmpty()
+                ? List.<ScoredEvidence>of()
+                : priorEvidence.stream()
+                        .limit(5)
+                        .map(e -> new ScoredEvidence(e, 1.0, 1.0))
+                        .toList();
         var fused = targets.size() == 1 ? singleKbResult : fuseChannels(channels, 600);
         if (diagnostics != null) fused = fused.subList(0, diagnostics.admitted(fused.size()));
-        var initialRanking = scoreAndRank(questionList, fused, List.of(), resultLimit, cancelled);
+        var initialRanking = scoreAndRank(rankQuestions, fused, priorScored, resultLimit, cancelled);
         var fallbackOutcome =
                 maybeRunTable1Fallback(
                         targets, scopes, questionList, fused, initialRanking, resultLimit, cancelled, asOf);
         var effectiveFused = fallbackOutcome.fused();
         var effectiveInitialRanking = fallbackOutcome.ranking();
+        boolean skipInternalMultihop = !priorScored.isEmpty()
+                || shouldSkipMultihop(questionList, effectiveInitialRanking);
         var scored =
-                shouldSkipMultihop(questionList, effectiveInitialRanking)
+                skipInternalMultihop
                         ? effectiveInitialRanking.items()
                         : runMultihopExpansion(
                                 scopes,
