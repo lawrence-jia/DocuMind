@@ -61,6 +61,9 @@ public class RagPromptBuilder {
                         useFairShare
                                 ? Math.max(0, remaining - minFloor * (nonBlank.size() - 1 - idx))
                                 : remaining;
+                if (properties.isTwoTierRenderingEnabled() && idx >= properties.getTwoTierRawSlots()) {
+                    itemCap = Math.min(itemCap, properties.getTwoTierSummaryMaxChars());
+                }
                 int max = Math.min(itemCap, contentLen);
                 int low = 0, high = max;
                 while (low < high) {
@@ -78,6 +81,9 @@ public class RagPromptBuilder {
                 remaining -= chosen.codePointCount(0, chosen.length());
             }
             if (sources.isEmpty()) throw new ClientException("没有可用知识依据，应返回无依据提示而不是请求模型生成");
+            if (properties.isChronologicalReorderEnabled() && sources.size() > 1) {
+                sources = reorderChronologicallyIfNeeded(sources);
+            }
             String selectedSummary = summary == null || summary.isBlank() || properties.getMaxSummaryChars() == 0
                     ? null : prefix(summary, Math.min(properties.getMaxSummaryChars(), summary.codePointCount(0, summary.length())));
             if (selectedSummary != null && bytes(question, selectedSummary, List.of(), sources,attachmentData) > inputLimit) selectedSummary = null;
@@ -190,11 +196,34 @@ public class RagPromptBuilder {
 
     private String prefix(String text, int points) { return text.substring(0, text.offsetByCodePoints(0, points)); }
 
+    private static ArrayList<RagCitation> reorderChronologicallyIfNeeded(List<RagCitation> sources) {
+        long datedCount = sources.stream().filter(c -> c.effectiveFrom() != null).count();
+        if (datedCount < 2) {
+            return new ArrayList<>(sources);
+        }
+        var sorted = new ArrayList<RagCitation>(sources);
+        sorted.sort((a, b) -> {
+            if (a.effectiveFrom() == null && b.effectiveFrom() == null) return 0;
+            if (a.effectiveFrom() == null) return 1;
+            if (b.effectiveFrom() == null) return -1;
+            return a.effectiveFrom().compareTo(b.effectiveFrom());
+        });
+        var reindexed = new ArrayList<RagCitation>(sorted.size());
+        for (int i = 0; i < sorted.size(); i++) {
+            var c = sorted.get(i);
+            reindexed.add(new RagCitation(i + 1, c.kbId(), c.docId(), c.chunkId(), c.snippet(), c.distance(),
+                    c.docName(), c.fileType(), c.sourceType(), c.evidenceId(), c.sourceLocators(),
+                    c.matchedChunkIds(), c.contextChunkIds(), c.publishedParseVersion(), c.authorityTier(),
+                    c.versionLabel(), c.effectiveFrom(), c.effectiveTo()));
+        }
+        return reindexed;
+    }
+
     /**
      * Extracts a query-relevant window when {@code content} exceeds {@code maxCodePoints},
      * preserving the leading section header if the best-matching segment lies later in the chunk.
      */
-    static String extractRelevantSnippet(String question, String content, int maxCodePoints) {
+    public static String extractRelevantSnippet(String question, String content, int maxCodePoints) {
         if (content == null || content.isEmpty() || maxCodePoints <= 0) return "";
         int totalCp = content.codePointCount(0, content.length());
         if (totalCp <= maxCodePoints) return content;

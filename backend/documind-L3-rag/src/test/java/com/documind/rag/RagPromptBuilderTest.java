@@ -91,4 +91,40 @@ class RagPromptBuilderTest {
         var prepared = builder.build("short evidence", result(exact), null, List.of(), "");
         assertEquals(exact, prepared.citations().get(0).snippet());
     }
+
+    @Test void twoTierRenderingKeepsTopRawSlotsAndCapsTailSummaries() {
+        properties.setMaxContextChars(5000);
+        properties.setTwoTierRenderingEnabled(true);
+        properties.setTwoTierRawSlots(3);
+        properties.setTwoTierSummaryMaxChars(80);
+        String longBody = "这是完整的制度正文内容，用于验证两级上下文渲染策略。".repeat(8);
+        var prepared = builder.build("制度正文", result(longBody, longBody, longBody, longBody), null, List.of(), "");
+        assertEquals(4, prepared.citations().size());
+        assertEquals(longBody, prepared.citations().get(0).snippet());
+        assertEquals(longBody, prepared.citations().get(2).snippet());
+        assertTrue(prepared.citations().get(3).snippet().codePointCount(0, prepared.citations().get(3).snippet().length()) <= 80);
+    }
+
+    @Test void chronologicalReorderSortsDatedEvidenceAscendingAndReindexes() {
+        properties.setMaxContextChars(2000);
+        properties.setChronologicalReorderEnabled(true);
+        var t2025 = java.time.OffsetDateTime.parse("2025-06-01T00:00:00Z");
+        var t2024 = java.time.OffsetDateTime.parse("2024-01-01T00:00:00Z");
+        var evNewer = new RagEvidence.Vector(new KnowledgeVectorSearchService.Hit(
+                "c-new", "d2", "kb", "新版规定 2025", 0.05, "2025版.pdf", "pdf",
+                List.of(), "vector", null, List.of("c-new"), List.of("c-new"),
+                null, "v2", t2025, null, null));
+        var evOlder = new RagEvidence.Vector(new KnowledgeVectorSearchService.Hit(
+                "c-old", "d1", "kb", "旧版规定 2024", 0.15, "2024版.pdf", "pdf",
+                List.of(), "vector", null, List.of("c-old"), List.of("c-old"),
+                null, "v1", t2024, null, null));
+        var evUndated = new RagEvidence.Vector(new KnowledgeVectorSearchService.Hit(
+                "c-undated", "d3", "kb", "无日期补充说明", 0.10, "补充.pdf", "pdf"));
+
+        var prepared = builder.build("规定", List.of(evNewer, evUndated, evOlder), null, List.of(), "");
+        assertEquals(List.of("c-old", "c-new", "c-undated"),
+                prepared.citations().stream().map(c -> c.chunkId()).toList());
+        assertEquals(List.of(1, 2, 3),
+                prepared.citations().stream().map(c -> c.index()).toList());
+    }
 }

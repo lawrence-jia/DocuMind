@@ -8,6 +8,7 @@ import com.documind.rag.history.RagHistoryStore;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.documind.rag.prompt.*;
 import com.documind.rag.retrieval.AgenticRetrievalOrchestrator;
+import com.documind.rag.retrieval.MinimalAgentOrchestrator;
 import com.documind.rag.retrieval.RagRetrievalService;
 import com.documind.rag.stream.RagEvents;
 import com.documind.rag.trace.RagTraceRecorder;
@@ -51,6 +52,7 @@ public class RagChatService {
     private final RagTraceRecorder traceRecorder;
     private final ConversationSummaryDispatcher summaryDispatcher;
     private final Optional<AgenticRetrievalOrchestrator> agenticRetrieval;
+    private final Optional<MinimalAgentOrchestrator> minimalAgent;
 
     public RagChatService(ChatTaskService tasks, RagRetrievalService retrieval, RagPromptBuilder prompts,
                           RagHistoryStore history, QueryTermNormalizer terms, QueryRewriteService rewrite, ObjectMapper json,
@@ -61,7 +63,7 @@ public class RagChatService {
         this(tasks, retrieval, prompts, history, terms, rewrite, json, client, models, properties,
                 executor, deadlines, attachments, traceRecorder,
                 new AsyncConversationSummaryDispatcher(history, client, models, properties, json, executor, deadlines),
-                Optional.empty());
+                Optional.empty(), Optional.empty());
     }
 
     public RagChatService(ChatTaskService tasks, RagRetrievalService retrieval, RagPromptBuilder prompts,
@@ -71,7 +73,18 @@ public class RagChatService {
                           @Qualifier("ragChatDeadlines") ScheduledExecutorService deadlines, ChatAttachmentService attachments,
                           RagTraceRecorder traceRecorder, ConversationSummaryDispatcher summaryDispatcher) {
         this(tasks, retrieval, prompts, history, terms, rewrite, json, client, models, properties,
-                executor, deadlines, attachments, traceRecorder, summaryDispatcher, Optional.empty());
+                executor, deadlines, attachments, traceRecorder, summaryDispatcher, Optional.empty(), Optional.empty());
+    }
+
+    public RagChatService(ChatTaskService tasks, RagRetrievalService retrieval, RagPromptBuilder prompts,
+                          RagHistoryStore history, QueryTermNormalizer terms, QueryRewriteService rewrite, ObjectMapper json,
+                          ChatClient client, AiModelProperties models, RagChatProperties properties,
+                          @Qualifier("ragChatExecutor") Executor executor,
+                          @Qualifier("ragChatDeadlines") ScheduledExecutorService deadlines, ChatAttachmentService attachments,
+                          RagTraceRecorder traceRecorder, ConversationSummaryDispatcher summaryDispatcher,
+                          Optional<AgenticRetrievalOrchestrator> agenticRetrieval) {
+        this(tasks, retrieval, prompts, history, terms, rewrite, json, client, models, properties,
+                executor, deadlines, attachments, traceRecorder, summaryDispatcher, agenticRetrieval, Optional.empty());
     }
 
     @Autowired
@@ -81,7 +94,8 @@ public class RagChatService {
                           @Qualifier("ragChatExecutor") Executor executor,
                           @Qualifier("ragChatDeadlines") ScheduledExecutorService deadlines, ChatAttachmentService attachments,
                           RagTraceRecorder traceRecorder, ConversationSummaryDispatcher summaryDispatcher,
-                          Optional<AgenticRetrievalOrchestrator> agenticRetrieval) {
+                          Optional<AgenticRetrievalOrchestrator> agenticRetrieval,
+                          Optional<MinimalAgentOrchestrator> minimalAgent) {
         this.tasks = tasks;
         this.retrieval = retrieval;
         this.prompts = prompts;
@@ -89,6 +103,7 @@ public class RagChatService {
         this.traceRecorder = traceRecorder;
         this.summaryDispatcher = summaryDispatcher;
         this.agenticRetrieval = agenticRetrieval == null ? Optional.empty() : agenticRetrieval;
+        this.minimalAgent = minimalAgent == null ? Optional.empty() : minimalAgent;
         this.history = history;
         this.terms = terms;
         this.rewrite = rewrite;
@@ -327,6 +342,7 @@ public class RagChatService {
                         : understood.queries();
                 trace.completeStage(Map.of(
                         "intent", intent.name(),
+                        "needsAgent", understood.needsAgent(),
                         "retrievalSkipped", intent != QueryRewriteService.QueryIntent.KB_SEARCH,
                         "queries", queries));
                 switch (intent) {
@@ -397,7 +413,30 @@ public class RagChatService {
                     return;
                 }
 
-                if (agenticRetrieval.isPresent() && properties.isAgenticRetrievalEnabled()) {
+                if (minimalAgent.isPresent() && properties.isMinimalAgentEnabled() && understood.needsAgent()) {
+                    phase = "agentic";
+                    progress("retrieve");
+                    trace.startStage("MINIMAL_AGENT", "极简代理按需补查与精读",
+                            "MinimalAgentOrchestrator", "refine",
+                            Map.of("initialEvidenceCount", result.size()));
+                    var kbIds = targets.stream().map(RagRetrievalService.Target::kbId).toList();
+                    var refined = minimalAgent.get().refine(
+                            question, kbIds, result, queries, cancelled, properties.getFeedbackKinds());
+                    if (ended.get() || requested.get() != null) return;
+                    int initialCount = result.size();
+                    result = refined.evidence();
+                    var agentMeta = new LinkedHashMap<String, Object>();
+                    agentMeta.put("steps", refined.steps());
+                    agentMeta.put("searchCalls", refined.searchCalls());
+                    agentMeta.put("readCalls", refined.readCalls());
+                    agentMeta.put("readChunkCount", refined.readChunkCount());
+                    agentMeta.put("initialEvidenceCount", initialCount);
+                    agentMeta.put("finalEvidenceCount", result.size());
+                    agentMeta.put("addedEvidenceCount", refined.addedEvidenceCount());
+                    agentMeta.put("earlyStopReason", refined.earlyStopReason());
+                    agentMeta.put("degraded", refined.degraded());
+                    trace.completeStage(agentMeta);
+                } else if (agenticRetrieval.isPresent() && properties.isAgenticRetrievalEnabled()) {
                     phase = "agentic";
                     progress("retrieve");
                     trace.startStage("AGENTIC_RETRIEVAL", "证据充分性评估与补查",

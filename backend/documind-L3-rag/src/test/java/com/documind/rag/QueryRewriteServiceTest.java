@@ -80,4 +80,18 @@ class QueryRewriteServiceTest {
         assertTrue(result.needsRetrieval());
         assertEquals(List.of("你好"), result.queries());
     }
+
+    @Test void understandParsesNeedsAgentFlagSafely() {
+        var complex = service.understand("对比两个版本的差旅例外条款", List.of(), false, "model",
+                req -> "{\"intent\":\"kb_search\",\"needs_agent\":true,\"rewrite\":\"对比版本差旅例外\",\"sub_questions\":[\"V1例外\",\"V2例外\"]}");
+        assertTrue(complex.needsAgent());
+
+        var simple = service.understand("差旅标准是多少", List.of(), false, "model",
+                req -> "{\"intent\":\"kb_search\",\"rewrite\":\"差旅标准\",\"sub_questions\":[]}");
+        assertFalse(simple.needsAgent());
+
+        var chat = service.understand("你好", List.of(), false, "model",
+                req -> "{\"intent\":\"chitchat\",\"needs_agent\":true,\"rewrite\":\"\",\"sub_questions\":[]}");
+        assertFalse(chat.needsAgent());
+    }
 }
