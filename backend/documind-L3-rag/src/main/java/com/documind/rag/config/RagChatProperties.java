@@ -99,8 +99,8 @@ public class RagChatProperties {
 
     /** BRIDGE 两级上下文渲染（Top-r 原文 + 尾部摘要）与时间序重排配置。 */
     private boolean twoTierRenderingEnabled = true;
-    @Min(1) @Max(20) private int twoTierRawSlots = 3;
-    @Min(64) @Max(4000) private int twoTierSummaryMaxChars = 320;
+    @Min(1) @Max(20) private int twoTierRawSlots = 5;
+    @Min(64) @Max(4000) private int twoTierSummaryMaxChars = 480;
     private boolean chronologicalReorderEnabled = true;
 
     /** 极简 2 工具 Agent（A-RAG 分层搜索/按需精读 + 去重 Set + 重叠度早停）配置。 */
