@@ -97,8 +97,8 @@ public class RagChatProperties {
     @Min(128) @Max(8192) private int agenticGateMaxOutputTokens = 384;
     private String agenticGateModel = "";
 
-    /** BRIDGE 两级上下文渲染（Top-r 原文 + 尾部摘要）与时间序重排配置。 */
-    private boolean twoTierRenderingEnabled = true;
+    /** BRIDGE 两级上下文渲染（Top-r 原文 + 尾部摘要）与时间序重排配置；8 条以内默认关闭，上下文扩到 15+ 时按需开启。 */
+    private boolean twoTierRenderingEnabled = false;
     @Min(1) @Max(20) private int twoTierRawSlots = 5;
     @Min(64) @Max(4000) private int twoTierSummaryMaxChars = 480;
     private boolean chronologicalReorderEnabled = true;
