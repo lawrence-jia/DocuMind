@@ -74,7 +74,7 @@ public class QueryRewriteService {
                     new ChatMessage(ChatMessage.Role.SYSTEM, systemPrompt),
                     new ChatMessage(ChatMessage.Role.USER, input)), 512);
             var root = json.reader().with(com.fasterxml.jackson.databind.DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
-                    .readTree(invoke.apply(request));
+                    .readTree(stripCodeFence(invoke.apply(request)));
             if (root == null || !root.isObject()) throw new IllegalArgumentException("invalid rewrite response");
             QueryIntent intent = properties.isIntentRoutingEnabled()
                     ? QueryIntent.fromWire(root.path("intent").textValue())
@@ -106,5 +106,18 @@ public class QueryRewriteService {
         if (text == null) return;
         String value = text.strip();
         if (!value.isEmpty() && value.codePointCount(0, value.length()) <= 2000) queries.add(value);
+    }
+
+    private static String stripCodeFence(String raw) {
+        String content = raw == null ? "" : raw.strip();
+        if (content.startsWith("```json")) {
+            content = content.substring(7).strip();
+        } else if (content.startsWith("```")) {
+            content = content.substring(3).strip();
+        }
+        if (content.endsWith("```")) {
+            content = content.substring(0, content.length() - 3).strip();
+        }
+        return content;
     }
 }

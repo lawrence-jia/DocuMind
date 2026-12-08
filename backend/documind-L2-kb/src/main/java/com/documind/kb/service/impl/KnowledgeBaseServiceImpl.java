@@ -213,7 +213,8 @@ public class KnowledgeBaseServiceImpl implements KnowledgeBaseService {
                 .eq(KnowledgeBaseDO::getDeleted, 0)
                 .orderByDesc(KnowledgeBaseDO::getUpdateTime);
 
-        Page<KnowledgeBaseDO> page = new Page<>(requestParam.getCurrent(), requestParam.getSize());
+        long size = Math.min(200L, Math.max(1L, requestParam.getSize()));
+        Page<KnowledgeBaseDO> page = new Page<>(requestParam.getCurrent(), size);
         IPage<KnowledgeBaseDO> result = knowledgeBaseMapper.selectPage(page, queryWrapper);
 
         Map<String, Long> docCountMap = new HashMap<>();

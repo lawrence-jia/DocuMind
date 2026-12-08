@@ -35,10 +35,9 @@ public class DataBaseConfig{
     @Bean
     public MybatisPlusInterceptor mybatisPlusInterceptor(){
         MybatisPlusInterceptor mybatisPlusInterceptor = new MybatisPlusInterceptor();
-        mybatisPlusInterceptor.addInnerInterceptor(
-                // 分页内部拦截器，指定数据库为 PostgreSQL（不同数据库的分页 SQL 语法不同）
-                new PaginationInnerInterceptor(DbType.POSTGRE_SQL)
-        );
+        PaginationInnerInterceptor pagination = new PaginationInnerInterceptor(DbType.POSTGRE_SQL);
+        pagination.setMaxLimit(200L);
+        mybatisPlusInterceptor.addInnerInterceptor(pagination);
         return mybatisPlusInterceptor;
     }
 

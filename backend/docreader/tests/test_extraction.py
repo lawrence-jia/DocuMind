@@ -116,7 +116,8 @@ def test_unsupported_engine_corrupt_input_and_expansion_fail_explicitly():
         preflight(data.getvalue(), "docx")
 
 
-def test_grpc_upload_contract_uses_real_worker_and_reports_errors():
+def test_grpc_upload_contract_uses_real_worker_and_reports_errors(monkeypatch):
+    monkeypatch.setenv("DOCREADER_ALLOW_INSECURE", "1")
     import asyncio
     import grpc
     from grpc_server import create_server
@@ -193,6 +194,7 @@ def test_spreadsheet_embedded_image_has_cell_locator_and_ocr_text():
 
 
 def test_grpc_cancellation_kills_the_owned_parser_process(monkeypatch):
+    monkeypatch.setenv("DOCREADER_ALLOW_INSECURE", "1")
     import asyncio
     import grpc
     import grpc_server
@@ -253,5 +255,27 @@ def test_page_preview_renders_only_requested_page_without_ocr():
     assert result["metadata"]["page"] == 2
     image = Image.open(io.BytesIO(base64.b64decode(result["image_refs"][0]["image_data"])))
     assert image.format == "JPEG"
+
+
+def test_grpc_auth_fails_closed_when_api_key_not_configured(monkeypatch):
+    monkeypatch.delenv("DOCREADER_API_KEY", raising=False)
+    monkeypatch.delenv("DOCREADER_ALLOW_INSECURE", raising=False)
+    import asyncio
+    import grpc
+    from grpc_server import create_server
+    from proto import docreader_pb2 as pb, docreader_pb2_grpc as rpc
+
+    async def verify():
+        server, port = await create_server()
+        try:
+            async with grpc.aio.insecure_channel(f"127.0.0.1:{port}") as channel:
+                client = rpc.DocReaderStub(channel)
+                with pytest.raises(grpc.aio.AioRpcError) as exc:
+                    await client.ListEngines(pb.ListEnginesRequest())
+                assert exc.value.code() == grpc.StatusCode.UNAUTHENTICATED
+        finally:
+            await server.stop(0)
+
+    asyncio.run(verify())
     with pytest.raises(ValueError):
         extract(request(pdf(), "pdf", render_page="99"))

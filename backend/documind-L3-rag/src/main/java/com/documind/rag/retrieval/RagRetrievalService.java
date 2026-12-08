@@ -490,8 +490,11 @@ public class RagRetrievalService {
                 .map(item -> new ScoredEvidence(item.evidence(),
                         item.score() * authorityMultiplier(item.evidence()), item.modelScore()))
                 .sorted(Comparator.comparingDouble(ScoredEvidence::score).reversed()).toList();
+        boolean anchored = false;
         if (allowTop1Anchor) {
+            var beforeTop = collapsed.get(0);
             collapsed = anchorClearRerankWinner(collapsed);
+            anchored = collapsed.get(0) != beforeTop;
         }
         if (properties.isDppDiversityEnabled() && collapsed.size() > 1) {
             var ranked = collapsed.stream().map(ScoredEvidence::evidence).toList();
@@ -506,7 +509,8 @@ public class RagRetrievalService {
                                 ScoredEvidence::score,
                                 item -> item.evidence().content(),
                                 resultLimit,
-                                properties.getMmrLambda())
+                                properties.getMmrLambda(),
+                                anchored)
                         : collapsed.stream().limit(resultLimit).toList();
         return selected.stream().map(ScoredEvidence::evidence).toList();
     }

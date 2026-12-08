@@ -25,11 +25,24 @@ public final class WeKnoraMmrSelector {
             Function<T, String> textExtractor,
             int k,
             double lambda) {
+        return select(items, scoreExtractor, textExtractor, k, lambda, false);
+    }
+
+    public static <T> List<T> select(
+            List<T> items,
+            ToDoubleFunction<T> scoreExtractor,
+            Function<T, String> textExtractor,
+            int k,
+            double lambda,
+            boolean pinFirst) {
         if (items == null || items.isEmpty() || k <= 0) {
             return List.of();
         }
         int limit = Math.min(k, items.size());
         if (limit == 1) {
+            if (pinFirst) {
+                return List.of(items.get(0));
+            }
             int best = 0;
             double bestScore = Double.NEGATIVE_INFINITY;
             for (int i = 0; i < items.size(); i++) {
@@ -58,13 +71,15 @@ public final class WeKnoraMmrSelector {
 
         while (selected.size() < limit && !remaining.isEmpty()) {
             int bestPos = 0;
-            double bestMmr = Double.NEGATIVE_INFINITY;
-            for (int pos = 0; pos < remaining.size(); pos++) {
-                int idx = remaining.get(pos);
-                double mmr = lambda * scores[idx] - (1.0 - lambda) * maxRedundancy[idx];
-                if (mmr > bestMmr) {
-                    bestMmr = mmr;
-                    bestPos = pos;
+            if (!(pinFirst && selected.isEmpty())) {
+                double bestMmr = Double.NEGATIVE_INFINITY;
+                for (int pos = 0; pos < remaining.size(); pos++) {
+                    int idx = remaining.get(pos);
+                    double mmr = lambda * scores[idx] - (1.0 - lambda) * maxRedundancy[idx];
+                    if (mmr > bestMmr) {
+                        bestMmr = mmr;
+                        bestPos = pos;
+                    }
                 }
             }
             int chosen = remaining.remove(bestPos);

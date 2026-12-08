@@ -222,4 +222,13 @@ class RagWeKnoraParityTest {
         assertEquals(2, case2.size());
         assertEquals(List.of(0, 1), case2.stream().map(ConfiguredReranker.Rank::index).toList());
     }
+
+    @Test
+    void mmrPinFirstPreservesAnchoredTop1EvenWhenSecondHasHigherScore() {
+        var anchored = List.of("anchored-winner", "higher-base-score", "third");
+        var scores = java.util.Map.of("anchored-winner", 0.70, "higher-base-score", 0.90, "third", 0.50);
+        var selected = WeKnoraMmrSelector.select(
+                anchored, scores::get, s -> s, 2, 0.7, true);
+        assertEquals(List.of("anchored-winner", "higher-base-score"), selected);
+    }
 }

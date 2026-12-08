@@ -265,8 +265,9 @@ public class RagChatService {
             try { send(RagEvents.META, new RagEvents.Meta(registration.conversationId(), registration.taskId(), registration.messageId())); }
             catch (IOException | IllegalStateException failure) { disconnected(); }
             if (ended.get()) return;
-            var timeout = deadlines.schedule(() -> requestEnd(new Ending("FAILED", ChatTaskService.Failure.TIMEOUT,
-                    "问答超时，请稍后重试")), Math.max(0L, deadlineMillis - System.currentTimeMillis()), TimeUnit.MILLISECONDS);
+            var timeout = deadlines.schedule(() -> CompletableFuture.runAsync(() ->
+                    requestEnd(new Ending("FAILED", ChatTaskService.Failure.TIMEOUT, "问答超时，请稍后重试"))),
+                    Math.max(0L, deadlineMillis - System.currentTimeMillis()), TimeUnit.MILLISECONDS);
             deadline = timeout;
             if (ended.get()) { timeout.cancel(false); return; }
             var keepalive = deadlines.scheduleWithFixedDelay(this::heartbeat, 10, 10, TimeUnit.SECONDS);
@@ -421,7 +422,7 @@ public class RagChatService {
                             Map.of("initialEvidenceCount", result.size()));
                     var kbIds = targets.stream().map(RagRetrievalService.Target::kbId).toList();
                     var refined = minimalAgent.get().refine(
-                            question, kbIds, result, queries, cancelled, properties.getFeedbackKinds());
+                            question, kbIds, result, queries, cancelled, properties.getFeedbackKinds(), this::intermediate);
                     if (ended.get() || requested.get() != null) return;
                     int initialCount = result.size();
                     result = refined.evidence();
@@ -444,7 +445,7 @@ public class RagChatService {
                             Map.of("initialEvidenceCount", result.size()));
                     var kbIds = targets.stream().map(RagRetrievalService.Target::kbId).toList();
                     var refined = agenticRetrieval.get().refine(
-                            question, kbIds, result, cancelled, properties.getFeedbackKinds());
+                            question, kbIds, result, cancelled, properties.getFeedbackKinds(), this::intermediate);
                     if (ended.get() || requested.get() != null) return;
                     int initialCount = result.size();
                     result = refined.evidence();

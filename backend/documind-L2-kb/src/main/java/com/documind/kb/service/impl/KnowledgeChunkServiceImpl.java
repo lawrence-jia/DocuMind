@@ -104,7 +104,8 @@ public class KnowledgeChunkServiceImpl implements KnowledgeChunkService {
                 .eq(requestParam.getEnabled() != null, KnowledgeChunkDO::getEnabled, requestParam.getEnabled())
                 .orderByAsc(KnowledgeChunkDO::getChunkIndex);
 
-        Page<KnowledgeChunkDO> page = new Page<>(requestParam.getCurrent(), requestParam.getSize());
+        long size = Math.min(200L, Math.max(1L, requestParam.getSize()));
+        Page<KnowledgeChunkDO> page = new Page<>(requestParam.getCurrent(), size);
         IPage<KnowledgeChunkDO> result = chunkMapper.selectPage(page, queryWrapper);
         return result.convert(each -> BeanUtil.toBean(each, KnowledgeChunkVO.class));
     }

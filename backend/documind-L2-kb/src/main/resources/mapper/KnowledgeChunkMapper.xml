@@ -256,8 +256,8 @@
     </select>
     <select id="searchKeywordByTerm" resultMap="vectorHit">
         WITH q AS (
-            SELECT phraseto_tsquery('simple', #{term}) AS term_q,
-                   documind_keyword_query(#{question}) || phraseto_tsquery('simple', #{term}) AS rank_q
+            SELECT plainto_tsquery('simple', documind_lexical_text(#{term})) AS term_q,
+                   documind_keyword_query(#{question}) || plainto_tsquery('simple', documind_lexical_text(#{term})) AS rank_q
         ),
         scored AS (
             SELECT c.id, c.doc_id, c.kb_id,

@@ -391,6 +391,15 @@ public class DocumentPostprocessingService {
                         w.id,
                         w.token);
         if (changed == 0) return;
+        if ("failed".equals(state) || "cancelled".equals(state)) {
+            jdbc.update(
+                    "DELETE FROM t_knowledge_vector WHERE id IN (SELECT id FROM t_knowledge_chunk WHERE generation_task_id=? AND published=FALSE)",
+                    w.id);
+            jdbc.update(
+                    "DELETE FROM t_knowledge_chunk WHERE generation_task_id=? AND published=FALSE",
+                    w.id);
+            storage.release(docId, version, w.id);
+        }
         if ("wiki".equals(w.row.get("kind")))
             jdbc.update("UPDATE t_wiki_ingest_op SET status=? WHERE id=?", state, w.id);
         if (!current(doc, w.row, true)) return;

@@ -106,8 +106,8 @@ public class S3ObjectStorageClientImpl implements ObjectStorageClient {
             if (code < 200 || code >= 300) {
                 String errorBody = readErrorStream(conn);
                 throw new IOException(String.format(
-                        "S3 流式上传失败: HTTP %d, url=%s, body=%s",
-                        code, presignedReq.url(), errorBody));
+                        "S3 流式上传失败: HTTP %d, path=%s, body=%s",
+                        code, presignedReq.url().getPath(), errorBody));
             }
         } finally {
             conn.disconnect();

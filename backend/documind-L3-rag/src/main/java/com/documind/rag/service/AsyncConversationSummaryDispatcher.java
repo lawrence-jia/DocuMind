@@ -102,7 +102,7 @@ public class AsyncConversationSummaryDispatcher implements ConversationSummaryDi
                     () -> {
                         try {
                             var loaded =
-                                    history.load(
+                                    history.loadForSummary(
                                             userId,
                                             conversationId,
                                             taskId,

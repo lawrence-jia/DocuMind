@@ -94,4 +94,12 @@ class QueryRewriteServiceTest {
                 req -> "{\"intent\":\"chitchat\",\"needs_agent\":true,\"rewrite\":\"\",\"sub_questions\":[]}");
         assertFalse(chat.needsAgent());
     }
+
+    @Test void understandStripsMarkdownCodeFences() {
+        var fenced = service.understand("原问题", List.of(), false, "model",
+                req -> "```json\n{\"intent\":\"kb_search\",\"needs_agent\":true,\"rewrite\":\"围栏改写\",\"sub_questions\":[\"子问题\"]}\n```");
+        assertEquals(QueryRewriteService.QueryIntent.KB_SEARCH, fenced.intent());
+        assertTrue(fenced.needsAgent());
+        assertEquals(List.of("围栏改写", "子问题"), fenced.queries());
+    }
 }

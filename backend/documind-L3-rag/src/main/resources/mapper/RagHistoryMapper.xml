@@ -33,6 +33,15 @@
         )
     </select>
 
+    <select id="hasTask" resultType="boolean">
+        SELECT EXISTS (
+            SELECT 1 FROM t_chat_task t
+            JOIN t_conversation c ON c.conversation_id = t.conversation_id AND c.user_id = t.user_id
+            WHERE t.id = #{taskId} AND t.user_id = #{userId} AND t.conversation_id = #{conversationId}
+              AND t.status IN ('RUNNING', 'SUCCESS') AND c.deleted = 0
+        )
+    </select>
+
     <select id="selectSummary" resultMap="summaryRow">
         SELECT s.content, s.last_task_id, s.version
         FROM t_conversation_summary s
@@ -52,10 +61,26 @@
              AND current.conversation_id = t.conversation_id AND current.status = 'RUNNING'
     </sql>
 
+    <sql id="completedTurnForSummary">
+        FROM t_chat_task t
+        JOIN t_message q ON q.id = t.user_message_id AND q.user_id = t.user_id
+             AND q.conversation_id = t.conversation_id AND q.deleted = 0 AND q.role = 'user'
+        JOIN t_message a ON a.id = t.assistant_message_id AND a.user_id = t.user_id
+             AND a.conversation_id = t.conversation_id AND a.deleted = 0 AND a.role = 'assistant'
+        JOIN t_chat_task current ON current.id = #{scope.taskId} AND current.user_id = t.user_id
+             AND current.conversation_id = t.conversation_id AND current.status IN ('RUNNING', 'SUCCESS')
+    </sql>
+
     <sql id="beforeCurrentTask">
         t.user_id = #{scope.userId} AND t.conversation_id = #{scope.conversationId}
         AND t.status = 'SUCCESS' AND q.content &lt;> '' AND a.content &lt;> ''
         AND (t.create_time, t.id) &lt; (current.create_time, current.id)
+    </sql>
+
+    <sql id="upToCurrentTask">
+        t.user_id = #{scope.userId} AND t.conversation_id = #{scope.conversationId}
+        AND t.status = 'SUCCESS' AND q.content &lt;> '' AND a.content &lt;> ''
+        AND (t.create_time, t.id) &lt;= (current.create_time, current.id)
     </sql>
 
     <select id="selectTurns" resultMap="turnRow">
@@ -82,6 +107,30 @@
         LIMIT #{limit}
     </select>
 
+    <select id="selectTurnsIncludingCurrent" resultMap="turnRow">
+        SELECT t.id, q.content AS question, a.content AS answer
+        <include refid="completedTurnForSummary"/>
+        JOIN t_conversation c ON c.user_id = t.user_id AND c.conversation_id = t.conversation_id AND c.deleted = 0
+        WHERE <include refid="upToCurrentTask"/>
+        <if test="afterTaskId != null">
+            AND (t.create_time, t.id) > (
+                SELECT x.create_time, x.id FROM t_chat_task x
+                WHERE x.id = #{afterTaskId} AND x.user_id = t.user_id AND x.conversation_id = t.conversation_id
+            )
+        </if>
+        <if test="beforeTaskId != null">
+            AND (t.create_time, t.id) &lt; (
+                SELECT x.create_time, x.id FROM t_chat_task x
+                WHERE x.id = #{beforeTaskId} AND x.user_id = t.user_id AND x.conversation_id = t.conversation_id
+            )
+        </if>
+        <choose>
+            <when test="ascending">ORDER BY t.create_time ASC, t.id ASC</when>
+            <otherwise>ORDER BY t.create_time DESC, t.id DESC</otherwise>
+        </choose>
+        LIMIT #{limit}
+    </select>
+
     <select id="lockLiveConversation" resultType="string">
         SELECT id FROM t_conversation
         WHERE user_id = #{userId} AND conversation_id = #{conversationId} AND deleted = 0 FOR UPDATE
@@ -89,8 +138,8 @@
 
     <select id="selectSummaryTarget" resultType="string">
         SELECT t.assistant_message_id
-        <include refid="completedTurn"/>
-        WHERE t.id = #{throughTaskId} AND <include refid="beforeCurrentTask"/>
+        <include refid="completedTurnForSummary"/>
+        WHERE t.id = #{throughTaskId} AND <include refid="upToCurrentTask"/>
     </select>
 
     <select id="lockSummary" resultMap="summaryVersion">

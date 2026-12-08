@@ -7,17 +7,17 @@ services:
       - ":9000"
       - "--console-enable"
       - "--access-key"
-      - "rustfsadmin"
+      - "${RUSTFS_ACCESS_KEY:?RUSTFS_ACCESS_KEY is required}"
       - "--secret-key"
-      - "rustfsadmin"
+      - "${RUSTFS_SECRET_KEY:?RUSTFS_SECRET_KEY is required}"
       - "/data"
     environment:
-      - RUSTFS_ACCESS_KEY=rustfsadmin
-      - RUSTFS_SECRET_KEY=rustfsadmin
+      - RUSTFS_ACCESS_KEY=${RUSTFS_ACCESS_KEY:?RUSTFS_ACCESS_KEY is required}
+      - RUSTFS_SECRET_KEY=${RUSTFS_SECRET_KEY:?RUSTFS_SECRET_KEY is required}
       - RUSTFS_CONSOLE_ENABLE=true
     ports:
-      - "9000:9000"
-      - "9001:9001"
+      - "127.0.0.1:9000:9000"
+      - "127.0.0.1:9001:9001"
     volumes:
       - rustfs_data:/data
     restart: unless-stopped

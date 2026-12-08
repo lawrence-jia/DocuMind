@@ -20,7 +20,7 @@ public class RagExecutionConfiguration {
 
     @Bean(name = "ragChatDeadlines", destroyMethod = "shutdownNow")
     public ScheduledExecutorService chatDeadlines() {
-        var scheduler = new ScheduledThreadPoolExecutor(2, runnable -> {
+        var scheduler = new ScheduledThreadPoolExecutor(4, runnable -> {
             var thread = new Thread(runnable, "rag-chat-deadline");
             thread.setDaemon(true);
             return thread;

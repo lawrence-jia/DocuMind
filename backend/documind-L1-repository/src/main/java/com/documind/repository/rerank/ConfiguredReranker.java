@@ -26,7 +26,9 @@ public class ConfiguredReranker {
         this.json = json;
         this.http =
                 http.newBuilder()
+                        .readTimeout(60, TimeUnit.SECONDS)
                         .callTimeout(60, TimeUnit.SECONDS)
+                        .retryOnConnectionFailure(false)
                         .followRedirects(false)
                         .followSslRedirects(false)
                         .build();

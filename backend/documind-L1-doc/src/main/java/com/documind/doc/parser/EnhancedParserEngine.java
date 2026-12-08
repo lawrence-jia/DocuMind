@@ -6,6 +6,8 @@ import com.fasterxml.jackson.databind.*;
 
 import okhttp3.*;
 
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.stereotype.Component;
 
 import java.io.*;
@@ -21,17 +23,29 @@ import java.util.zip.ZipInputStream;
 public class EnhancedParserEngine implements DocumentParserEngine {
     private static final Set<String> PROVIDERS =
             Set.of("mineru", "mineru_cloud", "paddleocr_vl", "paddleocr_vl_cloud");
+    private static final OkHttpClient FALLBACK_HTTP = new OkHttpClient();
     private final DocumentParsingProperties properties;
     private final ObjectMapper json;
     private final PublicFileHttpClient downloads;
+    private final OkHttpClient sharedHttp;
 
     public EnhancedParserEngine(
             DocumentParsingProperties properties,
             ObjectMapper json,
             PublicFileHttpClient downloads) {
+        this(properties, json, downloads, FALLBACK_HTTP);
+    }
+
+    @Autowired
+    public EnhancedParserEngine(
+            DocumentParsingProperties properties,
+            ObjectMapper json,
+            PublicFileHttpClient downloads,
+            @Qualifier("syncHttpClient") OkHttpClient sharedHttp) {
         this.properties = properties;
         this.json = json;
         this.downloads = downloads;
+        this.sharedHttp = sharedHttp;
     }
 
     public String name() {
@@ -623,7 +637,7 @@ public class EnhancedParserEngine implements DocumentParserEngine {
         final long deadline =
                 System.nanoTime() + TimeUnit.SECONDS.toNanos(properties.getServiceTimeoutSeconds());
         final OkHttpClient http =
-                new OkHttpClient.Builder().followRedirects(false).followSslRedirects(false).build();
+                sharedHttp.newBuilder().followRedirects(false).followSslRedirects(false).build();
 
         boolean sameOrigin(String url) {
             var a = URI.create(base);

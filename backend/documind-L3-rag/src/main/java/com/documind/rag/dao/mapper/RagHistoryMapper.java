@@ -7,9 +7,13 @@ import java.util.List;
 public interface RagHistoryMapper {
     boolean hasRunningTask(TaskScope scope);
 
+    boolean hasTask(TaskScope scope);
+
     SummaryRow selectSummary(TaskScope scope);
 
     List<TurnRow> selectTurns(TurnQuery query);
+
+    List<TurnRow> selectTurnsIncludingCurrent(TurnQuery query);
 
     String lockLiveConversation(TaskScope scope);
 

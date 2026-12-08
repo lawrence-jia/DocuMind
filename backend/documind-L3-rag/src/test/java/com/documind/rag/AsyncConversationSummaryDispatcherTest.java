@@ -135,7 +135,7 @@ class AsyncConversationSummaryDispatcherTest {
         properties.setSummaryEnabled(true);
         properties.setSummaryStartTurns(2);
 
-        when(history.load("u1", "conv-2", "t3", properties.getHistoryKeepTurns()))
+        when(history.loadForSummary("u1", "conv-2", "t3", properties.getHistoryKeepTurns()))
                 .thenReturn(overThresholdHistory());
         when(client.newCall(any(ChatRequest.class)))
                 .thenReturn(

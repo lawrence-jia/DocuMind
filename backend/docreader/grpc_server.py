@@ -22,8 +22,12 @@ class Reader(rpc.DocReaderServicer):
 
     async def authorize(self, context):
         expected = os.getenv("DOCREADER_API_KEY", "")
+        if not expected:
+            if os.getenv("DOCREADER_ALLOW_INSECURE", "").lower() in ("1", "true"):
+                return
+            await context.abort(grpc.StatusCode.UNAUTHENTICATED, "DocReader API key is not configured")
         supplied = dict(context.invocation_metadata()).get("x-api-key", "")
-        if expected and not hmac.compare_digest(supplied, expected):
+        if not hmac.compare_digest(supplied, expected):
             await context.abort(grpc.StatusCode.UNAUTHENTICATED, "Invalid DocReader key")
 
     async def ListEngines(self, request, context):

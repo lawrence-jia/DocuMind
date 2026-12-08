@@ -196,4 +196,28 @@ class MinimalAgentOrchestratorTest {
         assertEquals("DEGRADED", result.earlyStopReason());
         assertEquals(round0, result.evidence());
     }
+
+    @Test
+    void searchFailureDegradesAndUsesCustomInvoker() {
+        var retrieval = mock(RagRetrievalService.class);
+        when(retrieval.retrieveRouted(anyList(), any(), any(), isNull(), isNull()))
+                .thenThrow(new IllegalStateException("search down"));
+        var properties = new RagChatProperties();
+        properties.setMinimalAgentEnabled(true);
+        properties.setMinimalAgentFastPathMaxDistance(0.10);
+        var models = new AiModelProperties();
+        models.getChat().setDefaultModel("fast-agent");
+
+        var orchestrator = new MinimalAgentOrchestrator(
+                retrieval, mock(ChatClient.class), models, properties, new ObjectMapper());
+        var round0 = List.of(evidence("c1", "初始依据", 0.35));
+
+        var result = orchestrator.refine(
+                "复杂问题", List.of("kb-1"), round0, List.of("q1", "q2"), () -> false, List.of(),
+                req -> "{\"action\":\"search\",\"queries\":[\"补充词\"]}");
+
+        assertTrue(result.degraded());
+        assertEquals("DEGRADED", result.earlyStopReason());
+        assertEquals(round0, result.evidence());
+    }
 }

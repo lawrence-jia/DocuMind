@@ -262,6 +262,7 @@ public class KnowledgeDocumentServiceImpl implements KnowledgeDocumentService {
         Assert.notNull(base, () -> new ClientException("知识库不存在"));
         String knownSignature = knownEmbeddingSignature(base);
         return documentMapper.selectList(new LambdaQueryWrapper<KnowledgeDocumentDO>()
+                        .select(KnowledgeDocumentDO.class, info -> !Set.of("summary", "chunking_diagnostics", "processing_errors").contains(info.getColumn()))
                         .eq(KnowledgeDocumentDO::getKbId, kbId).eq(KnowledgeDocumentDO::getEnabled, 1)
                         .eq(KnowledgeDocumentDO::getLifecycleStatus, "active")
                         .gt(KnowledgeDocumentDO::getPublishedParseVersion, 0)
@@ -643,6 +644,9 @@ public class KnowledgeDocumentServiceImpl implements KnowledgeDocumentService {
         String operator = UserContext.getUsername();
         var now = OffsetDateTime.now(ZoneOffset.UTC);
         boolean changedRelation = !Objects.equals(document.getSupersedesDocId(), supersedes);
+        if (changedRelation && ("running".equals(document.getStatus()) || "finalizing".equals(document.getStatus()))) {
+            throw new ClientException("文档正在处理中，暂不支持修改替代关系");
+        }
         // Completed handoffs keep their historical relation and do not retire the same predecessor again.
         boolean handoff = replaced != null && (changedRelation || "active".equals(replaced.getLifecycleStatus()));
         if (replaced != null) {
@@ -715,7 +719,8 @@ public class KnowledgeDocumentServiceImpl implements KnowledgeDocumentService {
                 .like(StringUtils.hasText(requestParam.getKeyword()), KnowledgeDocumentDO::getDocName, requestParam.getKeyword())
                 .orderByDesc(KnowledgeDocumentDO::getCreateTime);
 
-        Page<KnowledgeDocumentDO> page = new Page<>(requestParam.getCurrent(), requestParam.getSize());
+        long size = Math.min(200L, Math.max(1L, requestParam.getSize()));
+        Page<KnowledgeDocumentDO> page = new Page<>(requestParam.getCurrent(), size);
         IPage<KnowledgeDocumentDO> result = documentMapper.selectPage(page, queryWrapper);
         return result.convert(this::toVO);
     }
@@ -734,8 +739,9 @@ public class KnowledgeDocumentServiceImpl implements KnowledgeDocumentService {
         if (!StringUtils.hasText(keyword)) {
             return List.of();
         }
+        int cappedLimit = Math.min(200, Math.max(1, limit));
         List<KnowledgeDocumentDO> list = documentMapper.selectPage(
-                new Page<>(1, Math.max(1, limit), false),
+                new Page<>(1, cappedLimit, false),
                 new LambdaQueryWrapper<KnowledgeDocumentDO>()
                         .like(KnowledgeDocumentDO::getDocName, keyword)
                         .eq(KnowledgeDocumentDO::getEnabled, 1)

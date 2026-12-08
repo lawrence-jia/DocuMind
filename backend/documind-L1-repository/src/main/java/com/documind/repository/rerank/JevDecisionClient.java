@@ -59,7 +59,9 @@ public class JevDecisionClient {
         int timeout = Math.max(5, properties.getTimeoutSeconds());
         this.http =
                 http.newBuilder()
+                        .readTimeout(timeout, TimeUnit.SECONDS)
                         .callTimeout(timeout, TimeUnit.SECONDS)
+                        .retryOnConnectionFailure(false)
                         .followRedirects(false)
                         .followSslRedirects(false)
                         .build();

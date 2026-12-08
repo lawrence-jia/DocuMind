@@ -25,6 +25,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CancellationException;
 import java.util.function.BooleanSupplier;
+import java.util.function.Function;
 
 /**
  * 极简 2 工具 Agent 检索编排器（融合 BRIDGE + A-RAG + 部分答案早停三篇论文核心）：
@@ -73,6 +74,17 @@ public class MinimalAgentOrchestrator {
             List<String> initialQueries,
             BooleanSupplier cancelled,
             List<RetrievalPatchService.Kind> feedbackKinds) {
+        return refine(originalQuestion, kbIds, round0Evidence, initialQueries, cancelled, feedbackKinds, null);
+    }
+
+    public Result refine(
+            String originalQuestion,
+            List<String> kbIds,
+            List<RagEvidence> round0Evidence,
+            List<String> initialQueries,
+            BooleanSupplier cancelled,
+            List<RetrievalPatchService.Kind> feedbackKinds,
+            Function<ChatRequest, String> invoker) {
         if (!properties.isMinimalAgentEnabled()
                 || round0Evidence == null
                 || round0Evidence.isEmpty()
@@ -125,9 +137,13 @@ public class MinimalAgentOrchestrator {
         int maxSteps = properties.getMinimalAgentMaxSteps();
         for (int step = 1; step <= maxSteps; step++) {
             checkCancelled(cancelled);
+            if (totalMessageBytes(messages) > properties.getMaxInputBytes()) {
+                earlyStopReason = "CONTEXT_BUDGET";
+                break;
+            }
             String rawReply;
             try {
-                rawReply = invokeAgent(messages, cancelled);
+                rawReply = invokeAgent(messages, cancelled, invoker);
             } catch (CancellationException abort) {
                 throw abort;
             } catch (RuntimeException failure) {
@@ -167,7 +183,7 @@ public class MinimalAgentOrchestrator {
                 }
                 int newlyRead = 0;
                 var obs = new StringBuilder("精读结果：\n");
-                int perChunkBudget = Math.max(400, (properties.getMaxInputBytes() / 4) / Math.max(1, handles.size()));
+                int perChunkBytes = Math.max(1200, (properties.getMaxInputBytes() / 4) / Math.max(1, handles.size()));
                 for (String handle : handles) {
                     String chunkId = handleToChunkId.get(handle);
                     if (chunkId == null) continue;
@@ -181,7 +197,7 @@ public class MinimalAgentOrchestrator {
                     if (ev != null) {
                         obs.append("- ").append(handle)
                                 .append(" (").append(ev.docName()).append("):\n")
-                                .append(truncateChars(ev.content(), perChunkBudget))
+                                .append(truncateUtf8Bytes(ev.content(), perChunkBytes))
                                 .append("\n");
                     }
                 }
@@ -191,8 +207,8 @@ public class MinimalAgentOrchestrator {
                 }
                 messages.add(new ChatMessage(ChatMessage.Role.USER, obs.toString()));
             } else if ("search".equals(action)) {
-                List<String> rawQueries = readStringArray(root.path("queries"), 2);
-                List<String> nextQueries = filterNewQueries(rawQueries, triedQueries);
+                List<String> rawQueries = readStringArray(root.path("queries"), Math.min(2, properties.getMaxSearchQuestions()));
+                List<String> nextQueries = filterNewQueries(rawQueries, triedQueries, Math.min(2, properties.getMaxSearchQuestions()));
                 if (nextQueries.isEmpty()) {
                     earlyStopReason = "NO_NEW_QUERIES";
                     break;
@@ -202,7 +218,18 @@ public class MinimalAgentOrchestrator {
                         .distinct()
                         .map(kbId -> new RagRetrievalService.Target(kbId, nextQueries, 0))
                         .toList();
-                List<RagEvidence> fetched = retrieval.retrieveRouted(targets, cancelled, feedbackKinds, null, null);
+                List<RagEvidence> fetched;
+                try {
+                    fetched = retrieval.retrieveRouted(targets, cancelled, feedbackKinds, null, null);
+                } catch (CancellationException abort) {
+                    throw abort;
+                } catch (RuntimeException failure) {
+                    log.warn("MinimalAgent search degraded at step {} ({}): {}",
+                            step, failure.getClass().getSimpleName(), failure.getMessage());
+                    degraded = true;
+                    earlyStopReason = "DEGRADED";
+                    break;
+                }
                 searchCalls++;
 
                 Set<String> fetchedIds = collectChunkIds(fetched);
@@ -237,12 +264,17 @@ public class MinimalAgentOrchestrator {
         return new Result(curated, steps, searchCalls, readCalls, readChunkIds.size(), addedCount, earlyStopReason, degraded);
     }
 
-    private String invokeAgent(List<ChatMessage> messages, BooleanSupplier cancelled) {
+    private String invokeAgent(
+            List<ChatMessage> messages, BooleanSupplier cancelled, Function<ChatRequest, String> invoker) {
         String agentModel = properties.getMinimalAgentModel() != null && !properties.getMinimalAgentModel().isBlank()
                 ? properties.getMinimalAgentModel().strip()
                 : models.getChat().getDefaultModel();
+        var request = new ChatRequest(agentModel, messages, properties.getMinimalAgentMaxOutputTokens());
+        if (invoker != null) {
+            return invoker.apply(request);
+        }
         var output = new StringBuilder();
-        var call = chat.newCall(new ChatRequest(agentModel, messages, properties.getMinimalAgentMaxOutputTokens()));
+        var call = chat.newCall(request);
         if (cancelled != null && cancelled.getAsBoolean()) {
             call.cancel();
             throw new CancellationException("问答任务已取消");
@@ -404,16 +436,32 @@ public class MinimalAgentOrchestrator {
         return evidence.docId() + "#" + fallbackIndex;
     }
 
-    private static List<String> filterNewQueries(List<String> candidates, Set<String> triedQueries) {
-        var next = new ArrayList<String>(2);
+    private static int totalMessageBytes(List<ChatMessage> messages) {
+        int total = 0;
+        for (ChatMessage msg : messages) {
+            if (msg.content() != null) {
+                total += msg.content().getBytes(StandardCharsets.UTF_8).length;
+            }
+        }
+        return total;
+    }
+
+    private static List<String> filterNewQueries(List<String> candidates, Set<String> triedQueries, int maxCap) {
+        int cap = Math.max(0, maxCap);
+        var next = new ArrayList<String>(cap);
         for (String q : candidates) {
-            if (next.size() >= 2) break;
-            String normalized = q == null ? "" : q.strip();
+            if (next.size() >= cap) break;
+            String normalized = q == null ? "" : truncateCodePoints(q.strip(), 2000);
             if (!normalized.isEmpty() && triedQueries.add(normalized)) {
                 next.add(normalized);
             }
         }
         return next;
+    }
+
+    private static String truncateCodePoints(String text, int maxCodePoints) {
+        if (text.codePointCount(0, text.length()) <= maxCodePoints) return text;
+        return text.substring(0, text.offsetByCodePoints(0, maxCodePoints));
     }
 
     private static List<String> readValidHandles(JsonNode node, Set<String> validHandles, int maxItems) {

@@ -23,6 +23,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CancellationException;
 import java.util.function.BooleanSupplier;
+import java.util.function.Function;
 
 /**
  * P0 Bounded Agentic Retrieval orchestrator: Round 0 prefetch -> isolated Gate Sub-Agent
@@ -74,6 +75,16 @@ public class AgenticRetrievalOrchestrator {
             List<RagEvidence> round0Evidence,
             BooleanSupplier cancelled,
             List<RetrievalPatchService.Kind> feedbackKinds) {
+        return refine(originalQuestion, kbIds, round0Evidence, cancelled, feedbackKinds, null);
+    }
+
+    public Result refine(
+            String originalQuestion,
+            List<String> kbIds,
+            List<RagEvidence> round0Evidence,
+            BooleanSupplier cancelled,
+            List<RetrievalPatchService.Kind> feedbackKinds,
+            Function<ChatRequest, String> invoker) {
         if (!properties.isAgenticRetrievalEnabled()
                 || properties.getAgenticMaxFollowUpRounds() <= 0
                 || round0Evidence == null
@@ -106,7 +117,7 @@ public class AgenticRetrievalOrchestrator {
             checkCancelled(cancelled);
             GateDecision decision;
             try {
-                decision = evaluateGate(originalQuestion, evidencePool, chunkIdToHandle, cancelled);
+                decision = evaluateGate(originalQuestion, evidencePool, chunkIdToHandle, cancelled, invoker);
             } catch (CancellationException abort) {
                 throw abort;
             } catch (RuntimeException failure) {
@@ -150,8 +161,26 @@ public class AgenticRetrievalOrchestrator {
                     .toList();
             List<RagEvidence> priorEvidence = evidencePool.values().stream().limit(5).toList();
             String gapContext = buildGapContext(originalQuestion, confirmedFacts, unresolvedGaps);
-            List<RagEvidence> fetched = retrieval.retrieveRouted(
-                    targets, cancelled, feedbackKinds, null, null, null, priorEvidence, gapContext);
+            List<RagEvidence> fetched;
+            try {
+                fetched = retrieval.retrieveRouted(
+                        targets, cancelled, feedbackKinds, null, null, null, priorEvidence, gapContext);
+            } catch (CancellationException abort) {
+                throw abort;
+            } catch (RuntimeException failure) {
+                log.warn("Agentic follow-up search degraded at round {} ({}): {}",
+                        round + 1, failure.getClass().getSimpleName(), failure.getMessage());
+                List<RagEvidence> fallback = selectFinalEvidence(evidencePool, round0ChunkIds, handleToChunkId, selectedHandles, true);
+                return new Result(
+                        fallback,
+                        round1Sufficient,
+                        followUpRounds,
+                        confirmedFacts,
+                        unresolvedGaps,
+                        List.copyOf(allFollowUpQueries),
+                        evidencePool.size() - initialCount,
+                        true);
+            }
             followUpRounds++;
 
             int added = registerEvidence(fetched, evidencePool, handleToChunkId, chunkIdToHandle);
@@ -179,7 +208,8 @@ public class AgenticRetrievalOrchestrator {
             String question,
             Map<String, RagEvidence> evidencePool,
             Map<String, String> chunkIdToHandle,
-            BooleanSupplier cancelled) {
+            BooleanSupplier cancelled,
+            Function<ChatRequest, String> invoker) {
         var payloadItems = new ArrayList<Map<String, Object>>(evidencePool.size());
         for (var entry : evidencePool.entrySet()) {
             String handle = chunkIdToHandle.get(entry.getKey());
@@ -211,26 +241,33 @@ public class AgenticRetrievalOrchestrator {
                 ? properties.getAgenticGateModel().strip()
                 : models.getChat().getDefaultModel();
 
-        var output = new StringBuilder();
-        var call = chat.newCall(new ChatRequest(
+        var request = new ChatRequest(
                 gateModel,
                 List.of(
                         new ChatMessage(ChatMessage.Role.SYSTEM, GATE_SYSTEM_PROMPT),
                         new ChatMessage(ChatMessage.Role.USER, userPayload)),
-                properties.getAgenticGateMaxOutputTokens()));
-        if (cancelled.getAsBoolean()) {
-            call.cancel();
-            throw new CancellationException("问答任务已取消");
-        }
-        call.execute(chunk -> {
+                properties.getAgenticGateMaxOutputTokens());
+        String rawDecision;
+        if (invoker != null) {
+            rawDecision = invoker.apply(request);
+        } else {
+            var output = new StringBuilder();
+            var call = chat.newCall(request);
             if (cancelled.getAsBoolean()) {
                 call.cancel();
                 throw new CancellationException("问答任务已取消");
             }
-            output.append(chunk);
-        });
+            call.execute(chunk -> {
+                if (cancelled.getAsBoolean()) {
+                    call.cancel();
+                    throw new CancellationException("问答任务已取消");
+                }
+                output.append(chunk);
+            });
+            rawDecision = output.toString();
+        }
 
-        return parseGateDecision(output.toString(), Set.copyOf(chunkIdToHandle.values()));
+        return parseGateDecision(rawDecision, Set.copyOf(chunkIdToHandle.values()));
     }
 
     private GateDecision parseGateDecision(String raw, Set<String> validHandles) {
@@ -286,12 +323,17 @@ public class AgenticRetrievalOrchestrator {
         var next = new ArrayList<String>(cap);
         for (String q : candidates) {
             if (next.size() >= cap) break;
-            String normalized = q == null ? "" : q.strip();
+            String normalized = q == null ? "" : truncateCodePoints(q.strip(), 2000);
             if (!normalized.isEmpty() && triedQueries.add(normalized)) {
                 next.add(normalized);
             }
         }
         return next;
+    }
+
+    private static String truncateCodePoints(String text, int maxCodePoints) {
+        if (text.codePointCount(0, text.length()) <= maxCodePoints) return text;
+        return text.substring(0, text.offsetByCodePoints(0, maxCodePoints));
     }
 
     private static String buildGapContext(

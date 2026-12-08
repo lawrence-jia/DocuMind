@@ -27,30 +27,46 @@ public class RagHistoryStore {
     }
 
     public History load(String userId, String conversationId, String currentTaskId, int limit) {
+        return loadInternal(userId, conversationId, currentTaskId, limit, false);
+    }
+
+    /** 加载包含已完成当前轮次的会话历史，供回合结束后的异步摘要使用。 */
+    public History loadForSummary(String userId, String conversationId, String currentTaskId, int limit) {
+        return loadInternal(userId, conversationId, currentTaskId, limit, true);
+    }
+
+    private History loadInternal(
+            String userId, String conversationId, String currentTaskId, int limit, boolean includeCompletedCurrent) {
         if (limit < 1 || limit > 100) throw new IllegalArgumentException("历史轮数必须在 1 至 100 之间");
         var scope = new TaskScope(userId, conversationId, currentTaskId);
-        if (!historyMapper.hasRunningTask(scope)) {
+        boolean accessible = includeCompletedCurrent
+                ? historyMapper.hasTask(scope)
+                : historyMapper.hasRunningTask(scope);
+        if (!accessible) {
             throw new ClientException("会话或任务不存在，或无权访问");
         }
         var stored = historyMapper.selectSummary(scope);
         Summary summary = stored == null ? null : new Summary(stored.content(), stored.throughTaskId(), stored.version());
         String afterTaskId = summary == null ? null : summary.throughTaskId();
-        var recent = queryTurns(new TurnQuery(scope, afterTaskId, null, false, limit + 1));
+        var recent = queryTurns(new TurnQuery(scope, afterTaskId, null, false, limit + 1), includeCompletedCurrent);
         boolean hasOverflow = recent.size() > limit;
         if (hasOverflow) recent.remove(recent.size() - 1);
         Collections.reverse(recent);
         List<Turn> older = new ArrayList<>();
         boolean hasMoreOlder = false;
         if (hasOverflow) {
-            older = queryTurns(new TurnQuery(scope, afterTaskId, recent.get(0).taskId(), true, limit + 1));
+            older = queryTurns(new TurnQuery(scope, afterTaskId, recent.get(0).taskId(), true, limit + 1), includeCompletedCurrent);
             hasMoreOlder = older.size() > limit;
             if (hasMoreOlder) older.remove(older.size() - 1);
         }
         return new History(List.copyOf(recent), summary, List.copyOf(older), hasMoreOlder);
     }
 
-    private List<Turn> queryTurns(TurnQuery query) {
-        return new ArrayList<>(historyMapper.selectTurns(query).stream()
+    private List<Turn> queryTurns(TurnQuery query, boolean includeCompletedCurrent) {
+        List<RagHistoryMapper.TurnRow> rows = includeCompletedCurrent
+                ? historyMapper.selectTurnsIncludingCurrent(query)
+                : historyMapper.selectTurns(query);
+        return new ArrayList<>(rows.stream()
                 .map(row -> new Turn(row.taskId(), row.user(), row.assistant()))
                 .toList());
     }
