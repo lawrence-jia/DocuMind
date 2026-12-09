@@ -41,6 +41,8 @@ class RagRetrievalServiceTest {
     final float[] vector = {1, 2};
 
     void ready() {
+        properties.setMinimalAgentEnabled(false);
+        properties.setTopK(5);
         when(search.expand(anyString(), anyList(), any(java.time.OffsetDateTime.class))).thenAnswer(call->call.getArgument(1));
         when(catalog.requireReady("kb")).thenReturn(scope);
         when(embeddings.embed("question", "kb-model")).thenReturn(List.of(1f, 2f));
@@ -326,6 +328,7 @@ class RagRetrievalServiceTest {
     }
 
     @Test void sufficientInitialRecallSkipsWeKnoraQueryExpansion() {
+        properties.setTopK(5);
         properties.setEmbeddingTopK(5);
         when(catalog.requireReady("kb")).thenReturn(new KnowledgeBaseCatalog.Scope("kb", "Text library", "server-space", null, false, true));
         when(search.expand(anyString(), anyList(), any(java.time.OffsetDateTime.class))).thenAnswer(call -> call.getArgument(1));
@@ -342,6 +345,9 @@ class RagRetrievalServiceTest {
 
     @Test void rerankThresholdDegradesAndRejectsAllLowScores() {
         ready();
+        properties.setRerankThreshold(0.20);
+        properties.setRerankFallbackMinScore(0.15);
+        properties.setRerankMinKeep(1);
         var a = new KnowledgeVectorSearchService.Hit("a", "doc", "kb", "alpha passage", .1, "A", "txt");
         var b = new KnowledgeVectorSearchService.Hit("b", "doc", "kb", "beta passage", .2, "B", "txt");
         when(search.search(eq("server-space"), eq(vector), eq(30), any(java.time.OffsetDateTime.class))).thenReturn(List.of(a, b));

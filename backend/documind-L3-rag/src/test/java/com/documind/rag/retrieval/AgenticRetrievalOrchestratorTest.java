@@ -235,4 +235,72 @@ class AgenticRetrievalOrchestratorTest {
         assertEquals(List.of("c2", "c1", "c3"),
                 result.evidence().stream().map(e -> ((RagEvidence.Vector) e).hit().chunkId()).toList());
     }
+
+    @Test
+    void fastPathSkipsGateOnSingleHighConfidenceHit() {
+        var retrieval = mock(RagRetrievalService.class);
+        var properties = new RagChatProperties();
+        properties.setAgenticRetrievalEnabled(true);
+        properties.setAgenticFastPathMaxDistance(0.35);
+        var models = new AiModelProperties();
+        models.getChat().setDefaultModel("main-model");
+        var captured = new ArrayList<ChatRequest>();
+
+        var orchestrator = new AgenticRetrievalOrchestrator(
+                retrieval, scriptedClient(List.of(), captured), models, properties, new ObjectMapper());
+        var round0 = List.of(evidence("c1", "直接命中证据"));
+
+        var result = orchestrator.refine(
+                "单跳问题？",
+                List.of("kb-1"),
+                round0,
+                () -> false,
+                List.of(),
+                null,
+                com.documind.rag.service.QueryRewriteService.QueryType.SINGLE);
+
+        assertTrue(result.round1Sufficient());
+        assertEquals(0, result.followUpRounds());
+        assertEquals(0, captured.size());
+    }
+
+    @Test
+    void skipPostFollowUpGatePreservesFollowUpEvidenceWithStratifiedQuota() {
+        var retrieval = mock(RagRetrievalService.class);
+        var properties = new RagChatProperties();
+        properties.setAgenticRetrievalEnabled(true);
+        properties.setAgenticMaxFollowUpRounds(1);
+        properties.setAgenticMaxEvidenceCount(4);
+        properties.setAgenticSkipPostFollowUpGate(true);
+        var models = new AiModelProperties();
+        models.getChat().setDefaultModel("main-model");
+        var captured = new ArrayList<ChatRequest>();
+
+        String round1Gate = """
+                {
+                  "sufficient": false,
+                  "unresolved_gaps": ["缺配偶"],
+                  "follow_up_queries": ["Erik Erikson spouse"],
+                  "selected_handles": ["chunk://1"]
+                }
+                """;
+        when(retrieval.retrieveRouted(any(), any(), any(), isNull(), isNull(), isNull(), anyList(), anyString()))
+                .thenReturn(List.of(evidence("f1", "Joan Erikson is spouse"), evidence("f2", "Extra follow-up")));
+
+        var orchestrator = new AgenticRetrievalOrchestrator(
+                retrieval, scriptedClient(List.of(round1Gate), captured), models, properties, new ObjectMapper());
+        var round0 = List.of(
+                evidence("r1", "Young Man Luther by Erik Erikson"),
+                evidence("r2", "Noise 2"),
+                evidence("r3", "Noise 3"),
+                evidence("r4", "Noise 4"));
+
+        var result = orchestrator.refine("Who is the spouse?", List.of("kb-1"), round0, () -> false, List.of());
+
+        assertEquals(1, result.followUpRounds());
+        assertEquals(1, captured.size());
+        var ids = result.evidence().stream().map(e -> ((RagEvidence.Vector) e).hit().chunkId()).toList();
+        assertTrue(ids.contains("f1"));
+        assertTrue(ids.contains("r1"));
+    }
 }

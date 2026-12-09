@@ -39,7 +39,6 @@ public class RagRetrievalService {
     private static final double RERANK_DEGRADE_FLOOR = 0.30;
     private static final double RERANK_DEGRADE_FACTOR = 0.70;
     private static final double SYNONYM_EXPANSION_WEIGHT = 0.60;
-    private static final int MAX_RERANK_CANDIDATES = 200;
 
     private final KnowledgeBaseCatalog catalog;
     private final EmbeddingService embeddings;
@@ -166,6 +165,66 @@ public class RagRetrievalService {
     private record FallbackOutcome(List<ScoredEvidence> fused, Ranking ranking) {}
 
     private List<ScoredEvidence> candidates(
+            KnowledgeBaseCatalog.Scope scope,
+            List<String> questions,
+            int recallTopK,
+            BooleanSupplier cancelled,
+            Map<EmbeddingKey, float[]> queryVectors,
+            List<Kind> kinds,
+            String draft,
+            RetrievalDiagnostics diagnostics,
+            OffsetDateTime asOf) {
+        if (questions.size() <= 1) {
+            return candidatesForQuestions(
+                    scope, questions, recallTopK, cancelled, queryVectors, kinds, draft, diagnostics, asOf);
+        }
+        var perQueryLists = new ArrayList<List<ScoredEvidence>>(questions.size());
+        for (String q : questions) {
+            perQueryLists.add(candidatesForQuestions(
+                    scope, List.of(q), recallTopK, cancelled, queryVectors, kinds, draft, diagnostics, asOf));
+        }
+        return interleaveUnique(perQueryLists, 600);
+    }
+
+    private List<ScoredEvidence> interleaveUnique(List<List<ScoredEvidence>> lists, int limit) {
+        var order = new ArrayList<EvidenceKey>();
+        var bestByKey = new LinkedHashMap<EvidenceKey, ScoredEvidence>();
+        int maxLen = 0;
+        for (var list : lists) maxLen = Math.max(maxLen, list.size());
+        for (int i = 0; i < maxLen && order.size() < limit; i++) {
+            for (var list : lists) {
+                if (i >= list.size()) continue;
+                var item = list.get(i);
+                var key = EvidenceKey.of(item.evidence());
+                var existing = bestByKey.get(key);
+                if (existing == null) {
+                    order.add(key);
+                    bestByKey.put(key, item);
+                    if (order.size() >= limit) break;
+                } else if (isBetterCandidate(item, existing)) {
+                    bestByKey.put(key, item);
+                }
+            }
+        }
+        var merged = new ArrayList<ScoredEvidence>(order.size());
+        for (var key : order) merged.add(bestByKey.get(key));
+        return merged;
+    }
+
+    private static boolean isBetterCandidate(ScoredEvidence candidate, ScoredEvidence existing) {
+        if (candidate.score() != existing.score()) {
+            return candidate.score() > existing.score();
+        }
+        if (candidate.evidence() instanceof RagEvidence.Vector cv
+                && existing.evidence() instanceof RagEvidence.Vector ev
+                && cv.hit().distance() != null
+                && ev.hit().distance() != null) {
+            return cv.hit().distance() < ev.hit().distance();
+        }
+        return false;
+    }
+
+    private List<ScoredEvidence> candidatesForQuestions(
             KnowledgeBaseCatalog.Scope scope,
             List<String> questions,
             int recallTopK,
@@ -374,7 +433,9 @@ public class RagRetrievalService {
             BooleanSupplier cancelled) {
         checkCancelled(cancelled);
         if (candidates.isEmpty()) return new Ranking(List.of(), false);
-        int cap = Math.min(candidates.size(), Math.max(MAX_RERANK_CANDIDATES, resultLimit));
+        boolean isFollowUp = previousEvidence != null && !previousEvidence.isEmpty();
+        int rerankCap = isFollowUp ? properties.getFollowUpMaxRerankCandidates() : properties.getMaxRerankCandidates();
+        int cap = Math.min(candidates.size(), Math.max(rerankCap, resultLimit));
         List<ScoredEvidence> pool = candidates.subList(0, cap);
 
         if (pool.size() < 2) {
@@ -569,11 +630,14 @@ public class RagRetrievalService {
             passing = filterByThreshold(scores, degraded);
         }
         if (passing.isEmpty()) {
-            ConfiguredReranker.Rank best = scores.get(0);
-            for (int i = 1; i < scores.size(); i++) {
-                if (scores.get(i).score() > best.score()) best = scores.get(i);
+            var sortedFallback =
+                    scores.stream()
+                            .sorted(Comparator.comparingDouble(ConfiguredReranker.Rank::score).reversed())
+                            .toList();
+            if (sortedFallback.get(0).score() < properties.getRerankFallbackMinScore()) {
+                return List.of();
             }
-            return best.score() >= properties.getRerankFallbackMinScore() ? List.of(best) : List.of();
+            return sortedFallback.subList(0, Math.min(minKeep, sortedFallback.size()));
         }
         double cliffRatio = properties.getRerankCliffRatio();
         if (cliffRatio <= 0.0 || passing.size() <= minKeep) {
@@ -703,7 +767,7 @@ public class RagRetrievalService {
         }
         var questionList = List.copyOf(questions);
         var rankQuestions = new ArrayList<String>(questionList.size() + 1);
-        if (gapContext != null && !gapContext.isBlank()) {
+        if (gapContext != null && !gapContext.isBlank() && jevClient.isPresent() && jevClient.get().isEnabled()) {
             rankQuestions.add(gapContext.strip());
         }
         rankQuestions.addAll(questionList);
@@ -892,7 +956,7 @@ public class RagRetrievalService {
         var mergedCandidates = new ArrayList<ScoredEvidence>(fused.size() + rescued.size());
         mergedCandidates.addAll(fused.subList(0, keepExisting));
         mergedCandidates.addAll(rescued.subList(0, keepRescued));
-        if (fused.size() < MAX_RERANK_CANDIDATES) {
+        if (fused.size() < properties.getMaxRerankCandidates()) {
             if (keepExisting < fused.size()) {
                 mergedCandidates.addAll(fused.subList(keepExisting, fused.size()));
             }
@@ -916,7 +980,12 @@ public class RagRetrievalService {
             int resultLimit,
             BooleanSupplier cancelled, OffsetDateTime asOf) {
         int maxHops = Math.min(2, properties.getMultihopMaxHops());
-        if (!properties.isMultihopExpansionEnabled() || maxHops <= 0 || currentScored.isEmpty()) {
+        // 智能体/Direct-Plus 模式由外部编排器规划多跳检索，跳过静态多跳扩展以避免嵌套 Rerank
+        if (!properties.isMultihopExpansionEnabled()
+                || properties.isMinimalAgentEnabled()
+                || properties.isAgenticRetrievalEnabled()
+                || maxHops <= 0
+                || currentScored.isEmpty()) {
             return currentScored;
         }
         String primaryQuestion = String.join(" ", questions);

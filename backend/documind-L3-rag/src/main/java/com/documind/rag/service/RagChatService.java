@@ -318,6 +318,7 @@ public class RagChatService {
                     log.warn("RAG task {} term mapping unavailable ({})", registration.taskId(), failure.getClass().getSimpleName());
                     trace.failStage("术语映射不可用，已使用原始查询");
                 }
+
                 var rewriteHistory = new ArrayList<ChatMessage>();
                 if (summary != null && !summary.isBlank()) rewriteHistory.add(new ChatMessage(ChatMessage.Role.USER, "对话摘要：" + prefix(summary, properties.getMaxSummaryChars())));
                 rewriteHistory.addAll(historyMessages);
@@ -399,22 +400,7 @@ public class RagChatService {
                                         diagnostic.stages(),
                                         "positions",
                                         diagnostic.positions()));
-                if (result.isEmpty()) {
-                    if (attachmentContext.present()) {
-                        answerAttachments(attachmentContext, summary, historyMessages);
-                        return;
-                    }
-                    if (properties.getFallbackStrategy() == RagChatProperties.FallbackStrategy.MODEL) {
-                        answerDirect("你是 DocuMind 知识库问答助手。当前知识库未检索到与用户问题直接相关的证据。请明确告知用户知识库中暂无相关资料，严禁编造知识库内容或来源编号，并可简要给出补充资料或调整提问方向的建议。",
-                                summary, historyMessages);
-                        return;
-                    }
-                    delta(properties.getFallbackFixedMessage());
-                    succeed();
-                    return;
-                }
-
-                if (minimalAgent.isPresent() && properties.isMinimalAgentEnabled() && understood.needsAgent()) {
+                if (minimalAgent.isPresent() && properties.isMinimalAgentEnabled()) {
                     phase = "agentic";
                     progress("retrieve");
                     trace.startStage("MINIMAL_AGENT", "极简代理按需补查与精读",
@@ -437,7 +423,37 @@ public class RagChatService {
                     agentMeta.put("earlyStopReason", refined.earlyStopReason());
                     agentMeta.put("degraded", refined.degraded());
                     trace.completeStage(agentMeta);
-                } else if (agenticRetrieval.isPresent() && properties.isAgenticRetrievalEnabled()) {
+                }
+
+                if (result.isEmpty()) {
+                    if (attachmentContext.present()) {
+                        answerAttachments(attachmentContext, summary, historyMessages);
+                        return;
+                    }
+                    var groundingMode = properties.getGroundingMode();
+                    if (groundingMode == RagChatProperties.GroundingMode.OPEN) {
+                        answerDirect("你是知识库问答助手。当前知识库未检索到相关资料，请直接运用你自身的知识清晰、准确地回答问题，使用与提问相同的语言作答，不得编造知识库来源编号。",
+                                summary, historyMessages);
+                        return;
+                    }
+                    if (groundingMode == RagChatProperties.GroundingMode.HYBRID_LABELED) {
+                        answerDirect("你是知识库问答助手。当前知识库未检索到直接原文，请先用一句话简短说明“知识库未命中相关原文，以下基于通用知识回答”，然后直接运用你自身的知识清晰、准确地回答问题，使用与提问相同的语言作答，不得编造知识库来源编号。",
+                                summary, historyMessages);
+                        return;
+                    }
+                    if (properties.getFallbackStrategy() == RagChatProperties.FallbackStrategy.MODEL) {
+                        answerDirect("你是 DocuMind 知识库问答助手。当前知识库未检索到与用户问题直接相关的证据。请明确告知用户知识库中暂无相关资料，严禁编造知识库内容或来源编号，并可简要给出补充资料或调整提问方向的建议。",
+                                summary, historyMessages);
+                        return;
+                    }
+                    delta(properties.getFallbackFixedMessage());
+                    succeed();
+                    return;
+                }
+
+                if (!(minimalAgent.isPresent() && properties.isMinimalAgentEnabled())
+                        && agenticRetrieval.isPresent()
+                        && properties.isAgenticRetrievalEnabled()) {
                     phase = "agentic";
                     progress("retrieve");
                     trace.startStage("AGENTIC_RETRIEVAL", "证据充分性评估与补查",
@@ -445,7 +461,8 @@ public class RagChatService {
                             Map.of("initialEvidenceCount", result.size()));
                     var kbIds = targets.stream().map(RagRetrievalService.Target::kbId).toList();
                     var refined = agenticRetrieval.get().refine(
-                            question, kbIds, result, cancelled, properties.getFeedbackKinds(), this::intermediate);
+                            question, kbIds, result, cancelled, properties.getFeedbackKinds(),
+                            this::intermediate, understood.queryType());
                     if (ended.get() || requested.get() != null) return;
                     int initialCount = result.size();
                     result = refined.evidence();
@@ -534,7 +551,7 @@ public class RagChatService {
             phase = "model";
             trace.startStage("LLM_PROVIDER", "模型流式生成", "ChatClient", "newCall",
                     Map.of("modelId", Objects.toString(modelId, ""), "mode", mode));
-            var call = client.newCall(new ChatRequest(modelId, messages, properties.getMaxOutputTokens()));
+            var call = client.newCall(new ChatRequest(modelId, messages, properties.getMaxOutputTokens(), properties.getTemperature()));
             modelCall.set(call);
             if (ended.get() || requested.get() != null) {
                 call.cancel();

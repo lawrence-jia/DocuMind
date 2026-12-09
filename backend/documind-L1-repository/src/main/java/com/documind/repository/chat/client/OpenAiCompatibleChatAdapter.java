@@ -50,6 +50,9 @@ public class OpenAiCompatibleChatAdapter implements ChatProtocolAdapter {
         body.addProperty("model", model.getModel());
         body.addProperty("stream", true);
         body.addProperty(model.getMaxTokensField(), request.maxOutputTokens());
+        if (request.temperature() != null) {
+            body.addProperty("temperature", request.temperature());
+        }
         var messages = new JsonArray();
         for (var message : request.messages()) {
             var item = new JsonObject();

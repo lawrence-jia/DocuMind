@@ -220,4 +220,32 @@ class MinimalAgentOrchestratorTest {
         assertEquals("DEGRADED", result.earlyStopReason());
         assertEquals(round0, result.evidence());
     }
+
+    @Test
+    void emptyRound0AllowsAgentToSearchAndRecover() {
+        var retrieval = mock(RagRetrievalService.class);
+        when(retrieval.retrieveRouted(anyList(), any(), any(), isNull(), isNull()))
+                .thenReturn(List.of(evidence("c9", "补查召回的关键证据", 0.22)));
+        var properties = new RagChatProperties();
+        properties.setMinimalAgentEnabled(true);
+        properties.setMinimalAgentFastPathMaxDistance(0.10);
+        var models = new AiModelProperties();
+        models.getChat().setDefaultModel("fast-agent");
+        var captured = new ArrayList<ChatRequest>();
+
+        var orchestrator = new MinimalAgentOrchestrator(
+                retrieval,
+                scriptedClient(List.of(
+                        "{\"action\":\"search\",\"queries\":[\"核心实体\"]}",
+                        "{\"action\":\"finish\",\"selected_handles\":[\"chunk://1\"]}"), captured),
+                models, properties, new ObjectMapper());
+
+        var result = orchestrator.refine(
+                "复杂问题", List.of("kb-1"), List.of(), List.of("原始查询"), () -> false, List.of());
+
+        assertEquals("FINISH", result.earlyStopReason());
+        assertEquals(1, result.searchCalls());
+        assertEquals(1, result.evidence().size());
+        assertEquals("c9", ((RagEvidence.Vector) result.evidence().get(0)).hit().chunkId());
+    }
 }
