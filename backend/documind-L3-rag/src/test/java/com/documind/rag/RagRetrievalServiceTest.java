@@ -422,6 +422,29 @@ class RagRetrievalServiceTest {
         assertEquals(List.of("p1", "c3"), hits(result).stream().map(KnowledgeVectorSearchService.Hit::chunkId).toList());
     }
 
+    @Test void followUpExcludesPriorEvidenceBeforeReranking() {
+        ready();
+        var seen = new KnowledgeVectorSearchService.Hit("seen", "doc1", "kb", "old round0 text", .1, "Title", "txt");
+        var fresh = new KnowledgeVectorSearchService.Hit("fresh", "doc2", "kb", "new bridge text", .2, "Title", "txt");
+        var fresh2 = new KnowledgeVectorSearchService.Hit("fresh2", "doc3", "kb", "new bridge text 2", .3, "Title", "txt");
+        when(search.search(eq("server-space"), eq(vector), eq(30), any(java.time.OffsetDateTime.class)))
+                .thenReturn(List.of(seen, fresh, fresh2));
+        when(reranker.rank(eq("question"), eq(List.of("Title\nnew bridge text", "Title\nnew bridge text 2"))))
+                .thenReturn(List.of(new ConfiguredReranker.Rank(0, 0.90), new ConfiguredReranker.Rank(1, 0.85)));
+
+        var result = service.retrieveRouted(
+                List.of(new RagRetrievalService.Target("kb", List.of("question"), 0)),
+                () -> false,
+                List.of(),
+                null,
+                null,
+                null,
+                List.of(new RagEvidence.Vector(seen)),
+                "gap");
+
+        assertEquals(List.of("fresh", "fresh2"), hits(result).stream().map(KnowledgeVectorSearchService.Hit::chunkId).toList());
+    }
+
     private List<RagEvidence> retrieve(String kbId, String... questions) {
         return service.retrieveRouted(List.of(new RagRetrievalService.Target(kbId, List.of(questions), 0)), () -> false);
     }

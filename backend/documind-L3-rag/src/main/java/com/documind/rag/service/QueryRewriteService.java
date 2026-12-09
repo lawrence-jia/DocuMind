@@ -117,12 +117,10 @@ public class QueryRewriteService {
                 }
             } else {
                 add(queries, root.path("rewrite").textValue());
-                if (queryType != QueryType.BRIDGE) {
-                    for (var item : root.path("sub_questions")) {
-                        if (queries.size() >= properties.getMaxSearchQuestions()) break;
-                        if (!item.isTextual()) return new RewriteResult(QueryIntent.KB_SEARCH, List.of(question));
-                        add(queries, item.textValue());
-                    }
+                for (var item : root.path("sub_questions")) {
+                    if (queries.size() >= properties.getMaxSearchQuestions()) break;
+                    if (!item.isTextual()) return new RewriteResult(QueryIntent.KB_SEARCH, List.of(question));
+                    add(queries, item.textValue());
                 }
             }
             boolean needsAgent = properties.isMinimalAgentEnabled() && root.path("needs_agent").asBoolean(false);

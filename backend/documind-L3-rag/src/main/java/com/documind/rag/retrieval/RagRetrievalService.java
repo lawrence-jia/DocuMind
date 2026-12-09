@@ -29,6 +29,9 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CancellationException;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.BooleanSupplier;
 
 /** L3 连接已有能力，不另写一套向量 SQL，也不在模型调用外包数据库事务。 */
@@ -178,10 +181,24 @@ public class RagRetrievalService {
             return candidatesForQuestions(
                     scope, questions, recallTopK, cancelled, queryVectors, kinds, draft, diagnostics, asOf);
         }
-        var perQueryLists = new ArrayList<List<ScoredEvidence>>(questions.size());
+        var futures = new ArrayList<CompletableFuture<List<ScoredEvidence>>>(questions.size());
         for (String q : questions) {
-            perQueryLists.add(candidatesForQuestions(
-                    scope, List.of(q), recallTopK, cancelled, queryVectors, kinds, draft, diagnostics, asOf));
+            futures.add(CompletableFuture.supplyAsync(() -> candidatesForQuestions(
+                    scope, List.of(q), recallTopK, cancelled, queryVectors, kinds, draft, diagnostics, asOf)));
+        }
+        var perQueryLists = new ArrayList<List<ScoredEvidence>>(questions.size());
+        try {
+            for (var future : futures) {
+                perQueryLists.add(future.join());
+            }
+        } catch (CompletionException error) {
+            for (var future : futures) {
+                future.cancel(true);
+            }
+            if (error.getCause() instanceof RuntimeException runtime) {
+                throw runtime;
+            }
+            throw error;
         }
         return interleaveUnique(perQueryLists, 600);
     }
@@ -241,16 +258,14 @@ public class RagRetrievalService {
             checkCancelled(cancelled);
             if (scope.vectorEnabled()) {
                 var key = new EmbeddingKey(scope.embeddingModel(), question);
-                float[] vector =
-                        queryVectors.computeIfAbsent(
-                                key,
-                                input -> {
-                                    var values = embeddings.embed(input.question(), input.model());
-                                    float[] result = new float[values.size()];
-                                    for (int i = 0; i < values.size(); i++)
-                                        result[i] = values.get(i);
-                                    return result;
-                                });
+                float[] vector = queryVectors.get(key);
+                if (vector == null) {
+                    var values = embeddings.embed(key.question(), key.model());
+                    float[] result = new float[values.size()];
+                    for (int i = 0; i < values.size(); i++) result[i] = values.get(i);
+                    queryVectors.putIfAbsent(key, result);
+                    vector = result;
+                }
                 checkCancelled(cancelled);
                 for (var hit : search.search(scope.collectionName(), vector, recallTopK, asOf)) {
                     if (hit.distance() != null
@@ -431,12 +446,38 @@ public class RagRetrievalService {
             List<ScoredEvidence> previousEvidence,
             int resultLimit,
             BooleanSupplier cancelled) {
+        return scoreAndRank(questions, candidates, previousEvidence, resultLimit, cancelled, false);
+    }
+
+    private Ranking scoreAndRank(
+            List<String> questions,
+            List<ScoredEvidence> candidates,
+            List<ScoredEvidence> previousEvidence,
+            int resultLimit,
+            BooleanSupplier cancelled,
+            boolean excludePrior) {
         checkCancelled(cancelled);
         if (candidates.isEmpty()) return new Ranking(List.of(), false);
         boolean isFollowUp = previousEvidence != null && !previousEvidence.isEmpty();
+        List<ScoredEvidence> filteredCandidates = candidates;
+        if (isFollowUp && excludePrior) {
+            var priorKeys = new HashSet<EvidenceKey>(previousEvidence.size());
+            for (var prior : previousEvidence) {
+                priorKeys.add(EvidenceKey.of(prior.evidence()));
+            }
+            var fresh = new ArrayList<ScoredEvidence>(candidates.size());
+            for (var candidate : candidates) {
+                if (!priorKeys.contains(EvidenceKey.of(candidate.evidence()))) {
+                    fresh.add(candidate);
+                }
+            }
+            if (!fresh.isEmpty()) {
+                filteredCandidates = fresh;
+            }
+        }
         int rerankCap = isFollowUp ? properties.getFollowUpMaxRerankCandidates() : properties.getMaxRerankCandidates();
-        int cap = Math.min(candidates.size(), Math.max(rerankCap, resultLimit));
-        List<ScoredEvidence> pool = candidates.subList(0, cap);
+        int cap = Math.min(filteredCandidates.size(), Math.max(rerankCap, resultLimit));
+        List<ScoredEvidence> pool = filteredCandidates.subList(0, cap);
 
         if (pool.size() < 2) {
             return new Ranking(pool, false);
@@ -718,7 +759,7 @@ public class RagRetrievalService {
             target.questions().forEach(this::validateQuestion);
             scopes.computeIfAbsent(target.kbId(), catalog::requireReady);
         }
-        var queryVectors = new HashMap<EmbeddingKey, float[]>();
+        var queryVectors = new ConcurrentHashMap<EmbeddingKey, float[]>();
         var pass = retrievePass(targets, scopes, cancelled, kinds, draft, diagnostics, asOf, queryVectors, true, priorEvidence, gapContext);
         if (pass.retry()) {
             pass = retrievePass(targets, scopes, cancelled, kinds, draft, diagnostics, asOf, queryVectors, false, priorEvidence, gapContext);
@@ -779,7 +820,7 @@ public class RagRetrievalService {
                         .toList();
         var fused = targets.size() == 1 ? singleKbResult : fuseChannels(channels, 600);
         if (diagnostics != null) fused = fused.subList(0, diagnostics.admitted(fused.size()));
-        var initialRanking = scoreAndRank(rankQuestions, fused, priorScored, resultLimit, cancelled);
+        var initialRanking = scoreAndRank(rankQuestions, fused, priorScored, resultLimit, cancelled, !priorScored.isEmpty());
         var fallbackOutcome =
                 maybeRunTable1Fallback(
                         targets, scopes, questionList, fused, initialRanking, resultLimit, cancelled, asOf);

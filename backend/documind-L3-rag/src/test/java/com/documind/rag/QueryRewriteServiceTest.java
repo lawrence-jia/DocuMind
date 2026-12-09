@@ -113,8 +113,8 @@ class QueryRewriteServiceTest {
         assertEquals(List.of("A birth date", "B birth date", "A vs B"), parallel.queries());
 
         var bridge = service.understand("Where does X's wife work?", List.of(), false, "m",
-                req -> "{\"intent\":\"kb_search\",\"query_type\":\"bridge\",\"rewrite\":\"X wife\",\"sub_questions\":[\"ignored second hop\"]}");
+                req -> "{\"intent\":\"kb_search\",\"query_type\":\"bridge\",\"rewrite\":\"X wife\",\"sub_questions\":[\"X biography\"]}");
         assertEquals(QueryRewriteService.QueryType.BRIDGE, bridge.queryType());
-        assertEquals(List.of("X wife"), bridge.queries());
+        assertEquals(List.of("X wife", "X biography"), bridge.queries());
     }
 }

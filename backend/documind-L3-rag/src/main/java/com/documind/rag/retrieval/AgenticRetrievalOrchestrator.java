@@ -42,7 +42,7 @@ public class AgenticRetrievalOrchestrator {
             重点检查：
             1) 对比题中两个实体是否都已召回所需属性；
             2) 链式多跳题中是否已找到中间桥接实体（人名、作品、机构、地点等），但缺少该桥接实体的目标属性（如配偶、出生地、死亡地、所属公司、标志等）。
-            若已足以回答（或仅需常识关系串联即可得出），设 sufficient=true，follow_up_queries=[]。
+            若已足以回答（或仅需逻辑关系串联即可得出），设 sufficient=true，follow_up_queries=[]（切勿在信息已齐全时继续补查）。
             若缺少关键实体或目标属性，设 sufficient=false，在 follow_up_queries 中给出 1-2 条包含具体桥接实体名+目标属性的简短英文/中文检索词（禁止重复原问题）。
             selected_handles 从已有句柄中选择最关键的 2-6 个句柄。
             严格只输出单行 JSON（不要 markdown 代码块）：
@@ -191,7 +191,7 @@ public class AgenticRetrievalOrchestrator {
                     .distinct()
                     .map(kbId -> new RagRetrievalService.Target(kbId, nextQueries, properties.getFollowUpTopK()))
                     .toList();
-            List<RagEvidence> priorEvidence = evidencePool.values().stream().limit(5).toList();
+            List<RagEvidence> priorEvidence = List.copyOf(evidencePool.values());
             String gapContext = buildGapContext(originalQuestion, confirmedFacts, unresolvedGaps);
             List<RagEvidence> fetched;
             try {
