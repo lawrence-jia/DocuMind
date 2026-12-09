@@ -445,6 +445,50 @@ class RagRetrievalServiceTest {
         assertEquals(List.of("fresh", "fresh2"), hits(result).stream().map(KnowledgeVectorSearchService.Hit::chunkId).toList());
     }
 
+    @Test void applyWeKnoraThresholdTopsUpToMinKeepRespectingFallbackFloor() {
+        ready();
+        properties.setRerankThreshold(0.20);
+        properties.setRerankMinKeep(3);
+        properties.setRerankFallbackMinScore(0.05);
+        properties.setRerankCliffRatio(0.0);
+        properties.setMmrEnabled(false);
+        var a = new KnowledgeVectorSearchService.Hit("a", "doc1", "kb", "alpha passage", .1, "A", "txt");
+        var b = new KnowledgeVectorSearchService.Hit("b", "doc2", "kb", "beta passage", .2, "B", "txt");
+        var c = new KnowledgeVectorSearchService.Hit("c", "doc3", "kb", "gamma passage", .3, "C", "txt");
+        var d = new KnowledgeVectorSearchService.Hit("d", "doc4", "kb", "delta passage", .4, "D", "txt");
+        when(search.search(eq("server-space"), eq(vector), eq(30), any(OffsetDateTime.class)))
+                .thenReturn(List.of(a, b, c, d));
+        when(reranker.rank(eq("question"), anyList())).thenReturn(List.of(
+                new ConfiguredReranker.Rank(0, 0.80),
+                new ConfiguredReranker.Rank(1, 0.12),
+                new ConfiguredReranker.Rank(2, 0.08),
+                new ConfiguredReranker.Rank(3, 0.02)));
+
+        var result = retrieve("kb", "question");
+        assertEquals(List.of("a", "b", "c"), hits(result).stream().map(KnowledgeVectorSearchService.Hit::chunkId).toList());
+    }
+
+    @Test void preRerankExpansionInjectsBridgeHitsIntoSingleRerankPass() {
+        ready();
+        properties.setPreRerankExpansionEnabled(true);
+        properties.setMultihopExpansionEnabled(false);
+        properties.setAgenticRetrievalEnabled(true);
+        var seed = new KnowledgeVectorSearchService.Hit("a", "doc1", "kb", "seed entity mention", .1, "DocA", "txt");
+        var bridge = new KnowledgeVectorSearchService.Hit("b", "doc2", "kb", "bridge target answer", .2, "DocB", "txt");
+        when(search.search(eq("server-space"), eq(vector), eq(30), any(OffsetDateTime.class)))
+                .thenReturn(List.of(seed));
+        when(search.expandByTerms(eq("server-space"), eq("question"), anyList(), anySet(), anyInt(), anyInt(), any(OffsetDateTime.class)))
+                .thenReturn(List.of(bridge));
+        when(reranker.rank(eq("question"), eq(List.of("DocA\nseed entity mention", "DocB\nbridge target answer"))))
+                .thenReturn(List.of(
+                        new ConfiguredReranker.Rank(0, 0.90),
+                        new ConfiguredReranker.Rank(1, 0.85)));
+
+        var result = retrieve("kb", "question");
+        assertEquals(List.of("a", "b"), hits(result).stream().map(KnowledgeVectorSearchService.Hit::chunkId).toList());
+        verify(reranker, times(1)).rank(eq("question"), eq(List.of("DocA\nseed entity mention", "DocB\nbridge target answer")));
+    }
+
     private List<RagEvidence> retrieve(String kbId, String... questions) {
         return service.retrieveRouted(List.of(new RagRetrievalService.Target(kbId, List.of(questions), 0)), () -> false);
     }

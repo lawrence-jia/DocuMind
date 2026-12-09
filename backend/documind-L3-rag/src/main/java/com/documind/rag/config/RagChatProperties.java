@@ -93,6 +93,11 @@ public class RagChatProperties {
     @Min(1) @Max(20) private int multihopSeedCount = 5;
     @Min(1) @Max(20) private int multihopTermLimit = 8;
     @Min(1) @Max(200) private int multihopCandidateLimit = 30;
+    /** 单次精排前轻量词共现扩展（无额外 Rerank，用于 Direct-Plus 召回二跳候选）。 */
+    private boolean preRerankExpansionEnabled = false;
+    @Min(1) @Max(20) private int preRerankSeedCount = 3;
+    @Min(1) @Max(20) private int preRerankTermLimit = 6;
+    @Min(1) @Max(50) private int preRerankCandidateLimit = 12;
     @Min(1) @Max(3600) private int taskTimeoutSeconds = 300;
     @Min(1000) @Max(3_600_000) private long recoveryIntervalMs = 60_000;
     @Min(1) @Max(32) private int maxConcurrentTasks = 4;

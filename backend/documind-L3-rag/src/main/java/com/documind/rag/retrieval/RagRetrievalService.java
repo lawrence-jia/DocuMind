@@ -680,6 +680,26 @@ public class RagRetrievalService {
             }
             return sortedFallback.subList(0, Math.min(minKeep, sortedFallback.size()));
         }
+        if (passing.size() < minKeep) {
+            var present = new HashSet<Integer>(passing.size());
+            for (var row : passing) {
+                present.add(row.index());
+            }
+            var sortedAll =
+                    scores.stream()
+                            .sorted(Comparator.comparingDouble(ConfiguredReranker.Rank::score).reversed())
+                            .toList();
+            var toppedUp = new ArrayList<ConfiguredReranker.Rank>(passing);
+            double floor = properties.getRerankFallbackMinScore();
+            for (var row : sortedAll) {
+                if (toppedUp.size() >= minKeep) break;
+                if (!present.contains(row.index()) && row.score() >= floor) {
+                    toppedUp.add(row);
+                    present.add(row.index());
+                }
+            }
+            passing = toppedUp;
+        }
         double cliffRatio = properties.getRerankCliffRatio();
         if (cliffRatio <= 0.0 || passing.size() <= minKeep) {
             return passing;
@@ -820,6 +840,9 @@ public class RagRetrievalService {
                         .toList();
         var fused = targets.size() == 1 ? singleKbResult : fuseChannels(channels, 600);
         if (diagnostics != null) fused = fused.subList(0, diagnostics.admitted(fused.size()));
+        if (priorScored.isEmpty()) {
+            fused = expandCandidatesBeforeRerank(scopes, questionList, fused, cancelled, asOf);
+        }
         var initialRanking = scoreAndRank(rankQuestions, fused, priorScored, resultLimit, cancelled, !priorScored.isEmpty());
         var fallbackOutcome =
                 maybeRunTable1Fallback(
@@ -1011,6 +1034,78 @@ public class RagRetrievalService {
             return new FallbackOutcome(fused, initialRanking);
         }
         return new FallbackOutcome(List.copyOf(mergedCandidates), fallbackRanking);
+    }
+
+    private List<ScoredEvidence> expandCandidatesBeforeRerank(
+            Map<String, KnowledgeBaseCatalog.Scope> scopes,
+            List<String> questions,
+            List<ScoredEvidence> fused,
+            BooleanSupplier cancelled,
+            OffsetDateTime asOf) {
+        if (!properties.isPreRerankExpansionEnabled() || fused.isEmpty()) {
+            return fused;
+        }
+        var seenChunkIds = new HashSet<String>();
+        for (var item : fused) {
+            if (item.evidence() instanceof RagEvidence.Vector v) {
+                seenChunkIds.add(v.hit().chunkId());
+            }
+        }
+        var seedsByKb = new LinkedHashMap<String, List<KnowledgeVectorSearchService.ExpansionSeed>>();
+        int picked = 0;
+        int maxSeeds = properties.getPreRerankSeedCount();
+        for (var item : fused) {
+            if (picked >= maxSeeds) break;
+            if (item.evidence() instanceof RagEvidence.Vector v) {
+                seedsByKb
+                        .computeIfAbsent(v.kbId(), id -> new ArrayList<>())
+                        .add(new KnowledgeVectorSearchService.ExpansionSeed(
+                                v.hit().chunkId(), v.content(), item.score()));
+                picked++;
+            }
+        }
+        if (seedsByKb.isEmpty()) {
+            return fused;
+        }
+        String primaryQuestion = String.join(" ", questions);
+        int candidateCap = properties.getPreRerankCandidateLimit();
+        var newHits = new ArrayList<ScoredEvidence>(candidateCap);
+        for (var entry : seedsByKb.entrySet()) {
+            checkCancelled(cancelled);
+            var scope = scopes.get(entry.getKey());
+            if (scope == null || !scope.keywordEnabled()) continue;
+            var expanded = search.expandByTerms(
+                    scope.collectionName(),
+                    primaryQuestion,
+                    entry.getValue(),
+                    seenChunkIds,
+                    properties.getPreRerankTermLimit(),
+                    candidateCap,
+                    asOf);
+            if (expanded == null) continue;
+            int rank = 0;
+            for (var hit : expanded) {
+                if (newHits.size() >= candidateCap) break;
+                if (seenChunkIds.add(hit.chunkId())) {
+                    double basePrior = 0.5 / (1.0 + rank);
+                    newHits.add(new ScoredEvidence(new RagEvidence.Vector(hit), basePrior, 0.0));
+                    rank++;
+                }
+            }
+            if (newHits.size() >= candidateCap) break;
+        }
+        if (newHits.isEmpty()) {
+            return fused;
+        }
+        int maxCand = Math.max(1, properties.getMaxRerankCandidates());
+        int prefixLen = Math.min(fused.size(), Math.max(1, maxCand - newHits.size()));
+        var merged = new ArrayList<ScoredEvidence>(fused.size() + newHits.size());
+        merged.addAll(fused.subList(0, prefixLen));
+        merged.addAll(newHits);
+        if (prefixLen < fused.size()) {
+            merged.addAll(fused.subList(prefixLen, fused.size()));
+        }
+        return List.copyOf(merged);
     }
 
     private List<ScoredEvidence> runMultihopExpansion(
