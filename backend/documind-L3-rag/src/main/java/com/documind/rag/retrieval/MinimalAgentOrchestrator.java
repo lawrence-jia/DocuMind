@@ -87,13 +87,13 @@ public class MinimalAgentOrchestrator {
             List<RetrievalPatchService.Kind> feedbackKinds,
             Function<ChatRequest, String> invoker) {
         return refine(originalQuestion, kbIds, round0Evidence, initialQueries, cancelled, invoker,
-                properties.getMinimalAgentMaxSteps(), queries -> retrieval.retrieveRouted(kbIds.stream().distinct()
+                properties.getMinimalAgentMaxSteps(), false, queries -> retrieval.retrieveRouted(kbIds.stream().distinct()
                         .map(id -> new RagRetrievalService.Target(id, queries, 0)).toList(), cancelled, feedbackKinds, null, null));
     }
 
     Result refine(String originalQuestion, List<String> kbIds, List<RagEvidence> round0Evidence,
                   List<String> initialQueries, BooleanSupplier cancelled, Function<ChatRequest, String> invoker,
-                  int maxSteps, Function<List<String>, List<RagEvidence>> search) {
+                  int maxSteps, boolean unresolved, Function<List<String>, List<RagEvidence>> search) {
         List<RagEvidence> initialEvidence = round0Evidence == null ? List.of() : round0Evidence;
         if (!properties.isMinimalAgentEnabled()
                 || kbIds == null
@@ -102,7 +102,7 @@ public class MinimalAgentOrchestrator {
         }
 
         // 高置信单跳快路径直接放行，零额外 LLM 调用
-        if (!initialEvidence.isEmpty()
+        if (!unresolved && !initialEvidence.isEmpty()
                 && (initialQueries == null || initialQueries.size() <= 1)
                 && initialEvidence.get(0) instanceof RagEvidence.Vector v
                 && v.hit().distance() != null
@@ -114,7 +114,7 @@ public class MinimalAgentOrchestrator {
         var handleToChunkId = new LinkedHashMap<String, String>();
         var chunkIdToHandle = new LinkedHashMap<String, String>();
         registerEvidence(initialEvidence, candidatePool, handleToChunkId, chunkIdToHandle);
-        Set<String> round0ChunkIds = Set.copyOf(candidatePool.keySet());
+        Set<String> round0ChunkIds = new LinkedHashSet<>(candidatePool.keySet());
         int initialCount = candidatePool.size();
 
         var readChunkIds = new LinkedHashSet<String>();
@@ -139,6 +139,9 @@ public class MinimalAgentOrchestrator {
         int steps = 0;
         int searchCalls = 0;
         int readCalls = 0;
+        if (unresolved) messages.add(new ChatMessage(ChatMessage.Role.USER,
+                "证据检查仍有缺口。先定位未解决的一跳并 search，优先用已知实体和目标属性检索。"
+                + "finish 时保留从起点到答案的每个桥接句柄。"));
         int consecutiveNoNewChunks = 0;
         String earlyStopReason = "MAX_STEPS";
         boolean degraded = false;
@@ -177,6 +180,11 @@ public class MinimalAgentOrchestrator {
 
             String action = root.path("action").asText("").strip().toLowerCase(Locale.ROOT);
             if ("finish".equals(action)) {
+                if (unresolved && step == 1 && step < maxSteps) {
+                    messages.add(new ChatMessage(ChatMessage.Role.USER,
+                            "上一阶段已确认信息不完整，请针对最薄弱的关联补查一次，再决定是否结束。"));
+                    continue;
+                }
                 selectedHandles = readValidHandles(root.path("selected_handles"), handleToChunkId.keySet(),
                         properties.getAgenticMaxEvidenceCount());
                 earlyStopReason = "FINISH";

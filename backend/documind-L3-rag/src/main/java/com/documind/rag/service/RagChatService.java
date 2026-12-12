@@ -543,21 +543,32 @@ public class RagChatService {
             var result = adaptive.run(query, ids, model, this::intermediate,
                     () -> ended.get() || requested.get() != null, deadlineMillis);
             if (ended.get() || requested.get() != null) return;
-            trace.completeStage(Map.of("rounds", result.rounds(), "evidenceCount", result.evidence().size()));
-            if (result.evidence().isEmpty()) {
+            trace.completeStage(Map.of("rounds", result.rounds(), "evidenceCount", result.evidence().size(),
+                    "evidenceStatus", result.status().name(), "knowledgeAllowed", properties.isAdaptiveAllowKnowledge()));
+            if (result.evidence().isEmpty() || (!properties.isAdaptiveAllowKnowledge()
+                    && result.status() != AdaptiveRag.Status.SUFFICIENT)) {
                 if (attachmentsContext.present()) {
                     answerAttachments(attachmentsContext, summary, history);
                     return;
                 }
-                delta(properties.getFallbackFixedMessage());
-                succeed();
+                if (properties.isAdaptiveAllowKnowledge()) {
+                    var messages = prompts.systemMessages(query,
+                            "本轮没有可引用的知识库资料。使用自身知识和推理直接回答，并简短标明来自模型知识。"
+                            + "不编造引用、私人信息或未见过的文档内容。不确定时给出最合理的推断及其局限。",
+                            summary, history);
+                    streamAnswer(model, messages, "adaptive-knowledge");
+                } else {
+                    delta(properties.getFallbackFixedMessage());
+                    succeed();
+                }
                 return;
             }
             phase = "prompt";
             trace.startStage("PROMPT", "上下文构建", "RagPromptBuilder", "build", Map.of());
             var prepared = prompts.build(query, result.evidence(), summary, history, attachmentsContext.text());
             sources = prepared.citations();
-            trace.completeStage(Map.of("citationCount", sources.size()));
+            trace.completeStage(Map.of("citationCount", sources.size(), "sentIds", sources.stream()
+                    .map(c -> c.kbId() + ":" + c.chunkId()).toList()));
             progress("answer");
             String answerModel = attachmentsContext.imageRefs().isEmpty() ? model : attachments.visionModel();
             streamAnswer(answerModel, attachments.withImages(prepared.messages(), attachmentsContext), "adaptive");

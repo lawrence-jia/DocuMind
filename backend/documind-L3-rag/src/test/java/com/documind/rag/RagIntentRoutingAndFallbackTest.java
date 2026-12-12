@@ -136,6 +136,35 @@ class RagIntentRoutingAndFallbackTest {
         }
     }
 
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
+    void adaptiveFallbackGeneratesWithoutInventingSources(boolean partial) {
+        var req = new RagChatRequest("什么是快照？", List.of("kb1"), "conv", "adaptive-fallback");
+        try (var h = newHarness(req, "", List.of())) {
+            var limits = new ResourceLimiter(2, 2, 2, 2, 2, 100, false);
+            var catalog = mock(KnowledgeBaseCatalog.class);
+            var search = mock(KnowledgeVectorSearchService.class);
+            var jev = mock(JevDecisionClient.class);
+            when(jev.isEnabled()).thenReturn(true);
+            when(catalog.requireReady("kb1")).thenReturn(new KnowledgeBaseCatalog.Scope("kb1","Redis","col",null,false,true));
+            var hit = new KnowledgeVectorSearchService.Hit("1","doc","kb1","RDB 快照",.1,"Redis","txt");
+            when(search.searchKeywords(eq("col"),anyString(),anyInt(),any()))
+                    .thenReturn(partial ? List.of(hit) : List.of());
+            when(search.retainCurrent(anyString(),anyList(),any())).thenAnswer(c -> c.getArgument(1));
+            when(search.expand(anyString(),anyList(),any())).thenAnswer(c -> c.getArgument(1));
+            h.properties().setAdaptiveEnabled(true);
+            h.properties().setMinimalAgentEnabled(false);
+            var recall = new AdaptiveRecall(catalog,search,null,limits,h.properties(),h.retrieval(),Runnable::run);
+            h.service().configureAdaptive(new AdaptiveRag(recall,h.rewrite(),jev,null,limits,h.properties()),limits);
+            when(h.tasks().complete(anyString(),anyString(),anyString(),anyList())).thenReturn(true);
+            h.service().start("user1", req);
+            verify(h.client()).newCall(argThat(call -> call.messages().get(0).content()
+                    .contains(partial ? "模型补充" : "模型知识")));
+            verify(h.tasks()).complete(eq("user1"),eq("task"),eq("model-reply"),
+                    argThat(sources -> sources.size() == (partial ? 1 : 0)));
+        }
+    }
+
     @Test
     void chitchatIntentSkipsRetrievalAndRecordsTrace() {
         var req = new RagChatRequest("你好", List.of("kb1"), "conv", "req-chitchat");

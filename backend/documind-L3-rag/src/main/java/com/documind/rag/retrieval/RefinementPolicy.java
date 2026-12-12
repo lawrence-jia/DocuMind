@@ -9,6 +9,6 @@ record RefinementPolicy(int level, int queries, int steps) {
         if (next > 1) load = Math.max(load, limits.chat.pressure());
         if (load >= .85) return new RefinementPolicy(1, 0, 0);
         if (load >= .6) return new RefinementPolicy(2, 2, 0);
-        return new RefinementPolicy(3, 3, 3);
+        return new RefinementPolicy(3, 3, 5);
     }
 }
