@@ -375,7 +375,7 @@ public class RagRetrievalService {
         return fuseWeightedChannels(channels, 600);
     }
 
-    private Map<String, Double> collectLexicalExpansions(
+    Map<String, Double> collectLexicalExpansions(
             KnowledgeBaseCatalog.Scope scope, String question) {
         var extra = new LinkedHashMap<String, Double>();
         if (properties.isSynonymExpansionEnabled() && termNormalizer.isPresent()) {

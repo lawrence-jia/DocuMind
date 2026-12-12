@@ -29,6 +29,17 @@ public class RagExecutionConfiguration {
         return scheduler;
     }
 
+    @Bean("ragRecallExecutor")
+    public ThreadPoolTaskExecutor recallExecutor() {
+        var executor = new ThreadPoolTaskExecutor();
+        executor.setCorePoolSize(8);
+        executor.setMaxPoolSize(8);
+        executor.setQueueCapacity(32);
+        executor.setThreadNamePrefix("rag-recall-");
+        executor.setRejectedExecutionHandler(new ThreadPoolExecutor.CallerRunsPolicy());
+        return executor;
+    }
+
     @Bean("ragSummaryExecutor")
     public ThreadPoolTaskExecutor summaryExecutor() {
         var executor = new ThreadPoolTaskExecutor();

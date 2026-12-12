@@ -8,6 +8,8 @@ import com.documind.rag.history.RagHistoryStore;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.documind.rag.prompt.*;
 import com.documind.rag.retrieval.AgenticRetrievalOrchestrator;
+import com.documind.rag.retrieval.AdaptiveRag;
+import com.documind.repository.rerank.ResourceLimiter;
 import com.documind.rag.retrieval.MinimalAgentOrchestrator;
 import com.documind.rag.retrieval.RagRetrievalService;
 import com.documind.rag.stream.RagEvents;
@@ -31,6 +33,15 @@ import java.util.concurrent.locks.ReentrantLock;
 @Service
 @Slf4j
 public class RagChatService {
+    private AdaptiveRag adaptive;
+    private ResourceLimiter limits;
+
+    @Autowired
+    public void configureAdaptive(AdaptiveRag adaptive, ResourceLimiter limits) {
+        this.adaptive = adaptive;
+        this.limits = limits;
+    }
+
     private final ChatTaskService tasks;
     private final RagRetrievalService retrieval;
     private final RagPromptBuilder prompts;
@@ -323,6 +334,11 @@ public class RagChatService {
                 if (summary != null && !summary.isBlank()) rewriteHistory.add(new ChatMessage(ChatMessage.Role.USER, "对话摘要：" + prefix(summary, properties.getMaxSummaryChars())));
                 rewriteHistory.addAll(historyMessages);
 
+                if (properties.isAdaptiveEnabled()) {
+                    adaptiveAnswer(question, rewriteHistory, summary, historyMessages, attachmentContext);
+                    return;
+                }
+
                 // 【业务节点 3: 查询重写、意图分流与子问题扩展】
                 // 结合历史多轮对话消除代词指代，在同一次调用中识别是否需要查库，发散生成多角度子查询以提升召回率
                 phase = "rewrite";
@@ -511,6 +527,42 @@ public class RagChatService {
             }
         }
 
+        private void adaptiveAnswer(String question, List<ChatMessage> turns, String summary,
+                                    List<ChatMessage> history, ChatAttachmentService.Context attachmentsContext) {
+            String model = models.getChat().getDefaultModel();
+            phase = "rewrite";
+            progress("understand");
+            trace.startStage("REWRITE", "上下文依赖判断", "AdaptiveRag", "preprocess", Map.of());
+            String query = adaptive.preprocess(question, turns, model, this::intermediate);
+            trace.completeStage(Map.of("rewritten", !query.equals(question)));
+
+            phase = "retrieval";
+            progress("retrieve");
+            var ids = request.kbIds().stream().distinct().toList();
+            trace.startStage("RETRIEVAL", "自适应检索", "AdaptiveRag", "run", Map.of("kbIds", ids));
+            var result = adaptive.run(query, ids, model, this::intermediate,
+                    () -> ended.get() || requested.get() != null, deadlineMillis);
+            if (ended.get() || requested.get() != null) return;
+            trace.completeStage(Map.of("rounds", result.rounds(), "evidenceCount", result.evidence().size()));
+            if (result.evidence().isEmpty()) {
+                if (attachmentsContext.present()) {
+                    answerAttachments(attachmentsContext, summary, history);
+                    return;
+                }
+                delta(properties.getFallbackFixedMessage());
+                succeed();
+                return;
+            }
+            phase = "prompt";
+            trace.startStage("PROMPT", "上下文构建", "RagPromptBuilder", "build", Map.of());
+            var prepared = prompts.build(query, result.evidence(), summary, history, attachmentsContext.text());
+            sources = prepared.citations();
+            trace.completeStage(Map.of("citationCount", sources.size()));
+            progress("answer");
+            String answerModel = attachmentsContext.imageRefs().isEmpty() ? model : attachments.visionModel();
+            streamAnswer(answerModel, attachments.withImages(prepared.messages(), attachmentsContext), "adaptive");
+        }
+
         private QueryRewriteService.QueryIntent resolveIntent(
                 QueryRewriteService.QueryIntent rawIntent, boolean hasAttachment, boolean hasHistory) {
             if (!properties.isIntentRoutingEnabled() || rawIntent == null) {
@@ -557,7 +609,12 @@ public class RagChatService {
                 call.cancel();
                 return;
             }
-            call.execute(this::delta);
+            if (properties.isAdaptiveEnabled()) {
+                limits.chat.call(() -> {
+                    if (!ended.get() && requested.get() == null) call.execute(this::delta);
+                    return null;
+                });
+            } else call.execute(this::delta);
             if (ended.get() || requested.get() != null) return;
             trace.completeStage(Map.of());
             succeed();
@@ -585,6 +642,11 @@ public class RagChatService {
         }
 
         private String intermediate(ChatRequest request) {
+            return properties.isAdaptiveEnabled() ? limits.chat.call(() -> executeIntermediate(request))
+                    : executeIntermediate(request);
+        }
+
+        private String executeIntermediate(ChatRequest request) {
             if (ended.get() || requested.get() != null) throw new CancellationException("任务已结束");
             var call = client.newCall(request);
             modelCall.set(call);

@@ -70,6 +70,8 @@ public class RagPromptBuilder {
             }
             var sources = new ArrayList<RagCitation>();
             int remaining = properties.getMaxContextChars();
+            // Estimate text tokens independently of the provider-specific hard byte limit.
+            int tokenBudget = properties.isAdaptiveEnabled() ? properties.getEvidenceTokens() : Integer.MAX_VALUE;
             boolean useFairShare =
                     remaining >= MIN_FAIR_SHARE_THRESHOLD
                             && nonBlank.size() > 1
@@ -86,6 +88,10 @@ public class RagPromptBuilder {
                 if (properties.isTwoTierRenderingEnabled() && idx >= properties.getTwoTierRawSlots()) {
                     itemCap = Math.min(itemCap, properties.getTwoTierSummaryMaxChars());
                 }
+                int tokenCap = tokenBudget;
+                if (properties.isAdaptiveEnabled()) {
+                    tokenCap -= Math.min(128, tokenBudget / (nonBlank.size() - idx)) * (nonBlank.size() - idx - 1);
+                }
                 int max = Math.min(itemCap, contentLen);
                 int low = 0, high = max;
                 while (low < high) {
@@ -93,13 +99,15 @@ public class RagPromptBuilder {
                     String snippet = extractRelevantSnippet(question, evidence.content(), mid);
                     var candidate = citation(sources.size() + 1, evidence, snippet);
                     sources.add(candidate);
-                    boolean fits = bytes(question, null, List.of(), sources,attachmentData) <= inputLimit;
+                    boolean fits = (!properties.isAdaptiveEnabled() || estimatedTokens(snippet) <= tokenCap)
+                            && bytes(question, null, List.of(), sources,attachmentData) <= inputLimit;
                     sources.remove(sources.size() - 1);
                     if (fits) low = mid; else high = mid - 1;
                 }
                 if (low == 0) continue;
                 String chosen = extractRelevantSnippet(question, evidence.content(), low);
                 sources.add(citation(sources.size() + 1, evidence, chosen));
+                if (properties.isAdaptiveEnabled()) tokenBudget -= estimatedTokens(chosen);
                 remaining -= chosen.codePointCount(0, chosen.length());
             }
             if (sources.isEmpty()) throw new ClientException("没有可用知识依据，应返回无依据提示而不是请求模型生成");
@@ -126,9 +134,19 @@ public class RagPromptBuilder {
                 }
                 historyChars += size;
             }
-            return new RagPreparedPrompt(List.of(new ChatMessage(ChatMessage.Role.SYSTEM, rules(attachmentData)),
+            String system = rules(attachmentData);
+            if (properties.isAdaptiveEnabled() && (sources.size() < nonBlank.size() || remaining + totalCodePoints > properties.getMaxContextChars())) {
+                system += "\n证据因预算限制被裁剪。只回答现有证据支持的部分，并明确指出缺失信息。";
+            }
+            return new RagPreparedPrompt(List.of(new ChatMessage(ChatMessage.Role.SYSTEM, system),
                     new ChatMessage(ChatMessage.Role.USER, userContent(question, selectedSummary, selectedHistory, sources)+attachmentData(attachmentData))), sources);
         } catch (JsonProcessingException e) { throw new IllegalStateException("引用序列化失败", e); }
+    }
+
+    private static int estimatedTokens(String text) {
+        int units = 0;
+        for (int i = 0; i < text.length(); i++) units += text.charAt(i) < 128 ? 1 : 3;
+        return (units + 2) / 3;
     }
 
     public List<ChatMessage> systemMessages(String question, String prompt, String summary, List<ChatMessage> history) {

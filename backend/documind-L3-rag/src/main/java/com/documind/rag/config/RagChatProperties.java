@@ -17,6 +17,14 @@ import java.util.List;
 @Validated
 @ConfigurationProperties(prefix = "rag.chat")
 public class RagChatProperties {
+    @org.springframework.beans.factory.annotation.Value("${rag.adaptive.enabled:${rag.jev.enabled:false}}")
+    private boolean adaptiveEnabled;
+    @Min(1) @Max(8192) private int evidenceTokens = 4096;
+    // Leave unset until calibrated on labelled queries.
+    private Double fastSimilarity;
+    private Double fastAgreement;
+    private Double fastCoverage;
+
     @Min(1) @Max(200) private int topK = 8;
     /** WeKnora 宽进严出粗召回池深度（默认每路召回 30 条送入 RRF 与 Rerank）。 */
     @Min(1) @Max(200) private int embeddingTopK = 30;

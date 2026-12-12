@@ -86,6 +86,14 @@ public class MinimalAgentOrchestrator {
             BooleanSupplier cancelled,
             List<RetrievalPatchService.Kind> feedbackKinds,
             Function<ChatRequest, String> invoker) {
+        return refine(originalQuestion, kbIds, round0Evidence, initialQueries, cancelled, invoker,
+                properties.getMinimalAgentMaxSteps(), queries -> retrieval.retrieveRouted(kbIds.stream().distinct()
+                        .map(id -> new RagRetrievalService.Target(id, queries, 0)).toList(), cancelled, feedbackKinds, null, null));
+    }
+
+    Result refine(String originalQuestion, List<String> kbIds, List<RagEvidence> round0Evidence,
+                  List<String> initialQueries, BooleanSupplier cancelled, Function<ChatRequest, String> invoker,
+                  int maxSteps, Function<List<String>, List<RagEvidence>> search) {
         List<RagEvidence> initialEvidence = round0Evidence == null ? List.of() : round0Evidence;
         if (!properties.isMinimalAgentEnabled()
                 || kbIds == null
@@ -135,7 +143,6 @@ public class MinimalAgentOrchestrator {
         String earlyStopReason = "MAX_STEPS";
         boolean degraded = false;
 
-        int maxSteps = properties.getMinimalAgentMaxSteps();
         for (int step = 1; step <= maxSteps; step++) {
             checkCancelled(cancelled);
             if (totalMessageBytes(messages) > properties.getMaxInputBytes()) {
@@ -215,13 +222,9 @@ public class MinimalAgentOrchestrator {
                     break;
                 }
                 checkCancelled(cancelled);
-                var targets = kbIds.stream()
-                        .distinct()
-                        .map(kbId -> new RagRetrievalService.Target(kbId, nextQueries, 0))
-                        .toList();
                 List<RagEvidence> fetched;
                 try {
-                    fetched = retrieval.retrieveRouted(targets, cancelled, feedbackKinds, null, null);
+                    fetched = search.apply(nextQueries);
                 } catch (CancellationException abort) {
                     throw abort;
                 } catch (RuntimeException failure) {

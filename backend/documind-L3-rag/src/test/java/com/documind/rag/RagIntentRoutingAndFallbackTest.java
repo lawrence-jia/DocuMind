@@ -1,5 +1,11 @@
 package com.documind.rag;
 
+import com.documind.kb.service.KnowledgeBaseCatalog;
+import com.documind.kb.service.KnowledgeVectorSearchService;
+import com.documind.rag.retrieval.AdaptiveRecall;
+import com.documind.rag.retrieval.AdaptiveRag;
+import com.documind.repository.embedding.EmbeddingService;
+import com.documind.repository.rerank.*;
 import com.documind.rag.attachment.ChatAttachmentService;
 import com.documind.rag.config.RagChatProperties;
 import com.documind.rag.controller.dto.RagChatRequest;
@@ -86,6 +92,48 @@ class RagIntentRoutingAndFallbackTest {
                 json, client, models, properties, Runnable::run, scheduler, attachments,
                 new RagTraceRecorder(traceMapper, json));
         return new Harness(service, tasks, retrieval, history, terms, rewrite, attachments, client, traceMapper, properties, scheduler);
+    }
+
+    @Test
+    void adaptiveChatUsesJevThenAnswersWithCitations() {
+        var req = new RagChatRequest("Redis 的持久化方式？", List.of("kb1"), "conv", "adaptive");
+        try (var h = newHarness(req, "", List.of())) {
+            var catalog = mock(KnowledgeBaseCatalog.class);
+            var search = mock(KnowledgeVectorSearchService.class);
+            var embeddings = mock(EmbeddingService.class);
+            var properties = new JevProperties();
+            properties.setEnabled(true);
+            properties.setUrl("http://localhost/jev");
+            var responses = new java.util.ArrayDeque<>(List.of(
+                    "{\"decision\":{\"noul\":0.05}}",
+                    "{\"candidate_0\":{\"noul\":0.85},\"candidate_1\":{\"noul\":0.98}}",
+                    "{\"decision\":{\"noul\":0.99}}"));
+            var http = new okhttp3.OkHttpClient.Builder().addInterceptor(chain ->
+                    new okhttp3.Response.Builder().request(chain.request()).protocol(okhttp3.Protocol.HTTP_1_1)
+                            .code(200).message("OK").body(okhttp3.ResponseBody.create(
+                                    "{\"answers\":" + responses.remove() + "}", okhttp3.MediaType.get("application/json")))
+                            .build()).build();
+            var limits = new ResourceLimiter(3, 2, 2, 2, 2, 100, false);
+            var rdb = new KnowledgeVectorSearchService.Hit("1","doc","kb1","RDB 快照",.1,"Redis","txt");
+            var aof = new KnowledgeVectorSearchService.Hit("2","doc","kb1","AOF 日志",.2,"Redis","txt");
+            when(catalog.requireReady("kb1")).thenReturn(new KnowledgeBaseCatalog.Scope("kb1","Redis","col","model"));
+            when(embeddings.embed(req.question(), "model")).thenReturn(List.of(1f,0f));
+            when(search.search(eq("col"),any(),anyInt(),any())).thenReturn(List.of(rdb));
+            when(search.searchKeywords(eq("col"),anyString(),eq(10),any())).thenReturn(List.of(rdb));
+            when(search.searchKeywords(eq("col"),anyString(),eq(30),any())).thenReturn(List.of(rdb,aof));
+            when(search.retainCurrent(anyString(),anyList(),any())).thenAnswer(c -> c.getArgument(1));
+            when(search.expand(anyString(),anyList(),any())).thenAnswer(c -> c.getArgument(1));
+            var jev = new JevDecisionClient(properties, new ObjectMapper(), http, limits);
+            h.properties().setAdaptiveEnabled(true);
+            var recall = new AdaptiveRecall(catalog,search,embeddings,limits,h.properties(),h.retrieval(),Runnable::run);
+            h.service().configureAdaptive(new AdaptiveRag(recall,h.rewrite(),jev,null,limits,h.properties()),limits);
+            when(h.tasks().complete(anyString(),anyString(),anyString(),anyList())).thenReturn(true);
+            h.service().start("user1", req);
+            verify(embeddings).embed(req.question(),"model");
+            org.junit.jupiter.api.Assertions.assertTrue(responses.isEmpty());
+            verify(h.tasks()).complete(eq("user1"),eq("task"),eq("model-reply"),
+                    argThat(c -> c.size() == 2 && c.get(0).snippet().contains("AOF")));
+        }
     }
 
     @Test
