@@ -1,7 +1,6 @@
 package com.documind.kb.service.impl;
 
 import cn.hutool.crypto.SecureUtil;
-import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.documind.doc.parser.DocumentExtraction;
 import com.documind.doc.parser.DocumentExtractor;
 import com.documind.foundation.exceptions.ClientException;
@@ -148,25 +147,9 @@ public class KnowledgeDocumentExtractionService {
                         status -> {
                             // Serialize with deletion; a slow parser cannot resurrect a deleted
                             // document.
-                            var current =
-                                    documents.selectOne(
-                                            new LambdaQueryWrapper<KnowledgeDocumentDO>()
-                                                    .eq(
-                                                            KnowledgeDocumentDO::getId,
-                                                            document.getId())
-                                                    .last("FOR UPDATE"));
-                            if (current == null
-                                    || bases.selectOne(
-                                                    new LambdaQueryWrapper<
-                                                                    com.documind.kb.dao.entity
-                                                                            .KnowledgeBaseDO>()
-                                                            .eq(
-                                                                    com.documind.kb.dao.entity
-                                                                                    .KnowledgeBaseDO
-                                                                            ::getId,
-                                                                    current.getKbId())
-                                                            .last("FOR UPDATE"))
-                                            == null) throw new ClientException("文档或知识库已删除，解析结果未保存");
+                            var current = documents.selectByIdForUpdate(document.getId());
+                            if (current == null || bases.lockById(current.getKbId()) == null)
+                                throw new ClientException("文档或知识库已删除，解析结果未保存");
                             assets.bind(
                                     publishedDocument,
                                     "knowledge_document",

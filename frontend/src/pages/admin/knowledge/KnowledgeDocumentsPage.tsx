@@ -1,3 +1,4 @@
+import type { PageResult } from "@/types/pagination";
 import { DocumentProcessingPanel } from "./DocumentProcessingPanel";
 import { AdaptiveChunkConfig, adaptiveConfig, adaptiveDefaults, configString, isAdaptiveStrategy } from "./AdaptiveChunkConfig";
 import { DocumentExtractionDialog } from "./DocumentExtractionDialog";
@@ -28,7 +29,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { RelativeTime } from "@/components/RelativeTime";
 import { formatFullDateTime } from "@/utils/time";
 
-import type { KnowledgeBase, KnowledgeDocument, KnowledgeDocumentUploadPayload, KnowledgeDocumentChunkLog, PageResult, ChunkStrategyOption, DocumentParsingCapabilities } from "@/services/knowledgeService";
+import type { KnowledgeBase, KnowledgeDocument, KnowledgeDocumentUploadPayload, KnowledgeDocumentChunkLog, ChunkStrategyOption, DocumentParsingCapabilities } from "@/services/knowledgeService";
 import {
   deleteDocument,
   enableDocument,
@@ -70,31 +71,6 @@ const SOURCE_OPTIONS = [
   { value: "file", label: "Local File" },
   { value: "url", label: "Remote URL" }
 ];
-
-const NO_CHUNK_VALUE = -1;
-
-// 上传和详情编辑共用规则；后端再次校验，避免绕过界面保存非法配置。
-const buildChunkConfig = (strategy: string | undefined, values: Record<string, unknown>) => {
-  if (isAdaptiveStrategy(strategy)) return adaptiveConfig(values);
-  const keys = strategy === "fixed_size" ? ["chunkSize", "overlapSize"]
-    : strategy === "structure_aware" ? ["targetChars", "maxChars", "minChars", "overlapChars"] : null;
-  if (!keys) throw new Error("请选择已支持的分块策略");
-  const config: Record<string, number> = {};
-  for (const key of keys) {
-    const value = values[key];
-    if (typeof value !== "string" || !value.trim() || !Number.isSafeInteger(Number(value))) throw new Error(`${key} 必须是整数`);
-    config[key] = Number(values[key]);
-  }
-  if (strategy === "fixed_size") {
-    if (config.chunkSize !== NO_CHUNK_VALUE && config.chunkSize <= 0) throw new Error("块大小必须为正整数，或 -1 表示不分块");
-    if (config.overlapSize < 0 || (config.chunkSize !== NO_CHUNK_VALUE && config.overlapSize >= config.chunkSize)) throw new Error("重叠大小必须大于等于 0 且小于块大小");
-    if (config.chunkSize === NO_CHUNK_VALUE) config.overlapSize = 0;
-  } else {
-    if (!(0 < config.minChars && config.minChars <= config.targetChars && config.targetChars <= config.maxChars)) throw new Error("长度必须满足：0 < 块下限 ≤ 理想块大小 ≤ 块上限");
-    if (config.overlapChars < 0 || config.overlapChars >= config.targetChars) throw new Error("重叠大小必须大于等于 0 且小于理想块大小");
-  }
-  return config;
-};
 
 const parseChunkConfig = (raw?: string | null): Record<string, unknown> => {
   if (!raw) return {};
@@ -146,10 +122,8 @@ const formatSourceLabel = (sourceType?: string | null) => {
 
 const formatChunkStrategy = (strategy?: string | null) => {
   const normalized = strategy?.toLowerCase();
-  const names: Record<string,string> = { auto: "自动结构切分", heading: "标题优先", heuristic: "版式与章节线索", recursive: "递归分隔符", legacy: "递归兼容" };
+  const names: Record<string,string> = { auto: "自动结构切分", heading: "标题优先", heuristic: "版式与章节线索", recursive: "递归分隔符" };
   if (normalized && names[normalized]) return names[normalized];
-  if (normalized === "fixed_size") return "固定大小";
-  if (normalized === "structure_aware") return "文本边界（Markdown 友好）";
   return strategy || "-";
 };
 
@@ -230,11 +204,9 @@ export function KnowledgeDocumentsPage() {
   const [detailOcrLanguage, setDetailOcrLanguage] = useState("chi_sim+eng");
   const [detailParsing, setDetailParsing] = useState<DocumentParsingCapabilities | null>(null);
   const [detailSaving, setDetailSaving] = useState(false);
-  const [detailChunkStrategy, setDetailChunkStrategy] = useState("fixed_size");
+  const [detailChunkStrategy, setDetailChunkStrategy] = useState("auto");
   const [detailStrategies, setDetailStrategies] = useState<ChunkStrategyOption[]>([]);
   const [detailConfigValues, setDetailConfigValues] = useState<Record<string, string>>({});
-  const [detailNoChunk, setDetailNoChunk] = useState(false);
-  const [detailOriginalChunkSize, setDetailOriginalChunkSize] = useState("512");
   const [detailSourceLocation, setDetailSourceLocation] = useState("");
   const [detailScheduleEnabled, setDetailScheduleEnabled] = useState(false);
   const [detailScheduleCron, setDetailScheduleCron] = useState("");
@@ -377,29 +349,17 @@ export function KnowledgeDocumentsPage() {
       }
       setDetailConfigValues(values);
 
-      // 如果 chunkSize 为 -1（不分块），初始化开关状态
-      const rawChunkSize = values["chunkSize"];
-      if (rawChunkSize === String(NO_CHUNK_VALUE)) {
-        setDetailNoChunk(true);
-        setDetailOriginalChunkSize("512");
-      } else {
-        setDetailNoChunk(false);
-        setDetailOriginalChunkSize(rawChunkSize || "512");
-      }
-
       // 加载分块策略
       getChunkStrategies().then(setDetailStrategies).catch(()=>toast.error("分块策略加载失败，请关闭后重试"));
 
     } else {
       setDetailName("");
-      setDetailChunkStrategy("fixed_size");
+      setDetailChunkStrategy("auto");
       setDetailConfigValues({});
       setDetailStrategies([]);
       setDetailSourceLocation("");
       setDetailScheduleEnabled(false);
       setDetailScheduleCron("");
-      setDetailNoChunk(false);
-      setDetailOriginalChunkSize("512");
     }
   }, [detailTarget]);
 
@@ -470,7 +430,7 @@ export function KnowledgeDocumentsPage() {
       data.chunkStrategy = detailChunkStrategy;
       const strategy = detailStrategies.find(s => s.value === detailChunkStrategy);
       const defaults = Object.fromEntries(Object.entries(strategy?.defaultConfig ?? {}).map(([key, value]) => [key, configString(value)]));
-      data.chunkConfig = JSON.stringify(buildChunkConfig(detailChunkStrategy, { ...defaults, ...detailConfigValues }));
+      data.chunkConfig = JSON.stringify(adaptiveConfig({ ...defaults, ...detailConfigValues }));
       // 添加定时调度相关字段（仅 URL 类型）
       if (detailTarget.sourceType?.toLowerCase() === "url" && !detailTarget.dataSourceId) {
         data.sourceLocation = detailSourceLocation.trim();
@@ -597,35 +557,6 @@ export function KnowledgeDocumentsPage() {
         values[k] = configString(v);
       }
       setDetailConfigValues(values);
-      setDetailNoChunk(false);
-      setDetailOriginalChunkSize(
-        strategy.defaultConfig["chunkSize"] !== undefined
-          ? String(strategy.defaultConfig["chunkSize"])
-          : "512"
-      );
-    }
-  };
-
-  // 处理编辑页"不分块"按钮点击
-  const handleDetailNoChunkToggle = () => {
-    if (detailNoChunk) {
-      // 取消选中，恢复原始值
-      setDetailConfigValues(v => ({ ...v, chunkSize: detailOriginalChunkSize }));
-      setDetailNoChunk(false);
-    } else {
-      // 选中，保存当前值并设置为-1
-      const currentSize = detailConfigValues["chunkSize"] || "512";
-      setDetailOriginalChunkSize(currentSize);
-      setDetailConfigValues(v => ({ ...v, chunkSize: String(NO_CHUNK_VALUE) }));
-      setDetailNoChunk(true);
-    }
-  };
-
-  // 用户手动修改块大小值时取消"不分块"状态
-  const handleDetailChunkSizeChange = (value: string) => {
-    setDetailConfigValues(v => ({ ...v, chunkSize: value }));
-    if (detailNoChunk && value !== String(NO_CHUNK_VALUE)) {
-      setDetailNoChunk(false);
     }
   };
 
@@ -1101,7 +1032,6 @@ export function KnowledgeDocumentsPage() {
                   <Select value={detailChunkStrategy} onValueChange={handleDetailStrategyChange}>
                     <SelectTrigger><SelectValue /></SelectTrigger>
                     <SelectContent>
-                      {!detailStrategies.some(s => s.value === detailChunkStrategy) && detailChunkStrategy && <SelectItem value={detailChunkStrategy}>{formatChunkStrategy(detailChunkStrategy)}（历史配置）</SelectItem>}
                       {detailStrategies.map(s => (
                         <SelectItem key={s.value} value={s.value}>{s.label || s.value}</SelectItem>
                       ))}
@@ -1109,67 +1039,10 @@ export function KnowledgeDocumentsPage() {
                   </Select>
                 </div>
 
-                {isAdaptiveStrategy(detailChunkStrategy) ? <AdaptiveChunkConfig values={detailConfigValues} onChange={(key, value) => setDetailConfigValues(v => ({ ...v, [key]: value }))} /> : detailChunkStrategy === "fixed_size" ? (
-                  <div className="grid gap-4 md:grid-cols-3">
-                    <div>
-                      <div className="text-sm font-medium mb-2">块大小</div>
-                      <Input type="number" value={detailConfigValues["chunkSize"] ?? "512"}
-                        onChange={e => handleDetailChunkSizeChange(e.target.value)} />
-                      <div className="text-sm text-muted-foreground mt-1">字符数</div>
-                    </div>
-                    <div>
-                      <div className="text-sm font-medium mb-2">重叠大小</div>
-                      <Input type="number" value={detailConfigValues["overlapSize"] ?? "128"}
-                        onChange={e => setDetailConfigValues(v => ({ ...v, overlapSize: e.target.value }))} />
-                    </div>
-                    <div>
-                      <div className="text-sm font-medium mb-2">不分块</div>
-                      <div className="flex h-9 items-center">
-                        <button
-                          type="button"
-                          role="switch"
-                          aria-checked={detailNoChunk}
-                          onClick={handleDetailNoChunkToggle}
-                          className={cn(
-                            "relative inline-flex h-5 w-9 items-center rounded-full transition-colors focus:outline-none focus:ring-2 focus:ring-ring focus:ring-offset-2 focus:ring-offset-background",
-                            detailNoChunk ? "bg-brand-600" : "bg-muted"
-                          )}
-                        >
-                          <span
-                            className={cn(
-                              "inline-block h-4 w-4 transform rounded-full bg-background shadow transition-transform",
-                              detailNoChunk ? "translate-x-4" : "translate-x-1"
-                            )}
-                          />
-                        </button>
-                      </div>
-                      <div className="text-sm text-muted-foreground mt-1">开启后块大小为-1</div>
-                    </div>
-                  </div>
-                ) : (
-                  <div className="grid gap-4 md:grid-cols-2">
-                    <div>
-                      <div className="text-sm font-medium mb-2">理想块大小</div>
-                      <Input type="number" value={detailConfigValues["targetChars"] ?? "1400"}
-                        onChange={e => setDetailConfigValues(v => ({ ...v, targetChars: e.target.value }))} />
-                    </div>
-                    <div>
-                      <div className="text-sm font-medium mb-2">块上限</div>
-                      <Input type="number" value={detailConfigValues["maxChars"] ?? "1800"}
-                        onChange={e => setDetailConfigValues(v => ({ ...v, maxChars: e.target.value }))} />
-                    </div>
-                    <div>
-                      <div className="text-sm font-medium mb-2">块下限</div>
-                      <Input type="number" value={detailConfigValues["minChars"] ?? "600"}
-                        onChange={e => setDetailConfigValues(v => ({ ...v, minChars: e.target.value }))} />
-                    </div>
-                    <div>
-                      <div className="text-sm font-medium mb-2">重叠大小</div>
-                      <Input type="number" value={detailConfigValues["overlapChars"] ?? "0"}
-                        onChange={e => setDetailConfigValues(v => ({ ...v, overlapChars: e.target.value }))} />
-                    </div>
-                  </div>
-                )}
+                <AdaptiveChunkConfig
+                  values={detailConfigValues}
+                  onChange={(key, value) => setDetailConfigValues(v => ({ ...v, [key]: value }))}
+                />
                 <p className="text-xs text-muted-foreground">保存配置后，重新分块才会更新现有分块。</p>
               </div>
             </div>
@@ -1395,10 +1268,6 @@ const uploadSchema = z
     chunkStrategy: z.string().optional(),
     chunkSize: z.string().optional(),
     overlapSize: z.string().optional(),
-    targetChars: z.string().optional(),
-    maxChars: z.string().optional(),
-    minChars: z.string().optional(),
-    overlapChars: z.string().optional(),
     tokenLimit: z.string().optional(), enableParentChild: z.string().optional(), parentChunkSize: z.string().optional(), childChunkSize: z.string().optional(), separators: z.string().optional(), languages: z.string().optional()
   })
   .superRefine((values, ctx) => {
@@ -1418,7 +1287,7 @@ const uploadSchema = z
       });
     }
 
-    if (!values.chunkStrategy) {
+    if (!isAdaptiveStrategy(values.chunkStrategy)) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
         path: ["chunkStrategy"],
@@ -1427,7 +1296,7 @@ const uploadSchema = z
       return;
     }
     try {
-      buildChunkConfig(values.chunkStrategy, values);
+      adaptiveConfig(values);
     } catch (error) {
       ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["chunkStrategy"], message: getErrorMessage(error, "分块参数不合法") });
     }
@@ -1442,8 +1311,6 @@ function UploadDialog({ open, onOpenChange, onSubmit }: UploadDialogProps) {
   const [saving, setSaving] = useState(false);
   const [chunkStrategies, setChunkStrategies] = useState<ChunkStrategyOption[]>([]);
   const [parsingCapabilities, setParsingCapabilities] = useState<DocumentParsingCapabilities | null>(null);
-  const [noChunk, setNoChunk] = useState(false);
-  const [originalChunkSize, setOriginalChunkSize] = useState("512");
   const [maxFileSize, setMaxFileSize] = useState<number>(50 * 1024 * 1024);
 
   const form = useForm<UploadFormValues>({
@@ -1455,22 +1322,14 @@ function UploadDialog({ open, onOpenChange, onSubmit }: UploadDialogProps) {
       scheduleEnabled: false,
       scheduleCron: "",
       ...adaptiveDefaults,
-      chunkStrategy: "auto",
-      chunkSize: "512",
-      overlapSize: "128",
-      targetChars: "1400",
-      maxChars: "1800",
-      minChars: "600",
-      overlapChars: "0",
+      chunkStrategy: "auto"
     }
   });
 
   const sourceType = form.watch("sourceType");
   const chunkStrategy = form.watch("chunkStrategy");
   const scheduleEnabled = form.watch("scheduleEnabled");
-  const chunkSize = form.watch("chunkSize");
   const isUrlSource = sourceType === "url";
-  const isFixedSize = chunkStrategy === "fixed_size";
 
   useEffect(() => {
     if (open) {
@@ -1482,16 +1341,8 @@ function UploadDialog({ open, onOpenChange, onSubmit }: UploadDialogProps) {
         scheduleEnabled: false,
         scheduleCron: "",
         ...adaptiveDefaults,
-        chunkStrategy: "auto",
-        chunkSize: "512",
-        overlapSize: "128",
-        targetChars: "1400",
-        maxChars: "1800",
-        minChars: "600",
-        overlapChars: "0",
+        chunkStrategy: "auto"
       });
-      setNoChunk(false);
-      setOriginalChunkSize("512");
 
       getChunkStrategies().then(setChunkStrategies).catch(() => {});
       getDocumentParsingCapabilities().then(setParsingCapabilities).catch(() => {});
@@ -1512,45 +1363,10 @@ function UploadDialog({ open, onOpenChange, onSubmit }: UploadDialogProps) {
     const strategy = chunkStrategies.find((s) => s.value === chunkStrategy);
     if (!strategy) return;
     const defaults = strategy.defaultConfig;
-    const formAccessors: Record<string, (v: string) => void> = {
-      chunkSize: (v) => form.setValue("chunkSize", v),
-      overlapSize: (v) => form.setValue("overlapSize", v),
-      targetChars: (v) => form.setValue("targetChars", v),
-      maxChars: (v) => form.setValue("maxChars", v),
-      minChars: (v) => form.setValue("minChars", v),
-      tokenLimit: (v) => form.setValue("tokenLimit", v), enableParentChild: (v) => form.setValue("enableParentChild", v), parentChunkSize: (v) => form.setValue("parentChunkSize", v), childChunkSize: (v) => form.setValue("childChunkSize", v), separators: (v) => form.setValue("separators", v), languages: (v) => form.setValue("languages", v),
-      overlapChars: (v) => form.setValue("overlapChars", v)
-    };
-    for (const key of Object.keys(strategy.defaultConfig)) {
-      if (defaults[key] !== undefined && formAccessors[key]) {
-        formAccessors[key](configString(defaults[key]));
-      }
-    }
-    if (defaults["chunkSize"] !== undefined) {
-      setOriginalChunkSize(String(defaults["chunkSize"]));
+    for (const key of Object.keys(adaptiveDefaults) as (keyof typeof adaptiveDefaults)[]) {
+      if (defaults[key] !== undefined) form.setValue(key, configString(defaults[key]));
     }
   }, [chunkStrategy, chunkStrategies, form]);
-
-  // 监听块大小变化，如果用户手动修改了值，取消"不分块"状态
-  useEffect(() => {
-    if (noChunk && chunkSize !== String(NO_CHUNK_VALUE)) {
-      setNoChunk(false);
-    }
-  }, [chunkSize, noChunk]);
-
-  // 处理"不分块"按钮点击
-  const handleNoChunkToggle = () => {
-    if (noChunk) {
-      // 取消选中，恢复原始值
-      form.setValue("chunkSize", originalChunkSize);
-      setNoChunk(false);
-    } else {
-      // 选中，保存当前值并设置为-1
-      setOriginalChunkSize(chunkSize || "512");
-      form.setValue("chunkSize", String(NO_CHUNK_VALUE));
-      setNoChunk(true);
-    }
-  };
 
   const handleSubmit = async (values: UploadFormValues) => {
     if (values.sourceType === "file" && !file) {
@@ -1563,7 +1379,7 @@ function UploadDialog({ open, onOpenChange, onSubmit }: UploadDialogProps) {
       return;
     }
 
-    const chunkConfig = JSON.stringify(buildChunkConfig(values.chunkStrategy, values));
+    const chunkConfig = JSON.stringify(adaptiveConfig(values));
 
     setSaving(true);
     try {
@@ -1783,118 +1599,7 @@ function UploadDialog({ open, onOpenChange, onSubmit }: UploadDialogProps) {
                 )}
               />
 
-              {isAdaptiveStrategy(chunkStrategy) ? <AdaptiveChunkConfig values={form.watch()} onChange={(key, value) => form.setValue(key as "chunkSize" | "overlapSize" | "tokenLimit" | "enableParentChild" | "parentChunkSize" | "childChunkSize" | "separators" | "languages", value)} /> : isFixedSize ? (
-                <>
-                  <div className="grid gap-4 md:grid-cols-3">
-                    <FormField
-                      control={form.control}
-                      name="chunkSize"
-                      render={({ field }) => (
-                        <FormItem>
-                          <FormLabel className="text-xs text-muted-foreground font-normal">块大小（字符）</FormLabel>
-                          <FormControl>
-                            <Input type="number" {...field} />
-                          </FormControl>
-                          <FormMessage />
-                        </FormItem>
-                      )}
-                    />
-                    <FormField
-                      control={form.control}
-                      name="overlapSize"
-                      render={({ field }) => (
-                        <FormItem>
-                          <FormLabel className="text-xs text-muted-foreground font-normal">重叠大小</FormLabel>
-                          <FormControl>
-                            <Input type="number" {...field} />
-                          </FormControl>
-                          <FormMessage />
-                        </FormItem>
-                      )}
-                    />
-                    <FormItem>
-                      <FormLabel className="text-xs text-muted-foreground font-normal">不分块</FormLabel>
-                      <FormControl>
-                        <div className="flex h-9 items-center">
-                          <button
-                            type="button"
-                            role="switch"
-                            aria-checked={noChunk}
-                            onClick={handleNoChunkToggle}
-                            className={cn(
-                              "relative inline-flex h-5 w-9 items-center rounded-full transition-colors focus:outline-none focus:ring-2 focus:ring-ring focus:ring-offset-2 focus:ring-offset-background",
-                              noChunk ? "bg-brand-600" : "bg-muted"
-                            )}
-                          >
-                            <span
-                              className={cn(
-                                "inline-block h-4 w-4 transform rounded-full bg-background shadow transition-transform",
-                                noChunk ? "translate-x-4" : "translate-x-1"
-                              )}
-                            />
-                          </button>
-                        </div>
-                      </FormControl>
-                      <FormDescription>开启后块大小为-1</FormDescription>
-                    </FormItem>
-                  </div>
-                </>
-              ) : (
-                <div className="grid gap-4 md:grid-cols-2">
-                  <FormField
-                    control={form.control}
-                    name="targetChars"
-                    render={({ field }) => (
-                      <FormItem>
-                        <FormLabel className="text-xs text-muted-foreground font-normal">理想块大小（字符）</FormLabel>
-                        <FormControl>
-                          <Input type="number" {...field} />
-                        </FormControl>
-                        <FormMessage />
-                      </FormItem>
-                    )}
-                  />
-                  <FormField
-                    control={form.control}
-                    name="maxChars"
-                    render={({ field }) => (
-                      <FormItem>
-                        <FormLabel className="text-xs text-muted-foreground font-normal">块上限</FormLabel>
-                        <FormControl>
-                          <Input type="number" {...field} />
-                        </FormControl>
-                        <FormMessage />
-                      </FormItem>
-                    )}
-                  />
-                  <FormField
-                    control={form.control}
-                    name="minChars"
-                    render={({ field }) => (
-                      <FormItem>
-                        <FormLabel className="text-xs text-muted-foreground font-normal">块下限</FormLabel>
-                        <FormControl>
-                          <Input type="number" {...field} />
-                        </FormControl>
-                        <FormMessage />
-                      </FormItem>
-                    )}
-                  />
-                  <FormField
-                    control={form.control}
-                    name="overlapChars"
-                    render={({ field }) => (
-                      <FormItem>
-                        <FormLabel className="text-xs text-muted-foreground font-normal">重叠大小</FormLabel>
-                        <FormControl>
-                          <Input type="number" {...field} />
-                        </FormControl>
-                        <FormMessage />
-                      </FormItem>
-                    )}
-                  />
-                </div>
-              )}
+              <AdaptiveChunkConfig values={form.watch()} onChange={(key, value) => form.setValue(key, value)} />
             </div>
 
             <DialogFooter>

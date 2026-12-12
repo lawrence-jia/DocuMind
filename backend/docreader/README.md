@@ -33,7 +33,6 @@ Java 也运行在容器内时，加入同一个 `documind-internal` Docker 网�
 
 - `ListEngines`：返回当前环境可用格式、OCR 与语言。
 - `ReadUpload`：首帧为文件描述与选项，其后为不超过 256 KiB 的文件分片；Java 当前使用 64 KiB。Python 临时落盘后解析，返回一个正文/定位头和逐个图片帧。
-- `ReadStream`：兼容 WeKnora 的完整字节输入、流式结果接口。
 - `GetInfo`：服务构建标识。
 - 标准 gRPC health service：供容器与集群健康检查。
 

@@ -13,9 +13,6 @@ import java.util.*;
 public class ResourceProperties {
     private int orphanGraceMinutes = 60;
     private int temporaryHours = 24;
-    private int grantSeconds = 300;
-    private String externalBaseUrl = "";
-    private boolean proxyEnabled = true;
     private List<String> keepImageHosts = new ArrayList<>();
 
     public boolean keepImageUrl(String value) {

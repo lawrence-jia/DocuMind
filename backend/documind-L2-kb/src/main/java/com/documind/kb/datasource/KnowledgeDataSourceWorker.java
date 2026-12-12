@@ -1,12 +1,8 @@
 package com.documind.kb.datasource;
 
-import com.baomidou.mybatisplus.core.toolkit.Wrappers;
-import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.documind.foundation.exceptions.ClientException;
 import com.documind.kb.dao.entity.KnowledgeDataSourceDO;
 import com.documind.kb.dao.entity.KnowledgeDataSourceRunDO;
-import com.documind.kb.dao.entity.KnowledgeDocumentDO;
-import com.documind.kb.dao.entity.KnowledgeDocumentScheduleDO;
 import com.documind.kb.dao.mapper.KnowledgeBaseMapper;
 import com.documind.kb.dao.mapper.KnowledgeDataSourceMapper;
 import com.documind.kb.dao.mapper.KnowledgeDataSourceRunMapper;
@@ -64,9 +60,7 @@ class KnowledgeDataSourceWorker {
     public void scan() {
         runs.expireInterrupted();
         sources.due().forEach(service::queueScheduled);
-        var queued = runs.selectPage(new Page<>(1, 5, false), Wrappers.lambdaQuery(KnowledgeDataSourceRunDO.class)
-                .eq(KnowledgeDataSourceRunDO::getStatus, "queued")
-                .orderByAsc(KnowledgeDataSourceRunDO::getCreateTime, KnowledgeDataSourceRunDO::getId)).getRecords();
+        var queued = runs.listQueued(5);
         for (var run : queued) {
             try {
                 executor.execute(() -> execute(run));
@@ -78,10 +72,7 @@ class KnowledgeDataSourceWorker {
 
     void execute(KnowledgeDataSourceRunDO run) {
         var startedAt = OffsetDateTime.now(ZoneOffset.UTC);
-        int claimed = runs.update(Wrappers.lambdaUpdate(KnowledgeDataSourceRunDO.class)
-                .eq(KnowledgeDataSourceRunDO::getId, run.getId()).eq(KnowledgeDataSourceRunDO::getStatus, "queued")
-                .set(KnowledgeDataSourceRunDO::getStatus, "running")
-                .set(KnowledgeDataSourceRunDO::getStartedAt, startedAt));
+        int claimed = runs.claimQueued(run.getId(), startedAt);
         if (claimed == 0) return;
 
         int imported = 0;
@@ -138,9 +129,7 @@ class KnowledgeDataSourceWorker {
     }
 
     private Outcome syncDocument(KnowledgeDataSourceDO source, String address) {
-        var document = documents.selectOne(Wrappers.lambdaQuery(KnowledgeDocumentDO.class)
-                .eq(KnowledgeDocumentDO::getDataSourceId, source.getId())
-                .eq(KnowledgeDocumentDO::getSourceLocation, address));
+        var document = documents.findByDataSourceAndLocation(source.getId(), address);
         if (document == null) {
             ingestion.importFromDataSource(source.getKbId(), source.getId(), address);
             return Outcome.IMPORTED;
@@ -149,8 +138,7 @@ class KnowledgeDataSourceWorker {
                 || "running".equals(document.getStatus()) || "finalizing".equals(document.getStatus())) {
             return Outcome.SKIPPED;
         }
-        var schedule = schedules.selectOne(Wrappers.lambdaQuery(KnowledgeDocumentScheduleDO.class)
-                .eq(KnowledgeDocumentScheduleDO::getDocId, document.getId()));
+        var schedule = schedules.findByDocId(document.getId());
         if (schedule == null) throw new ClientException("文档的同步记录不可用");
         var lease = locks.tryAcquire(schedule.getId(), new Date());
         if (lease == null) return Outcome.SKIPPED;

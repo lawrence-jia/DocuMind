@@ -2,7 +2,6 @@ import type { UserPreferences } from "./preferences";
 
 export type Role = "user" | "assistant";
 
-export type FeedbackValue = "like" | "dislike" | null;
 
 export type MessageStatus = "streaming" | "done" | "cancelled" | "error";
 
@@ -38,7 +37,7 @@ export interface Source {
   index: number;
   kbId: string | number;
   docId: string | number;
-  /** 图谱引用可能仅关联文档，没有对应的分块。 */
+  /** 兼容历史无分块引用快照，chunkId 可能为空。 */
   chunkId: string | number | null;
   sourceType?: string | null;
   sourceLocators?: SourceLocator[] | null;
@@ -79,7 +78,6 @@ export interface Message {
   images?: ChatAttachment[];
   attachments?: ChatAttachment[];
   createdAt?: string;
-  feedback?: FeedbackValue;
   status?: MessageStatus;
   sources?: Source[];
   taskId?: string | null;

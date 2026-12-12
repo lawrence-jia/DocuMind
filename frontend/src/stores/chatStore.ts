@@ -1,14 +1,13 @@
 import { create } from "zustand";
 import { toast } from "sonner";
 
-import type { FeedbackValue, KnowledgeBase, Message, Session, Source } from "@/types";
+import type { KnowledgeBase, Message, Session, Source } from "@/types";
 import {
   listMessages, listSessions, deleteSession as deleteSessionRequest,
   renameSession as renameSessionRequest, type ConversationMessageVO
 } from "@/services/sessionService";
 import { listKnowledgeBases, stopTask } from "@/services/chatService";
 import { createStreamResponse, StreamRequestError } from "@/hooks/useStreamResponse";
-import { submitFeedback as submitMessageFeedback, cancelFeedback as cancelMessageFeedback } from "@/services/chatService";
 import { storage } from "@/utils/storage";
 
 interface ChatState {
@@ -45,8 +44,6 @@ interface ChatState {
   updateSessionTitle: (sessionId: string, title: string) => void;
   sendMessage: (content: string, attachments?: import("@/types").ChatAttachment[]) => Promise<boolean>;
   cancelGeneration: () => void;
-  feedbackPendingIds: string[];
-  submitFeedback: (messageId: string, feedback: FeedbackValue) => Promise<void>;
 }
 
 let historyVersion = 0;
@@ -64,7 +61,6 @@ export function mapHistoryMessage(item: ConversationMessageVO): Message {
     content: item.content || "",
     images: item.images || [], attachments: item.attachments || [],
     createdAt: item.createTime,
-    feedback: item.vote === 1 ? "like" : item.vote === -1 ? "dislike" : null,
     status: item.status === "RUNNING" ? "streaming" : item.status === "FAILED" ? "error" : item.status === "CANCELLED" ? "cancelled" : "done",
     sources: item.sources || [],
     taskId: item.taskId,
@@ -343,21 +339,7 @@ export const useChatStore = create<ChatState>((set, get) => {
       }
       return accepted;
     },
-    cancelGeneration: () => activeStop?.(),
-    feedbackPendingIds: [],
-    submitFeedback: async (messageId, feedback) => {
-      const message = get().messages.find(item => item.id === messageId);
-      if (!message || message.role !== "assistant" || message.status !== "done" || get().feedbackPendingIds.includes(messageId)) return;
-      const version = historyVersion;
-      set(state => ({ feedbackPendingIds: [...state.feedbackPendingIds, messageId] }));
-      try {
-        if (feedback === null) await cancelMessageFeedback(messageId);
-        else await submitMessageFeedback(messageId, feedback === "like" ? 1 : -1);
-        if (historyVersion === version) set(state => ({ messages: state.messages.map(item => item.id === messageId ? { ...item, feedback } : item) }));
-        toast.success(feedback === null ? "已受理取消反馈" : "已受理反馈");
-      } catch (error) { toast.error((error as Error).message || "反馈提交失败"); }
-      finally { set(state => ({ feedbackPendingIds: state.feedbackPendingIds.filter(id => id !== messageId) })); }
-    }
+    cancelGeneration: () => activeStop?.()
   };
 });
 

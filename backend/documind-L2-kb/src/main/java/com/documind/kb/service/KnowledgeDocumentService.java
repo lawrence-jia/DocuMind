@@ -1,8 +1,6 @@
 package com.documind.kb.service;
 
-import com.baomidou.mybatisplus.core.metadata.IPage;
-import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
-import com.documind.kb.controller.dto.KnowledgeDocumentGovernanceRequest;
+import com.documind.foundation.database.PageResult;
 import com.documind.kb.controller.dto.KnowledgeDocumentPageRequest;
 import com.documind.kb.controller.dto.KnowledgeDocumentUpdateRequest;
 import com.documind.kb.controller.dto.KnowledgeDocumentUploadDTO;
@@ -28,13 +26,6 @@ public interface KnowledgeDocumentService {
     KnowledgeDocumentVO importFromDataSource(String kbId, String dataSourceId, String url);
 
     KnowledgeDocumentVO importFromDataSource(String kbId, String dataSourceId, KnowledgeDocumentUploadDTO request);
-
-    record StaleDocument(String docId, String docName, String stage) {}
-    record ReprocessTask(String taskId, String stage) {}
-
-    List<StaleDocument> staleDocuments(String kbId, String stage);
-
-    ReprocessTask reprocess(String docId, String stage);
 
     /**
      * 发送 MQ 异步分块任务
@@ -65,12 +56,10 @@ public interface KnowledgeDocumentService {
      */
     void update(String docId, KnowledgeDocumentUpdateRequest requestParam);
 
-    void updateGovernance(String docId, KnowledgeDocumentGovernanceRequest request);
-
     /**
      * 分页查询文档
      */
-    IPage<KnowledgeDocumentVO> page(String kbId, KnowledgeDocumentPageRequest requestParam);
+    PageResult<KnowledgeDocumentVO> page(String kbId, KnowledgeDocumentPageRequest requestParam);
 
     /**
      * 启用 / 禁用文档的检索总开关；保留向量，不改变各 Chunk 的个人启停选择。
@@ -85,7 +74,7 @@ public interface KnowledgeDocumentService {
     /**
      * 分页查询分块日志
      */
-    IPage<KnowledgeDocumentChunkLogVO> getChunkLogs(String docId, Page<KnowledgeDocumentChunkLogVO> page);
+    PageResult<KnowledgeDocumentChunkLogVO> getChunkLogs(String docId, long current, long size);
 
     /**
      * 预览文档原始内容

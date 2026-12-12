@@ -27,12 +27,6 @@ import java.util.List;
 @ConditionalOnProperty(name = "rag.storage.type", havingValue = "s3", matchIfMissing = true)
 public class S3ObjectStorageClientImpl implements ObjectStorageClient {
 
-    @Override
-    public String presignGet(String bucket,String key,Duration validity) {
-        return s3Presigner.presignGetObject(request->request.signatureDuration(validity)
-            .getObjectRequest(software.amazon.awssdk.services.s3.model.GetObjectRequest.builder().bucket(bucket).key(key).build())).url().toString();
-    }
-
     private static final Duration PRESIGN_DURATION = Duration.ofMinutes(10);
     private static final int CONNECT_TIMEOUT_MS = 10_000;
     private static final int READ_TIMEOUT_MS = 60_000;

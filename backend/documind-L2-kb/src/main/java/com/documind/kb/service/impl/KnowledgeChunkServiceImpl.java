@@ -8,11 +8,8 @@ import cn.hutool.core.collection.CollUtil;
 import cn.hutool.core.lang.Assert;
 import cn.hutool.crypto.SecureUtil;
 import cn.hutool.core.util.IdUtil;
-import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
-import com.baomidou.mybatisplus.core.metadata.IPage;
-import com.baomidou.mybatisplus.core.toolkit.Wrappers;
-import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.documind.foundation.context.UserContext;
+import com.documind.foundation.database.PageResult;
 import com.documind.foundation.exceptions.ClientException;
 import com.documind.foundation.exceptions.ServiceException;
 import com.documind.kb.controller.dto.KnowledgeChunkBatchRequest;
@@ -66,12 +63,8 @@ import java.util.LinkedHashMap;
  *
  * <p>入口的 NOT_SUPPORTED 需要经过 Spring 事务代理才生效：挂起调用方已有事务，
  * 内部 TransactionTemplate 随后独立开启写事务。因此这里的写入不随调用方外层事务回滚。
- * 本地原子性依赖 MyBatis 与 JdbcTemplate 共用同一 DataSource 和事务管理器；
+ * 本地原子性依赖 jOOQ 与 Spring 事务管理器共用同一 DataSource；
  * 将来接入外部向量数据库时，需要另外设计补偿，不能依赖此处事务回滚外部服务。
- *
- * <p>图谱沿用整文级一致性：人工单块新增/编辑/删除与启停不单独同步 LightRAG，
- * 需重新整文处理或显式整文回填才刷新。尤其 create 中的 indexDocumentChunks 仅是
- * 单块向量插入，不代表整文发布，不能在向量接口上无差别织入图谱同步。
  *
  * <p>人工维护与任务领取/发布统一先锁文档。运行中的任务阻止人工维护；模型计算后的复查还
  * 比较 chunkVersion，防止一轮任务结束后状态恢复相同、旧的人工计算结果继续写入。
@@ -96,18 +89,15 @@ public class KnowledgeChunkServiceImpl implements KnowledgeChunkService {
 
     @Override
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
-    public IPage<KnowledgeChunkVO> pageQuery(String docId, KnowledgeChunkPageRequest requestParam) {
+    public PageResult<KnowledgeChunkVO> pageQuery(String docId, KnowledgeChunkPageRequest requestParam) {
         KnowledgeDocumentDO documentDO = documentMapper.selectById(docId);
         Assert.notNull(documentDO, () -> new ClientException("文档不存在"));
 
-        LambdaQueryWrapper<KnowledgeChunkDO> queryWrapper = servingChunks(documentDO)
-                .eq(requestParam.getEnabled() != null, KnowledgeChunkDO::getEnabled, requestParam.getEnabled())
-                .orderByAsc(KnowledgeChunkDO::getChunkIndex);
-
         long size = Math.min(200L, Math.max(1L, requestParam.getSize()));
-        Page<KnowledgeChunkDO> page = new Page<>(requestParam.getCurrent(), size);
-        IPage<KnowledgeChunkDO> result = chunkMapper.selectPage(page, queryWrapper);
-        return result.convert(each -> BeanUtil.toBean(each, KnowledgeChunkVO.class));
+        PageResult<KnowledgeChunkDO> result = chunkMapper.findServingPage(
+                documentDO.getId(), documentDO.getPublishedParseVersion(), requestParam.getEnabled(),
+                requestParam.getCurrent(), size);
+        return result.map(each -> BeanUtil.toBean(each, KnowledgeChunkVO.class));
     }
 
     /**
@@ -158,8 +148,8 @@ public class KnowledgeChunkServiceImpl implements KnowledgeChunkService {
         return transaction().execute(status -> {
             Context current = recheckContext(before);
             // 文档行锁串行化人工新增，避免两个请求同时读取同一个 max(index)。
-            KnowledgeChunkDO latest = chunkMapper.selectOne(servingChunks(current.document())
-                    .orderByDesc(KnowledgeChunkDO::getChunkIndex).last("LIMIT 1"));
+            KnowledgeChunkDO latest = chunkMapper.findLatestServingChunk(
+                    current.document().getId(), current.document().getPublishedParseVersion());
             int index = draft.getChunkIndex();
             if (requestParam.getIndex() == null) {
                 if (latest != null && latest.getChunkIndex() == Integer.MAX_VALUE) {
@@ -167,10 +157,9 @@ public class KnowledgeChunkServiceImpl implements KnowledgeChunkService {
                 }
                 index = latest == null ? 0 : latest.getChunkIndex() + 1;
             }
-            // 显式序号和自动分配序号都做冲突检查。这里限制的是同文档的有效分块，
-            // MyBatis-Plus 的 @TableLogic 会自动排除已逻辑删除的记录。
-            if (chunkMapper.selectCount(servingChunks(current.document())
-                    .eq(KnowledgeChunkDO::getChunkIndex, index)) > 0) {
+            // 显式序号和自动分配序号都做冲突检查，排除已逻辑删除的记录。
+            if (chunkMapper.existsServingChunkIndex(
+                    current.document().getId(), current.document().getPublishedParseVersion(), index)) {
                 throw new ClientException("分块序号已存在，请刷新后重试");
             }
             draft.setChunkIndex(index);
@@ -181,9 +170,7 @@ public class KnowledgeChunkServiceImpl implements KnowledgeChunkService {
             if(!Boolean.FALSE.equals(current.kb().getVectorEnabled()))vectorStoreService.indexDocumentChunks(current.kb().getCollectionName(), docId,
                     List.of(vector(draft, current.document(), prepared)));
             // SQL 原子递增，避免先读计数再写回造成丢失更新；兼容历史 NULL 计数。
-            requireUpdated(documentMapper.update(Wrappers.lambdaUpdate(KnowledgeDocumentDO.class)
-                    .eq(KnowledgeDocumentDO::getId, docId)
-                    .setSql("chunk_count = COALESCE(chunk_count, 0) + 1")));
+            requireUpdated(documentMapper.incrementChunkCount(docId));
             audit.put(draft.getId(), null, draft);
             return BeanUtil.toBean(draft, KnowledgeChunkVO.class);
         });
@@ -247,9 +234,7 @@ public class KnowledgeChunkServiceImpl implements KnowledgeChunkService {
         audit.put(chunkId, chunkDO, null);
         chunkMapper.deleteById(chunkId);
 
-        documentMapper.update(Wrappers.lambdaUpdate(KnowledgeDocumentDO.class)
-                .eq(KnowledgeDocumentDO::getId, docId)
-                .setSql("chunk_count = CASE WHEN chunk_count > 0 THEN chunk_count - 1 ELSE 0 END"));
+        documentMapper.decrementChunkCount(docId);
 
         log.info("删除 Chunk 成功, kbId={}, docId={}, chunkId={}", current.document().getKbId(), docId, chunkId);
 
@@ -325,18 +310,16 @@ public class KnowledgeChunkServiceImpl implements KnowledgeChunkService {
      *             文档 → 知识库 → 分块顺序加锁；锁不会自动覆盖尚未遵守此协议的异步任务。
      */
     private Context context(String docId, boolean lock) {
-        var docQuery = Wrappers.lambdaQuery(KnowledgeDocumentDO.class)
-                .eq(KnowledgeDocumentDO::getId, docId);
-        if (lock) docQuery.last("FOR UPDATE");
-        KnowledgeDocumentDO document = documentMapper.selectOne(docQuery);
+        KnowledgeDocumentDO document = lock
+                ? documentMapper.selectByIdForUpdate(docId)
+                : documentMapper.selectById(docId);
         Assert.notNull(document, () -> new ClientException("文档不存在"));
         if (("running".equals(document.getStatus())||"finalizing".equals(document.getStatus()))) {
             throw new ClientException("文档正在分块处理中，暂不支持维护 Chunk");
         }
-        var kbQuery = Wrappers.lambdaQuery(KnowledgeBaseDO.class)
-                .eq(KnowledgeBaseDO::getId, document.getKbId());
-        if (lock) kbQuery.last("FOR UPDATE");
-        KnowledgeBaseDO kb = knowledgeBaseMapper.selectOne(kbQuery);
+        KnowledgeBaseDO kb = lock
+                ? knowledgeBaseMapper.lockById(document.getKbId())
+                : knowledgeBaseMapper.selectById(document.getKbId());
         Assert.notNull(kb, () -> new ClientException("知识库不存在"));
         if (kb.getCollectionName() == null || kb.getCollectionName().isBlank()
                 || !Boolean.FALSE.equals(kb.getVectorEnabled()) && (kb.getEmbeddingModel() == null || kb.getEmbeddingModel().isBlank())) {
@@ -366,21 +349,15 @@ public class KnowledgeChunkServiceImpl implements KnowledgeChunkService {
         return current;
     }
 
-    private LambdaQueryWrapper<KnowledgeChunkDO> servingChunks(KnowledgeDocumentDO document) {
-        return Wrappers.lambdaQuery(KnowledgeChunkDO.class)
-                .eq(KnowledgeChunkDO::getDocId, document.getId())
-                .eq(KnowledgeChunkDO::getPublished, true)
-                .eq(KnowledgeChunkDO::getParseVersion, document.getPublishedParseVersion());
-    }
-
     /**
      * 同时以块 ID 和文档 ID 查询，防止路径中的 docId 与实际归属不符。
-     * @TableLogic 自动过滤已删除块；写阶段 FOR UPDATE 防止复查完成后又被并发修改。
+     * 过滤已删除块；写阶段 FOR UPDATE 防止复查完成后又被并发修改。
      */
     private KnowledgeChunkDO chunk(KnowledgeDocumentDO document, String chunkId, boolean lock) {
-        var query = servingChunks(document).eq(KnowledgeChunkDO::getId, requireChunkId(chunkId));
-        if (lock) query.last("FOR UPDATE");
-        KnowledgeChunkDO row = chunkMapper.selectOne(query);
+        String id = requireChunkId(chunkId);
+        KnowledgeChunkDO row = lock
+                ? chunkMapper.findServingChunkForUpdate(document.getId(), id, document.getPublishedParseVersion())
+                : chunkMapper.findServingChunk(document.getId(), id, document.getPublishedParseVersion());
         Assert.notNull(row, () -> new ClientException("Chunk 不存在或不属于该文档"));
         return row;
     }
@@ -471,7 +448,7 @@ public class KnowledgeChunkServiceImpl implements KnowledgeChunkService {
         if (docId == null) {
             return;
         }
-        chunkMapper.delete(new LambdaQueryWrapper<KnowledgeChunkDO>().eq(KnowledgeChunkDO::getDocId, docId));
+        chunkMapper.deleteByDocId(docId);
         log.info("根据文档ID删除所有 Chunk, docId={}", docId);
     }
 

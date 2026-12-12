@@ -2,7 +2,6 @@ package com.documind.rag.service;
 
 import cn.hutool.core.util.IdUtil;
 import cn.hutool.crypto.digest.DigestUtil;
-import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.documind.foundation.exceptions.ClientException;
 import com.documind.kb.service.KnowledgeBaseCatalog;
 import com.documind.rag.config.RagChatProperties;
@@ -216,10 +215,7 @@ public class ChatTaskService {
             if (messages.updateById(answer) != 1) throw new IllegalStateException("回答消息未保存");
         }
         Date now = new Date();
-        if (conversations.update(Wrappers.lambdaUpdate(ConversationDO.class)
-                .eq(ConversationDO::getUserId, task.getUserId())
-                .eq(ConversationDO::getConversationId, task.getConversationId())
-                .set(ConversationDO::getLastTime, now).set(ConversationDO::getUpdateTime, now)) != 1)
+        if (conversations.touchLastTime(task.getUserId(), task.getConversationId(), now) != 1)
             throw new IllegalStateException("会话状态未保存");
         return true;
     }

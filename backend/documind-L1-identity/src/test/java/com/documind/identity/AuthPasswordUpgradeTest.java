@@ -16,7 +16,9 @@ class AuthPasswordUpgradeTest {
     private UserDO user(String password) { return UserDO.builder().id("42").username("admin").password(password).role("admin").deleted(0).build(); }
     @Test void upgradesOnlyAfterCorrectLegacyPassword() {
         var mapper=mock(UserMapper.class); var passwords=new PasswordService();
-        when(mapper.selectOne(any())).thenReturn(user("admin")); when(mapper.upgradePassword(eq("42"),eq("admin"),anyString())).thenReturn(1);
+        when(mapper.findByUsername("admin")).thenReturn(user("admin"));
+        when(mapper.lockById("42")).thenReturn(user("admin"));
+        when(mapper.upgradePassword(eq("42"),eq("admin"),anyString())).thenReturn(1);
         try (var token=mockStatic(StpUtil.class)) {
             token.when(StpUtil::getTokenValue).thenReturn("test-token");
             var result=new AuthServiceImpl(mapper,passwords).login(login("admin"));
@@ -26,7 +28,7 @@ class AuthPasswordUpgradeTest {
         }
     }
     @Test void wrongPasswordCannotTriggerUpgradeOrLogin() {
-        var mapper=mock(UserMapper.class); when(mapper.selectOne(any())).thenReturn(user("admin"));
+        var mapper=mock(UserMapper.class); when(mapper.findByUsername("admin")).thenReturn(user("admin"));
         try (var token=mockStatic(StpUtil.class)) {
             assertThrows(ClientException.class,()->new AuthServiceImpl(mapper,new PasswordService()).login(login("wrong")));
             verify(mapper,never()).upgradePassword(any(),any(),any()); token.verifyNoInteractions();
@@ -34,7 +36,8 @@ class AuthPasswordUpgradeTest {
     }
     @Test void concurrentResetCannotBeOverwrittenByUpgrade() {
         var mapper=mock(UserMapper.class); var passwords=new PasswordService();
-        when(mapper.selectOne(any())).thenReturn(user("admin"));
+        when(mapper.findByUsername("admin")).thenReturn(user("admin"));
+        when(mapper.lockById("42")).thenReturn(user("admin"));
         when(mapper.upgradePassword(any(),any(),any())).thenReturn(0);
         when(mapper.selectById("42")).thenReturn(user(passwords.encodeNew("reset-password")));
         try (var token=mockStatic(StpUtil.class)) {
@@ -44,7 +47,7 @@ class AuthPasswordUpgradeTest {
     }
     @Test void hashedPasswordDoesNotWriteAgain() {
         var mapper=mock(UserMapper.class); var passwords=new PasswordService();
-        when(mapper.selectOne(any())).thenReturn(user(passwords.encodeNew("password")));
+        when(mapper.findByUsername("admin")).thenReturn(user(passwords.encodeNew("password")));
         try (var token=mockStatic(StpUtil.class)) {
             new AuthServiceImpl(mapper,passwords).login(login("password"));
             verify(mapper,never()).upgradePassword(any(),any(),any());

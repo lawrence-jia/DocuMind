@@ -2,7 +2,6 @@ package com.documind.identity.service.impl;
 
 import cn.dev33.satoken.stp.StpUtil;
 import cn.hutool.core.util.StrUtil;
-import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.documind.identity.controller.dto.LoginDTO;
 import com.documind.identity.controller.vo.LoginVO;
 import com.documind.identity.dao.entity.UserDO;
@@ -65,8 +64,7 @@ public class AuthServiceImpl implements AuthService {
             throw new ClientException("登录失败次数过多，请稍后再试");
         }
 
-        UserDO user = userMapper.selectOne(Wrappers.lambdaQuery(UserDO.class)
-                .eq(UserDO::getUsername, username).eq(UserDO::getDeleted, 0));
+        UserDO user = userMapper.findByUsername(username);
 
         if (user == null || !passwords.matches(raw, user.getPassword())) {
             recordLoginFailure(username);
@@ -86,10 +84,7 @@ public class AuthServiceImpl implements AuthService {
 
     private void upgradeLegacyPassword(UserDO initialUser, String raw) {
         Runnable action = () -> {
-            UserDO locked = userMapper.selectOne(Wrappers.lambdaQuery(UserDO.class)
-                    .eq(UserDO::getId, initialUser.getId())
-                    .eq(UserDO::getDeleted, 0)
-                    .last("FOR UPDATE"));
+            UserDO locked = userMapper.lockById(initialUser.getId());
             if (locked == null) {
                 throw new ClientException("账号信息已变化，请重新登录");
             }

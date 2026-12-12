@@ -1,3 +1,4 @@
+import type { PageResult } from "@/types/pagination";
 import { KnowledgeProcessingDialog } from "./KnowledgeProcessingDialog";
 import { ResourceError } from "@/components/common/ResourceError";
 import { useResourceRequest } from "@/hooks/useResourceRequest";
@@ -33,7 +34,7 @@ import { Card, CardContent } from "@/components/ui/card";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 
-import type { KnowledgeBase, PageResult } from "@/services/knowledgeService";
+import type { KnowledgeBase } from "@/services/knowledgeService";
 import { deleteKnowledgeBase, getKnowledgeBasesPage, renameKnowledgeBase } from "@/services/knowledgeService";
 import { CreateKnowledgeBaseDialog } from "@/components/admin/CreateKnowledgeBaseDialog";
 import { getErrorMessage } from "@/utils/error";

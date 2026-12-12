@@ -1,50 +1,104 @@
 package com.documind.kb.dao.mapper;
 
-import org.apache.ibatis.annotations.*;
+import com.documind.foundation.database.JooqPgSupport;
+import lombok.RequiredArgsConstructor;
+import org.jooq.DSLContext;
+import org.springframework.stereotype.Repository;
 
-import java.util.*;
+import java.time.LocalDateTime;
+import java.util.List;
+import java.util.Map;
 
-@Mapper
-public interface DocumentPostprocessMapper {
-    @Insert(
-            "INSERT INTO t_document_postprocess(id,doc_id,kb_id,task_id,parse_version,config)"
-                + " VALUES(#{id},#{docId},#{kbId},#{taskId},#{version},CAST(#{config} AS jsonb)) ON"
-                + " CONFLICT(doc_id,parse_version) DO NOTHING")
-    int plan(String id, String docId, String kbId, String taskId, long version, String config);
+import static com.documind.jooq.Tables.T_DOCUMENT_POSTPROCESS;
 
-    @Select(
-            "SELECT id FROM t_document_postprocess WHERE (status='pending' AND"
-                + " available_at<=CURRENT_TIMESTAMP) OR (status='running' AND"
-                + " lease_until<CURRENT_TIMESTAMP) ORDER BY available_at LIMIT 5")
-    List<String> due();
+@Repository
+@RequiredArgsConstructor
+public class DocumentPostprocessMapper {
 
-    @Select(
-            value =
-                    "UPDATE t_document_postprocess SET"
-                        + " status='running',attempts=attempts+1,lease_token=#{token},lease_until=CURRENT_TIMESTAMP+make_interval(secs=>#{leaseSeconds}),update_time=CURRENT_TIMESTAMP"
-                        + " WHERE id=#{id} AND ((status='pending' AND"
-                        + " available_at<=CURRENT_TIMESTAMP) OR (status='running' AND"
-                        + " lease_until<CURRENT_TIMESTAMP)) RETURNING"
-                        + " id,doc_id,kb_id,task_id,parse_version,config::text,attempts",
-            affectData = true)
-    Map<String, Object> claim(String id, String token, int leaseSeconds);
+    private final DSLContext dsl;
 
-    @Update(
-            "UPDATE t_document_postprocess SET"
-                + " lease_until=CURRENT_TIMESTAMP+make_interval(secs=>#{leaseSeconds}),update_time=CURRENT_TIMESTAMP"
-                + " WHERE id=#{id} AND lease_token=#{token} AND status='running' AND"
-                + " lease_until>CURRENT_TIMESTAMP")
-    int renew(String id, String token, int leaseSeconds);
+    public int plan(String id, String docId, String kbId, String taskId, long version, String config) {
+        return dsl.insertInto(T_DOCUMENT_POSTPROCESS)
+                .set(T_DOCUMENT_POSTPROCESS.ID, id)
+                .set(T_DOCUMENT_POSTPROCESS.DOC_ID, docId)
+                .set(T_DOCUMENT_POSTPROCESS.KB_ID, kbId)
+                .set(T_DOCUMENT_POSTPROCESS.TASK_ID, taskId)
+                .set(T_DOCUMENT_POSTPROCESS.PARSE_VERSION, version)
+                .set(T_DOCUMENT_POSTPROCESS.CONFIG, JooqPgSupport.jsonb(config))
+                .onConflict(T_DOCUMENT_POSTPROCESS.DOC_ID, T_DOCUMENT_POSTPROCESS.PARSE_VERSION)
+                .doNothing()
+                .execute();
+    }
 
-    @Select(
-            "SELECT COUNT(*) FROM t_document_postprocess WHERE id=#{id} AND lease_token=#{token}"
-                + " AND status='running' AND lease_until>CURRENT_TIMESTAMP")
-    int owns(String id, String token);
+    public List<String> due() {
+        LocalDateTime now = LocalDateTime.now();
+        return dsl.select(T_DOCUMENT_POSTPROCESS.ID)
+                .from(T_DOCUMENT_POSTPROCESS)
+                .where(T_DOCUMENT_POSTPROCESS.STATUS.eq("pending").and(T_DOCUMENT_POSTPROCESS.AVAILABLE_AT.le(now))
+                        .or(T_DOCUMENT_POSTPROCESS.STATUS.eq("running").and(T_DOCUMENT_POSTPROCESS.LEASE_UNTIL.lt(now))))
+                .orderBy(T_DOCUMENT_POSTPROCESS.AVAILABLE_AT)
+                .limit(5)
+                .fetch(T_DOCUMENT_POSTPROCESS.ID);
+    }
 
-    @Update(
-            "UPDATE t_document_postprocess SET"
-                + " status=#{status},lease_token=NULL,lease_until=NULL,error_message=#{error},available_at=CURRENT_TIMESTAMP+interval"
-                + " '30 seconds',update_time=CURRENT_TIMESTAMP WHERE id=#{id} AND"
-                + " lease_token=#{token} AND status='running'")
-    int finish(String id, String token, String status, String error);
+    public Map<String, Object> claim(String id, String token, int leaseSeconds) {
+        LocalDateTime now = LocalDateTime.now();
+        var record = dsl.update(T_DOCUMENT_POSTPROCESS)
+                .set(T_DOCUMENT_POSTPROCESS.STATUS, "running")
+                .set(T_DOCUMENT_POSTPROCESS.ATTEMPTS, T_DOCUMENT_POSTPROCESS.ATTEMPTS.plus(1))
+                .set(T_DOCUMENT_POSTPROCESS.LEASE_TOKEN, token)
+                .set(T_DOCUMENT_POSTPROCESS.LEASE_UNTIL, now.plusSeconds(leaseSeconds))
+                .set(T_DOCUMENT_POSTPROCESS.UPDATE_TIME, now)
+                .where(T_DOCUMENT_POSTPROCESS.ID.eq(id))
+                .and(T_DOCUMENT_POSTPROCESS.STATUS.eq("pending").and(T_DOCUMENT_POSTPROCESS.AVAILABLE_AT.le(now))
+                        .or(T_DOCUMENT_POSTPROCESS.STATUS.eq("running").and(T_DOCUMENT_POSTPROCESS.LEASE_UNTIL.lt(now))))
+                .returning(
+                        T_DOCUMENT_POSTPROCESS.ID,
+                        T_DOCUMENT_POSTPROCESS.DOC_ID,
+                        T_DOCUMENT_POSTPROCESS.KB_ID,
+                        T_DOCUMENT_POSTPROCESS.TASK_ID,
+                        T_DOCUMENT_POSTPROCESS.PARSE_VERSION,
+                        T_DOCUMENT_POSTPROCESS.CONFIG.cast(String.class).as("config"),
+                        T_DOCUMENT_POSTPROCESS.ATTEMPTS)
+                .fetchOne();
+        return record == null ? null : record.intoMap();
+    }
+
+    public int renew(String id, String token, int leaseSeconds) {
+        LocalDateTime now = LocalDateTime.now();
+        return dsl.update(T_DOCUMENT_POSTPROCESS)
+                .set(T_DOCUMENT_POSTPROCESS.LEASE_UNTIL, now.plusSeconds(leaseSeconds))
+                .set(T_DOCUMENT_POSTPROCESS.UPDATE_TIME, now)
+                .where(T_DOCUMENT_POSTPROCESS.ID.eq(id))
+                .and(T_DOCUMENT_POSTPROCESS.LEASE_TOKEN.eq(token))
+                .and(T_DOCUMENT_POSTPROCESS.STATUS.eq("running"))
+                .and(T_DOCUMENT_POSTPROCESS.LEASE_UNTIL.gt(now))
+                .execute();
+    }
+
+    public int owns(String id, String token) {
+        Integer count = dsl.selectCount()
+                .from(T_DOCUMENT_POSTPROCESS)
+                .where(T_DOCUMENT_POSTPROCESS.ID.eq(id))
+                .and(T_DOCUMENT_POSTPROCESS.LEASE_TOKEN.eq(token))
+                .and(T_DOCUMENT_POSTPROCESS.STATUS.eq("running"))
+                .and(T_DOCUMENT_POSTPROCESS.LEASE_UNTIL.gt(LocalDateTime.now()))
+                .fetchOne(0, Integer.class);
+        return count == null ? 0 : count;
+    }
+
+    public int finish(String id, String token, String status, String error) {
+        LocalDateTime now = LocalDateTime.now();
+        return dsl.update(T_DOCUMENT_POSTPROCESS)
+                .set(T_DOCUMENT_POSTPROCESS.STATUS, status)
+                .set(T_DOCUMENT_POSTPROCESS.LEASE_TOKEN, (String) null)
+                .set(T_DOCUMENT_POSTPROCESS.LEASE_UNTIL, (LocalDateTime) null)
+                .set(T_DOCUMENT_POSTPROCESS.ERROR_MESSAGE, error)
+                .set(T_DOCUMENT_POSTPROCESS.AVAILABLE_AT, now.plusSeconds(30))
+                .set(T_DOCUMENT_POSTPROCESS.UPDATE_TIME, now)
+                .where(T_DOCUMENT_POSTPROCESS.ID.eq(id))
+                .and(T_DOCUMENT_POSTPROCESS.LEASE_TOKEN.eq(token))
+                .and(T_DOCUMENT_POSTPROCESS.STATUS.eq("running"))
+                .execute();
+    }
 }

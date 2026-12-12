@@ -10,7 +10,6 @@ import java.io.InputStream;
  * 本接口只负责与具体存储对话
  */
 public interface ObjectStorageClient {
-    default String presignGet(String bucket,String key,java.time.Duration validity) {throw new UnsupportedOperationException("Presigned reads are unavailable");}
 
     /** Small public assets use bounded calls without changing document transfer behavior. */
     default void putAsset(String bucket,String key,byte[] bytes,String contentType,java.time.Duration timeout) {

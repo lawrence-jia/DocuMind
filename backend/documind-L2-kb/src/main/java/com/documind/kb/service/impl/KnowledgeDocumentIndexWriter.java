@@ -1,7 +1,7 @@
 package com.documind.kb.service.impl;
 
 import cn.hutool.crypto.SecureUtil;
-import com.baomidou.mybatisplus.core.toolkit.Wrappers;
+import com.documind.foundation.database.JooqPgSupport;
 import com.documind.foundation.exceptions.ClientException;
 import com.documind.kb.dao.entity.*;
 import com.documind.kb.dao.mapper.*;
@@ -13,9 +13,10 @@ import com.documind.repository.vector.model.VectorChunk;
 
 import lombok.RequiredArgsConstructor;
 
+import org.jooq.DSLContext;
+import org.jooq.Query;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.ApplicationEventPublisher;
-import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -43,7 +44,7 @@ public class KnowledgeDocumentIndexWriter {
     @Autowired private IngestionPolicy policy;
     @Autowired private IndexStorageLedger storage;
     @Autowired private IngestionStages stages;
-    @Autowired private JdbcTemplate jdbc;
+    @Autowired private DSLContext dsl;
     @Autowired private PlatformTransactionManager transactions;
     @Autowired private DocumentConfigFingerprints fingerprints;
     @Autowired private ApplicationEventPublisher events;
@@ -224,9 +225,7 @@ public class KnowledgeDocumentIndexWriter {
         KnowledgeDocumentDO lockedSuccessor = null;
         if (doc.getSupersedesDocId() != null && Objects.equals(doc.getPublishedParseVersion(), 0L)) {
             // Use the same order as manual governance updates and source reconciliation.
-            var locked = documentMapper.selectList(Wrappers.lambdaQuery(KnowledgeDocumentDO.class)
-                    .in(KnowledgeDocumentDO::getId, doc.getId(), doc.getSupersedesDocId())
-                    .orderByAsc(KnowledgeDocumentDO::getId).last("FOR UPDATE"));
+            var locked = documentMapper.listByIdsForUpdate(List.of(doc.getId(), doc.getSupersedesDocId()));
             predecessor = locked.stream().filter(row -> doc.getSupersedesDocId().equals(row.getId()))
                     .findFirst().orElse(null);
             lockedSuccessor = locked.stream().filter(row -> doc.getId().equals(row.getId())).findFirst().orElse(null);
@@ -248,7 +247,7 @@ public class KnowledgeDocumentIndexWriter {
             DocumentSupersession.validatePredecessor(predecessor, current);
             DocumentSupersession.handoff(documentMapper, predecessor, current, current.getUpdatedBy(), now);
         }
-        jdbc.update(
+        dsl.execute(
                 "UPDATE t_knowledge_chunk SET published=TRUE WHERE doc_id=? AND parse_version=? AND deleted=0",
                 doc.getId(),
                 version);
@@ -256,27 +255,23 @@ public class KnowledgeDocumentIndexWriter {
                 (int) rows.stream().filter(c -> !"parent_text".equals(c.getChunkType())).count();
         task.setChunkCount(count);
         task.setStage("multimodal");
-        documentMapper.update(
-                Wrappers.lambdaUpdate(KnowledgeDocumentDO.class)
-                        .eq(KnowledgeDocumentDO::getId, doc.getId())
-                        .set(KnowledgeDocumentDO::getPublishedParseVersion, version)
-                        .set(KnowledgeDocumentDO::getParseFingerprint, configuration.parse())
-                        .set(KnowledgeDocumentDO::getChunkFingerprint, configuration.chunk())
-                        .set(KnowledgeDocumentDO::getIndexFingerprint, configuration.index())
-                        .set(KnowledgeDocumentDO::getPublishedConfig, configuration.config(),
-                                "typeHandler=com.documind.foundation.database.JsonbTypeHandler")
-                        .set(KnowledgeDocumentDO::getFileUrl, doc.getFileUrl())
-                        .set(KnowledgeDocumentDO::getDocName, doc.getDocName())
-                        .set(KnowledgeDocumentDO::getFileType, doc.getFileType())
-                        .set(KnowledgeDocumentDO::getFileSize, doc.getFileSize())
-                        .set(KnowledgeDocumentDO::getFileHash, doc.getFileHash())
-                        .set(KnowledgeDocumentDO::getChunkCount, count)
-                        .set(
-                                KnowledgeDocumentDO::getChunkingDiagnostics,
-                                doc.getChunkingDiagnostics(),
-                                "typeHandler=com.documind.foundation.database.JsonbTypeHandler")
-                        .set(KnowledgeDocumentDO::getUpdateTime, new Date()));
-        jdbc.update(
+        dsl.update(com.documind.jooq.Tables.T_KNOWLEDGE_DOCUMENT)
+                .set(com.documind.jooq.Tables.T_KNOWLEDGE_DOCUMENT.PUBLISHED_PARSE_VERSION, version)
+                .set(com.documind.jooq.Tables.T_KNOWLEDGE_DOCUMENT.PARSE_FINGERPRINT, configuration.parse())
+                .set(com.documind.jooq.Tables.T_KNOWLEDGE_DOCUMENT.CHUNK_FINGERPRINT, configuration.chunk())
+                .set(com.documind.jooq.Tables.T_KNOWLEDGE_DOCUMENT.INDEX_FINGERPRINT, configuration.index())
+                .set(com.documind.jooq.Tables.T_KNOWLEDGE_DOCUMENT.PUBLISHED_CONFIG, JooqPgSupport.jsonb(configuration.config()))
+                .set(com.documind.jooq.Tables.T_KNOWLEDGE_DOCUMENT.FILE_URL, doc.getFileUrl())
+                .set(com.documind.jooq.Tables.T_KNOWLEDGE_DOCUMENT.DOC_NAME, doc.getDocName())
+                .set(com.documind.jooq.Tables.T_KNOWLEDGE_DOCUMENT.FILE_TYPE, doc.getFileType())
+                .set(com.documind.jooq.Tables.T_KNOWLEDGE_DOCUMENT.FILE_SIZE, doc.getFileSize())
+                .set(com.documind.jooq.Tables.T_KNOWLEDGE_DOCUMENT.FILE_HASH, doc.getFileHash())
+                .set(com.documind.jooq.Tables.T_KNOWLEDGE_DOCUMENT.CHUNK_COUNT, count)
+                .set(com.documind.jooq.Tables.T_KNOWLEDGE_DOCUMENT.CHUNKING_DIAGNOSTICS, JooqPgSupport.jsonb(doc.getChunkingDiagnostics()))
+                .set(com.documind.jooq.Tables.T_KNOWLEDGE_DOCUMENT.UPDATE_TIME, java.time.LocalDateTime.now())
+                .where(com.documind.jooq.Tables.T_KNOWLEDGE_DOCUMENT.ID.eq(doc.getId()))
+                .execute();
+        dsl.execute(
                 """
                 UPDATE t_knowledge_document SET pending_subtasks_count=0,processing_errors='[]',
                     summary=NULL,summary_profile=NULL,processing_config=?::jsonb WHERE id=?
@@ -291,13 +286,13 @@ public class KnowledgeDocumentIndexWriter {
         storage.commit(doc.getId(), version, "source");
         images.retireVersion(doc.getId(), previousVersion);
         postprocessing.retireVersion(doc.getId(), previousVersion);
-        jdbc.update(
+        dsl.execute(
                 """
                 DELETE FROM t_knowledge_vector v USING t_knowledge_chunk c
                 WHERE v.id=c.id AND c.doc_id=? AND c.parse_version=?
                 """,
                 doc.getId(), previousVersion);
-        jdbc.update("DELETE FROM t_knowledge_chunk WHERE doc_id=? AND parse_version=?",
+        dsl.execute("DELETE FROM t_knowledge_chunk WHERE doc_id=? AND parse_version=?",
                 doc.getId(), previousVersion);
         storage.retire(doc.getId(), previousVersion);
         taskService.publishSource(task, doc);
@@ -305,7 +300,7 @@ public class KnowledgeDocumentIndexWriter {
         stages.record(task, "multimodal", "running", Map.of(), null);
         boolean pending = images.plan(doc, task, rows, extraction.document());
         if (pending) {
-            jdbc.update(
+            dsl.execute(
                     "UPDATE t_knowledge_document_chunk_log SET deadline=GREATEST(deadline,CURRENT_TIMESTAMP+interval '6 hours') WHERE id=?",
                     task.getId());
         } else {
@@ -318,26 +313,24 @@ public class KnowledgeDocumentIndexWriter {
     private Map<String, String> previousVectorSources(
             KnowledgeDocumentDO doc, KnowledgeBaseDO kb, String modelSignature) {
         // The map is scoped to this model and dimension. Keep IDs so reuse never loads vectors into memory.
-        return jdbc.query(
-                """
-                SELECT v.metadata->>'embedding_input_sha256' AS input_hash, v.id
-                FROM t_knowledge_document d
-                JOIN t_knowledge_chunk c ON c.doc_id=d.id AND c.kb_id=d.kb_id
-                    AND c.parse_version=d.published_parse_version AND c.published AND c.deleted=0
-                JOIN t_knowledge_vector v ON v.id=c.id AND v.collection_name=?
-                    AND v.metadata->>'doc_id'=d.id AND v.content=c.content
-                WHERE d.id=? AND d.deleted=0 AND v.metadata->>'embedding_model'=?
-                  AND v.metadata->>'embedding_model_signature'=?
-                  AND v.metadata->>'embedding_dimension'=? AND vector_dims(v.embedding)=?
-                  AND v.metadata->>'embedding_input_sha256' IS NOT NULL
-                """,
-                rs -> {
-                    var sources = new HashMap<String, String>();
-                    while (rs.next()) sources.putIfAbsent(rs.getString("input_hash"), rs.getString("id"));
-                    return sources;
-                },
-                kb.getCollectionName(), doc.getId(), kb.getEmbeddingModel(), modelSignature,
-                Integer.toString(vectorProperties.getDimension()), vectorProperties.getDimension());
+        var sources = new HashMap<String, String>();
+        dsl.resultQuery(
+                        """
+                        SELECT v.metadata->>'embedding_input_sha256' AS input_hash, v.id
+                        FROM t_knowledge_document d
+                        JOIN t_knowledge_chunk c ON c.doc_id=d.id AND c.kb_id=d.kb_id
+                            AND c.parse_version=d.published_parse_version AND c.published AND c.deleted=0
+                        JOIN t_knowledge_vector v ON v.id=c.id AND v.collection_name=?
+                            AND v.metadata->>'doc_id'=d.id AND v.content=c.content
+                        WHERE d.id=? AND d.deleted=0 AND v.metadata->>'embedding_model'=?
+                          AND v.metadata->>'embedding_model_signature'=?
+                          AND v.metadata->>'embedding_dimension'=? AND vector_dims(v.embedding)=?
+                          AND v.metadata->>'embedding_input_sha256' IS NOT NULL
+                        """,
+                        kb.getCollectionName(), doc.getId(), kb.getEmbeddingModel(), modelSignature,
+                        Integer.toString(vectorProperties.getDimension()), vectorProperties.getDimension())
+                .forEach(r -> sources.putIfAbsent(r.get("input_hash", String.class), r.get("id", String.class)));
+        return sources;
     }
 
     private ChunkEmbeddingService.ChunkItem embeddingItem(
@@ -359,12 +352,16 @@ public class KnowledgeDocumentIndexWriter {
 
     private void copyVectors(List<Object[]> copies) {
         if (copies.isEmpty()) return;
-        int[] inserted = jdbc.batchUpdate(
-                """
-                INSERT INTO t_knowledge_vector(id,collection_name,content,metadata,embedding)
-                SELECT ?,?,?,?::jsonb,embedding FROM t_knowledge_vector WHERE id=?
-                """,
-                copies);
+        List<Query> batch = new ArrayList<>(copies.size());
+        for (Object[] args : copies) {
+            batch.add(dsl.query(
+                    """
+                    INSERT INTO t_knowledge_vector(id,collection_name,content,metadata,embedding)
+                    SELECT ?,?,?,?::jsonb,embedding FROM t_knowledge_vector WHERE id=?
+                    """,
+                    args));
+        }
+        int[] inserted = dsl.batch(batch).execute();
         if (Arrays.stream(inserted).anyMatch(count -> count == 0))
             throw new IllegalStateException("复用向量时来源已失效");
     }
@@ -392,7 +389,7 @@ public class KnowledgeDocumentIndexWriter {
 
     @Scheduled(fixedDelayString = "${rag.document.index-cleanup-ms:60000}")
     public void recoverStaged() {
-        var attempts = jdbc.queryForList(
+        var attempts = dsl.resultQuery(
                 """
                 SELECT a.doc_id,a.parse_version FROM (
                     SELECT doc_id,parse_version FROM t_knowledge_chunk WHERE NOT published AND parse_version IS NOT NULL
@@ -402,7 +399,7 @@ public class KnowledgeDocumentIndexWriter {
                 WHERE d.published_parse_version IS DISTINCT FROM a.parse_version
                   AND (d.id IS NULL OR d.deleted=1 OR d.enabled<>1
                        OR d.status NOT IN ('running','finalizing') OR d.chunk_version<>a.parse_version)
-                """);
+                """).fetchMaps();
         for (var row : attempts) {
             String doc = (String) row.get("doc_id");
             long version = ((Number) row.get("parse_version")).longValue();

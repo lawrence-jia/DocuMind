@@ -1,6 +1,5 @@
 package com.documind.kb.service.impl;
 
-import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.documind.foundation.exceptions.ClientException;
 import com.documind.kb.dao.entity.KnowledgeBaseDO;
 import com.documind.kb.dao.mapper.KnowledgeBaseMapper;
@@ -15,10 +14,11 @@ public class DefaultKnowledgeBaseCatalog implements KnowledgeBaseCatalog {
     private final KnowledgeBaseMapper bases;
 
     @Override public List<Scope> listReady() {
-        // @TableLogic 自动排除软删除；初始化未完成的库不能成为问答来源。
-        return bases.selectList(Wrappers.lambdaQuery(KnowledgeBaseDO.class)
-                .eq(KnowledgeBaseDO::getInitStatus, "ready")
-                .orderByAsc(KnowledgeBaseDO::getName)).stream().map(this::scope).toList();
+        // 排除软删除；初始化未完成的库不能成为问答来源。
+        return bases.listReady().stream()
+                .sorted(java.util.Comparator.comparing(KnowledgeBaseDO::getName, java.util.Comparator.nullsLast(String::compareTo)))
+                .map(this::scope)
+                .toList();
     }
 
     @Override public Scope requireReady(String kbId) {

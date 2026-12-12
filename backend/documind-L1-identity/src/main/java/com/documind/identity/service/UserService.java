@@ -1,6 +1,6 @@
 package com.documind.identity.service;
 
-import com.baomidou.mybatisplus.core.metadata.IPage;
+import com.documind.foundation.database.PageResult;
 import com.documind.identity.controller.dto.ChangePasswordDTO;
 import com.documind.identity.controller.dto.UserCreateDTO;
 import com.documind.identity.controller.dto.UserPageDTO;
@@ -29,7 +29,7 @@ public interface UserService {
      * @param requestParam 分页参数与可选关键字
      * @return 用户视图对象分页结果
      */
-    IPage<UserVO> pageQuery(UserPageDTO requestParam);
+    PageResult<UserVO> pageQuery(UserPageDTO requestParam);
 
     /**
      * 更新用户信息（局部更新，非空字段生效）

@@ -46,7 +46,7 @@ jobs:
           cache: maven
       - run: python3 scripts/check-persistence-boundaries.py
       - run: >-
-          mvn -B -ntp -f backend/pom.xml -pl documind-L5-app -am
+          mvn -B -ntp -f backend/pom.xml -pl documind-L4-app -am
           -Dtest=PasswordServiceTest,AuthPasswordUpgradeTest,UserAccountPolishTest,UserPreferencesTest,GlobalExceptionHandlerTest,AvatarImageCodecTest,AuditExportTest,SystemRuntimeControllerTest,DashboardServiceTest,DashboardServicePostgresTest,QueryTermMappingControllerTest,MapperMigrationPostgresTest,KnowledgeScheduleExecutorTest
           -Dsurefire.failIfNoSpecifiedTests=false test
         env:

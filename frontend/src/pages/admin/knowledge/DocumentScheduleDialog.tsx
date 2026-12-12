@@ -1,3 +1,4 @@
+import type { PageResult } from "@/types/pagination";
 import { useCallback, useEffect, useState } from "react";
 
 import { ResourceError } from "@/components/common/ResourceError";
@@ -5,7 +6,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { useResourceRequest } from "@/hooks/useResourceRequest";
-import { getDocumentScheduleExecutions, type DocumentScheduleExecution, type PageResult } from "@/services/knowledgeService";
+import { getDocumentScheduleExecutions, type DocumentScheduleExecution } from "@/services/knowledgeService";
 import { getErrorMessage } from "@/utils/error";
 import { formatFullDateTime } from "@/utils/time";
 

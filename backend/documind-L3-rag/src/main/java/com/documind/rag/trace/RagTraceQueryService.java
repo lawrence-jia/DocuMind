@@ -1,5 +1,6 @@
 package com.documind.rag.trace;
 
+import com.documind.foundation.database.PageResult;
 import com.documind.foundation.exceptions.ClientException;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -36,8 +37,7 @@ public class RagTraceQueryService {
         List<RagTraceRunVO> records = offset >= total ? List.of() : mapper
                 .selectRunPage(safeTraceId, safeConversationId, safeTaskId, safeStatus, safeSize, offset)
                 .stream().map(this::toRunVO).toList();
-        int pages = (int) ((total + safeSize - 1) / safeSize);
-        return new PageResult<>(records, total, safeSize, safeCurrent, pages);
+        return PageResult.of(records, total, safeCurrent, safeSize);
     }
 
     public RagTraceDetailVO detail(String traceId) {

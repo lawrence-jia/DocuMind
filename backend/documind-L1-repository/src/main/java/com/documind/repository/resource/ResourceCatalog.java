@@ -197,44 +197,6 @@ public class ResourceCatalog {
                 + Base64.getEncoder().encodeToString(bytes(reference, 10 * 1024 * 1024L));
     }
 
-    public record AccessGrant(String token, String reference, Date expiresAt) {}
-
-    /** Authorization is performed by the boundary layer before calling this method. */
-    public AccessGrant grant(String reference, String userId) {
-        var resource = require(reference);
-        String token = token(32);
-        var expires =
-                new Date(
-                        System.currentTimeMillis()
-                                + Math.max(1, Math.min(600, properties.getGrantSeconds())) * 1000L);
-        mapper.grant(
-                hash(token.getBytes(java.nio.charset.StandardCharsets.UTF_8)),
-                resource.getHandle(),
-                userId,
-                expires);
-        return new AccessGrant(token, reference, expires);
-    }
-
-    public ResourceMapper.Grant grant(String token) {
-        if (token == null || !token.matches("[A-Za-z0-9_-]{43}"))
-            throw new ClientException("访问链接无效或已过期");
-        var grant = mapper.findGrant(hash(token.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
-        if (grant == null) throw new ClientException("访问链接无效或已过期");
-        return grant;
-    }
-
-    public void revoke(String token, String userId) {
-        mapper.revoke(hash(token.getBytes(java.nio.charset.StandardCharsets.UTF_8)), userId);
-    }
-
-    public String presigned(String reference) {
-        var resource = require(reference);
-        return objects.presignGet(
-                resource.getBucket(),
-                resource.getObjectKey(),
-                Duration.ofSeconds(Math.max(1, Math.min(600, properties.getGrantSeconds()))));
-    }
-
     public int cleanup() {
         int count = 0;
         for (String handle : mapper.cleanupCandidates()) {
@@ -258,7 +220,6 @@ public class ResourceCatalog {
                 /* The deleting row remains durable for the next cleanup attempt. */
             }
         }
-        mapper.cleanGrants();
         return count;
     }
 }

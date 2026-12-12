@@ -15,6 +15,14 @@
     <name>documind-L0-foundation</name>
     <description>L0 Foundation - Result/exceptions/context/MyBatis config</description>
 
+    <properties>
+        <flyway.version>11.7.2</flyway.version>
+        <jooq.version>3.19.27</jooq.version>
+        <jooq.db.url>jdbc:postgresql://127.0.0.1:15432/documind_jooq</jooq.db.url>
+        <jooq.db.user>postgres</jooq.db.user>
+        <jooq.db.password>postgres</jooq.db.password>
+    </properties>
+
     <dependencies>
         <dependency><groupId>io.github.mouzt</groupId><artifactId>bizlog-sdk</artifactId></dependency>
         <!-- 基础 Spring 支持（@ConfigurationProperties、util 等） -->
@@ -41,14 +49,10 @@
             <artifactId>spring-boot-starter-web</artifactId>
         </dependency>
 
-        <!-- mybatis-plus：ORM 框架（MyMetaObjectHandler、分页插件等依赖它） -->
+        <!-- jOOQ：SQL-first 类型安全持久层 -->
         <dependency>
-            <groupId>com.baomidou</groupId>
-            <artifactId>mybatis-plus-spring-boot3-starter</artifactId>
-        </dependency>
-        <dependency>
-            <groupId>com.baomidou</groupId>
-            <artifactId>mybatis-plus-jsqlparser</artifactId>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-jooq</artifactId>
         </dependency>
 
         <!-- SaToken：登录态拦截等通用认证能力 -->
@@ -85,5 +89,78 @@
         </dependency>
 
     </dependencies>
+
+    <profiles>
+        <profile>
+            <id>jooq-codegen</id>
+            <build>
+                <plugins>
+                    <plugin>
+                        <groupId>org.flywaydb</groupId>
+                        <artifactId>flyway-maven-plugin</artifactId>
+                        <version>${flyway.version}</version>
+                        <configuration>
+                            <url>${jooq.db.url}</url>
+                            <user>${jooq.db.user}</user>
+                            <password>${jooq.db.password}</password>
+                            <locations>
+                                <location>filesystem:${project.basedir}/../documind-L4-app/src/main/resources/db/migration</location>
+                            </locations>
+                        </configuration>
+                        <dependencies>
+                            <dependency>
+                                <groupId>org.postgresql</groupId>
+                                <artifactId>postgresql</artifactId>
+                                <version>${postgresql.version}</version>
+                            </dependency>
+                            <dependency>
+                                <groupId>org.flywaydb</groupId>
+                                <artifactId>flyway-database-postgresql</artifactId>
+                                <version>${flyway.version}</version>
+                            </dependency>
+                        </dependencies>
+                    </plugin>
+                    <plugin>
+                        <groupId>org.jooq</groupId>
+                        <artifactId>jooq-codegen-maven</artifactId>
+                        <version>${jooq.version}</version>
+                        <configuration>
+                            <jdbc>
+                                <driver>org.postgresql.Driver</driver>
+                                <url>${jooq.db.url}</url>
+                                <user>${jooq.db.user}</user>
+                                <password>${jooq.db.password}</password>
+                            </jdbc>
+                            <generator>
+                                <database>
+                                    <name>org.jooq.meta.postgres.PostgresDatabase</name>
+                                    <inputSchema>public</inputSchema>
+                                    <excludes>flyway_schema_history</excludes>
+                                </database>
+                                <generate>
+                                    <javaTimeTypes>true</javaTimeTypes>
+                                    <records>true</records>
+                                    <pojos>false</pojos>
+                                    <daos>false</daos>
+                                    <fluentSetters>true</fluentSetters>
+                                </generate>
+                                <target>
+                                    <packageName>com.documind.jooq</packageName>
+                                    <directory>src/main/java</directory>
+                                </target>
+                            </generator>
+                        </configuration>
+                        <dependencies>
+                            <dependency>
+                                <groupId>org.postgresql</groupId>
+                                <artifactId>postgresql</artifactId>
+                                <version>${postgresql.version}</version>
+                            </dependency>
+                        </dependencies>
+                    </plugin>
+                </plugins>
+            </build>
+        </profile>
+    </profiles>
 
 </project>

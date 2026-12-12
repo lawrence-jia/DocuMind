@@ -2,7 +2,6 @@ package com.documind.kb.service.impl;
 
 import cn.hutool.core.util.IdUtil;
 
-import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.documind.kb.dao.entity.*;
 import com.documind.kb.dao.mapper.*;
 import com.documind.kb.ingestion.*;
@@ -14,8 +13,8 @@ import com.fasterxml.jackson.databind.*;
 
 import lombok.RequiredArgsConstructor;
 
+import org.jooq.DSLContext;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -38,7 +37,7 @@ public class DocumentPostprocessingService {
     private final ChunkEmbeddingService embeddings;
     private final VectorStoreService vectors;
     private final RagVectorProperties vectorProperties;
-    private final JdbcTemplate jdbc;
+    private final DSLContext dsl;
     private final ObjectMapper json;
     private final PlatformTransactionManager transactions;
     @Autowired private IngestionPolicy policies;
@@ -118,11 +117,11 @@ public class DocumentPostprocessingService {
         if (inserted == 0) return;
         // Old published attempts are adopted only when their parent task and source version still
         // match.
-        jdbc.update(
+        dsl.execute(
                 "UPDATE t_knowledge_document SET status='running',processing_stage='postprocess' WHERE id=? AND chunk_version=? AND status IN ('success','completed')",
                 doc.getId(),
                 task.getTaskVersion());
-        jdbc.update(
+        dsl.execute(
                 "UPDATE t_knowledge_document_chunk_log SET status='running',stage='postprocess',deadline=GREATEST(deadline,CURRENT_TIMESTAMP+make_interval(secs=>?)) WHERE id=?",
                 cfg.getFinalizationTimeoutSeconds(),
                 task.getId());
@@ -138,8 +137,9 @@ public class DocumentPostprocessingService {
                 break;
             }
         for (var row :
-                jdbc.queryForList(
-                        "SELECT id FROM t_document_enrichment_task WHERE ((status='pending' AND available_at<=CURRENT_TIMESTAMP) OR (status='running' AND lease_until<CURRENT_TIMESTAMP)) ORDER BY available_at,id LIMIT 20"))
+                dsl.resultQuery(
+                                "SELECT id FROM t_document_enrichment_task WHERE ((status='pending' AND available_at<=CURRENT_TIMESTAMP) OR (status='running' AND lease_until<CURRENT_TIMESTAMP)) ORDER BY available_at,id LIMIT 20")
+                        .fetchMaps())
             try {
                 executor.execute(() -> runTask((String) row.get("id")));
             } catch (org.springframework.core.task.TaskRejectedException full) {
@@ -229,12 +229,12 @@ public class DocumentPostprocessingService {
                 null);
         // Counter and all durable task rows are committed together before a worker can see any
         // task.
-        jdbc.update(
+        dsl.execute(
                 "UPDATE t_knowledge_document SET status='finalizing',processing_stage='postprocess',pending_subtasks_count=? WHERE id=? AND chunk_version=?",
                 plans.size(),
                 docId,
                 version);
-        jdbc.update(
+        dsl.execute(
                 "UPDATE t_knowledge_document_chunk_log SET status='running',stage='postprocess',deadline=CURRENT_TIMESTAMP+make_interval(secs=>?) WHERE id=?",
                 cfg.getFinalizationTimeoutSeconds(),
                 job.get("task_id"));
@@ -253,7 +253,7 @@ public class DocumentPostprocessingService {
                                     policies.keyword(kb),
                                     "embeddingModel",
                                     Objects.requireNonNullElse(kb.getEmbeddingModel(), "")));
-            jdbc.update(
+            dsl.execute(
                     "INSERT INTO t_document_enrichment_task(id,orchestrator_id,doc_id,kb_id,parse_version,kind,scope_key,payload) VALUES(?,?,?,?,?,?,?,?::jsonb)",
                     childId,
                     id,
@@ -264,7 +264,7 @@ public class DocumentPostprocessingService {
                     p.get("key"),
                     payload);
         }
-        jdbc.update(
+        dsl.execute(
                 "UPDATE t_document_postprocess SET status='running',lease_token=NULL,lease_until=NULL WHERE id=? AND lease_token=?",
                 id,
                 token);
@@ -292,17 +292,19 @@ public class DocumentPostprocessingService {
     public Work claimTask(String id) {
         String token = UUID.randomUUID().toString().replace("-", "");
         var claimed =
-                jdbc.queryForList(
-                        "UPDATE t_document_enrichment_task SET status='running',attempts=attempts+1,lease_token=?,lease_until=CURRENT_TIMESTAMP+interval '10 minutes',update_time=CURRENT_TIMESTAMP WHERE id=? AND ((status='pending' AND available_at<=CURRENT_TIMESTAMP) OR (status='running' AND lease_until<CURRENT_TIMESTAMP)) RETURNING *",
-                        token,
-                        id);
+                dsl.resultQuery(
+                                "UPDATE t_document_enrichment_task SET status='running',attempts=attempts+1,lease_token=?,lease_until=CURRENT_TIMESTAMP+interval '10 minutes',update_time=CURRENT_TIMESTAMP WHERE id=? AND ((status='pending' AND available_at<=CURRENT_TIMESTAMP) OR (status='running' AND lease_until<CURRENT_TIMESTAMP)) RETURNING *",
+                                token,
+                                id)
+                        .fetchMaps();
         if (claimed.isEmpty()) return null;
         var row = new HashMap<>(claimed.get(0));
         var root =
-                jdbc.queryForMap(
-                        "SELECT task_id FROM t_document_postprocess WHERE id=?",
-                        row.get("orchestrator_id"));
-        row.put("task_id", root.get("task_id"));
+                dsl.resultQuery(
+                                "SELECT task_id FROM t_document_postprocess WHERE id=?",
+                                row.get("orchestrator_id"))
+                        .fetchOneMap();
+        row.put("task_id", root == null ? null : root.get("task_id"));
         return new Work(id, token, row, config(tree(row.get("payload")).path("config")));
     }
 
@@ -358,7 +360,7 @@ public class DocumentPostprocessingService {
     }
 
     public boolean renew(Work w) {
-        return jdbc.update(
+        return dsl.execute(
                         "UPDATE t_document_enrichment_task t SET lease_until=CURRENT_TIMESTAMP+make_interval(secs=>?),update_time=CURRENT_TIMESTAMP WHERE t.id=? AND lease_token=? AND status='running' AND lease_until>CURRENT_TIMESTAMP AND EXISTS(SELECT 1 FROM t_knowledge_document d WHERE d.id=t.doc_id AND d.kb_id=t.kb_id AND d.chunk_version=t.parse_version AND d.published_parse_version=t.parse_version AND d.status='finalizing' AND d.deleted=0 AND d.enabled=1)",
                         w.config.getLeaseSeconds(),
                         w.id,
@@ -367,12 +369,13 @@ public class DocumentPostprocessingService {
     }
 
     public boolean owns(Work w) {
-        return jdbc.queryForObject(
-                        "SELECT count(*) FROM t_document_enrichment_task WHERE id=? AND lease_token=? AND status='running' AND lease_until>CURRENT_TIMESTAMP",
-                        Integer.class,
-                        w.id,
-                        w.token)
-                == 1;
+        Integer count =
+                dsl.resultQuery(
+                                "SELECT count(*) FROM t_document_enrichment_task WHERE id=? AND lease_token=? AND status='running' AND lease_until>CURRENT_TIMESTAMP",
+                                w.id,
+                                w.token)
+                        .fetchOne(0, Integer.class);
+        return count != null && count == 1;
     }
 
     public void finishTask(Work w, String state, String error) {
@@ -384,7 +387,7 @@ public class DocumentPostprocessingService {
         long version = number(w.row, "parse_version");
         var doc = lockDocument(docId);
         int changed =
-                jdbc.update(
+                dsl.execute(
                         "UPDATE t_document_enrichment_task SET status=?,error_message=?,lease_token=NULL,lease_until=NULL,update_time=CURRENT_TIMESTAMP WHERE id=? AND lease_token=? AND status='running'",
                         state,
                         error,
@@ -392,19 +395,19 @@ public class DocumentPostprocessingService {
                         w.token);
         if (changed == 0) return;
         if ("failed".equals(state) || "cancelled".equals(state)) {
-            jdbc.update(
+            dsl.execute(
                     "DELETE FROM t_knowledge_vector WHERE id IN (SELECT id FROM t_knowledge_chunk WHERE generation_task_id=? AND published=FALSE)",
                     w.id);
-            jdbc.update(
+            dsl.execute(
                     "DELETE FROM t_knowledge_chunk WHERE generation_task_id=? AND published=FALSE",
                     w.id);
             storage.release(docId, version, w.id);
         }
         if ("wiki".equals(w.row.get("kind")))
-            jdbc.update("UPDATE t_wiki_ingest_op SET status=? WHERE id=?", state, w.id);
+            dsl.execute("UPDATE t_wiki_ingest_op SET status=? WHERE id=?", state, w.id);
         if (!current(doc, w.row, true)) return;
         if ("failed".equals(state))
-            jdbc.update(
+            dsl.execute(
                     "UPDATE t_knowledge_document SET processing_errors=processing_errors||?::jsonb WHERE id=?",
                     encode(
                             List.of(
@@ -416,7 +419,7 @@ public class DocumentPostprocessingService {
                                             "message",
                                             Objects.requireNonNullElse(error, "增强失败")))),
                     docId);
-        jdbc.update(
+        dsl.execute(
                 "UPDATE t_knowledge_document SET pending_subtasks_count=GREATEST(pending_subtasks_count-1,0) WHERE id=? AND chunk_version=? AND status='finalizing' AND pending_subtasks_count>0",
                 docId,
                 version);
@@ -424,24 +427,25 @@ public class DocumentPostprocessingService {
     }
 
     private void complete(String docId, long version) {
-        if (jdbc.queryForObject(
-                        "SELECT count(*) FROM t_knowledge_document WHERE id=? AND chunk_version=? AND status='finalizing' AND pending_subtasks_count=0",
-                        Integer.class,
-                        docId,
-                        version)
-                == 0) return;
+        Integer finalizingCount =
+                dsl.resultQuery(
+                                "SELECT count(*) FROM t_knowledge_document WHERE id=? AND chunk_version=? AND status='finalizing' AND pending_subtasks_count=0",
+                                docId,
+                                version)
+                        .fetchOne(0, Integer.class);
+        if (finalizingCount == null || finalizingCount == 0) return;
         var doc = lockDocument(docId);
         int changed =
-                jdbc.update(
+                dsl.execute(
                         "UPDATE t_knowledge_document SET status='completed',processing_stage='completed',update_time=CURRENT_TIMESTAMP WHERE id=? AND chunk_version=? AND status='finalizing' AND pending_subtasks_count=0",
                         docId,
                         version);
         if (changed == 0) return;
-        jdbc.update(
+        dsl.execute(
                 "UPDATE t_knowledge_document_chunk_log SET status='success',stage='completed',end_time=CURRENT_TIMESTAMP,total_duration=EXTRACT(EPOCH FROM(CURRENT_TIMESTAMP-start_time))*1000 WHERE id=? AND task_version=?",
                 doc.getChunkTaskId(),
                 version);
-        jdbc.update(
+        dsl.execute(
                 "UPDATE t_document_postprocess SET status='success',lease_token=NULL,lease_until=NULL,update_time=CURRENT_TIMESTAMP WHERE doc_id=? AND parse_version=?",
                 docId,
                 version);
@@ -457,11 +461,13 @@ public class DocumentPostprocessingService {
                         "pending",
                         0,
                         "failed",
-                        jdbc.queryForObject(
-                                "SELECT count(*) FROM t_document_enrichment_task WHERE doc_id=? AND parse_version=? AND status='failed'",
-                                Integer.class,
-                                docId,
-                                version)),
+                        Objects.requireNonNullElse(
+                                dsl.resultQuery(
+                                                "SELECT count(*) FROM t_document_enrichment_task WHERE doc_id=? AND parse_version=? AND status='failed'",
+                                                docId,
+                                                version)
+                                        .fetchOne(0, Integer.class),
+                                0)),
                 null);
     }
 
@@ -470,7 +476,7 @@ public class DocumentPostprocessingService {
             finishTask(w, "failed", safe(error));
             return;
         }
-        jdbc.update(
+        dsl.execute(
                 "UPDATE t_document_enrichment_task SET status='pending',available_at=CURRENT_TIMESTAMP+interval '30 seconds',error_message=?,lease_token=NULL,lease_until=NULL WHERE id=? AND lease_token=? AND status='running'",
                 safe(error),
                 w.id,
@@ -481,11 +487,11 @@ public class DocumentPostprocessingService {
         var doc = lockDocument((String) job.get("doc_id"));
         if (current(doc, job, false)) {
             stages.record(task(job), "postprocess", "failed", Map.of(), safe(error));
-            jdbc.update(
+            dsl.execute(
                     "UPDATE t_knowledge_document SET status='failed',processing_stage='failed',processing_errors=processing_errors||?::jsonb WHERE id=?",
                     encode(List.of(Map.of("kind", "postprocess", "message", safe(error)))),
                     doc.getId());
-            jdbc.update(
+            dsl.execute(
                     "UPDATE t_knowledge_document_chunk_log SET status='failed',error_message=?,end_time=CURRENT_TIMESTAMP WHERE id=?",
                     safe(error),
                     job.get("task_id"));
@@ -577,10 +583,10 @@ public class DocumentPostprocessingService {
                                             "text",
                                             sample(source, 8000).text,
                                             "existingTags",
-                                            jdbc.queryForList(
-                                                    "SELECT name FROM t_knowledge_tag WHERE kb_id=? ORDER BY name LIMIT 200",
-                                                    String.class,
-                                                    doc.getKbId()),
+                                            dsl.resultQuery(
+                                                            "SELECT name FROM t_knowledge_tag WHERE kb_id=? ORDER BY name LIMIT 200",
+                                                            doc.getKbId())
+                                                    .fetch(0, String.class),
                                             "allowNewTags",
                                             w.config.isAllowNewTags())));
             if (!data.path("tags").isArray()) throw new IllegalStateException("打标结果缺少 tags 数组");
@@ -603,10 +609,10 @@ public class DocumentPostprocessingService {
                 tx(
                         () -> {
                             requireWork(w, result.source);
-                            jdbc.update(
+                            dsl.execute(
                                     "DELETE FROM t_knowledge_vector WHERE id IN(SELECT id FROM t_knowledge_chunk WHERE generation_task_id=? AND published=FALSE)",
                                     w.id);
-                            jdbc.update(
+                            dsl.execute(
                                     "DELETE FROM t_knowledge_chunk WHERE generation_task_id=? AND published=FALSE",
                                     w.id);
                             storage.release(doc.getId(), number(w.row, "parse_version"), w.id);
@@ -661,21 +667,21 @@ public class DocumentPostprocessingService {
                             vectors.indexDocumentChunks(
                                     kb.getCollectionName(), doc.getId(), embedded);
                         for (var c : result.generated)
-                            jdbc.update(
+                            dsl.execute(
                                     "UPDATE t_knowledge_chunk SET published=TRUE WHERE id=?",
                                     c.getId());
                         if (staged[0])
                             storage.commit(doc.getId(), number(w.row, "parse_version"), w.id);
                         switch ((String) w.row.get("kind")) {
                             case "summary" ->
-                                    jdbc.update(
+                                    dsl.execute(
                                             "UPDATE t_knowledge_document SET summary=?,summary_profile=?::jsonb WHERE id=?",
                                             limit(result.data.path("summary").asText(), 7500),
                                             encode(result.data),
                                             doc.getId());
                             case "autotag" -> publishTags(w, doc, result.data);
                         }
-                        jdbc.update(
+                        dsl.execute(
                                 "UPDATE t_document_enrichment_task SET result=?::jsonb WHERE id=? AND lease_token=?",
                                 encode(Map.of("generated", result.generated.size())),
                                 w.id,
@@ -687,13 +693,13 @@ public class DocumentPostprocessingService {
                 tx(
                         () -> {
                             for (var c : result.generated) {
-                                jdbc.update(
+                                dsl.execute(
                                         """
                                         DELETE FROM t_knowledge_vector v USING t_knowledge_chunk c
                                         WHERE v.id=c.id AND c.id=? AND c.generation_task_id=? AND NOT c.published
                                         """,
                                         c.getId(), w.id);
-                                jdbc.update(
+                                dsl.execute(
                                         "DELETE FROM t_knowledge_chunk WHERE id=? AND published=FALSE",
                                         c.getId());
                             }
@@ -794,19 +800,7 @@ public class DocumentPostprocessingService {
     }
 
     public List<KnowledgeChunkDO> source(String doc, String kb, long version, List<String> ids) {
-        var q =
-                Wrappers.lambdaQuery(KnowledgeChunkDO.class)
-                        .eq(KnowledgeChunkDO::getDocId, doc)
-                        .eq(KnowledgeChunkDO::getKbId, kb)
-                        .eq(KnowledgeChunkDO::getEnabled, 1)
-                        .eq(KnowledgeChunkDO::getPublished, true)
-                        .eq(KnowledgeChunkDO::getParseVersion, version)
-                        .in(KnowledgeChunkDO::getChunkType, "text", "image_ocr", "image_caption");
-        if (ids != null) {
-            if (ids.isEmpty()) return List.of();
-            q.in(KnowledgeChunkDO::getId, ids);
-        }
-        var rows = chunks.selectList(q);
+        var rows = new ArrayList<>(chunks.listPublishedForPostprocess(doc, kb, version, ids));
         var starts = new HashMap<String, Integer>();
         for (var c : rows)
             if (c.getStartOffset() != null) starts.put(c.getId(), c.getStartOffset());
@@ -875,7 +869,7 @@ public class DocumentPostprocessingService {
     }
 
     private void publishTags(Work w, KnowledgeDocumentDO doc, JsonNode data) {
-        jdbc.update("DELETE FROM t_document_tag WHERE doc_id=? AND parse_version=?",
+        dsl.execute("DELETE FROM t_document_tag WHERE doc_id=? AND parse_version=?",
                 doc.getId(), doc.getPublishedParseVersion());
         int count = 0;
         var seen = new HashSet<String>();
@@ -884,29 +878,29 @@ public class DocumentPostprocessingService {
             if (name.isBlank() || !seen.add(key)) continue;
             if (count++ >= w.config.getMaxTags()) break;
             var existing =
-                    jdbc.queryForList(
-                            "SELECT id FROM t_knowledge_tag WHERE kb_id=? AND name_key=?",
-                            String.class,
-                            doc.getKbId(),
-                            key);
+                    dsl.resultQuery(
+                                    "SELECT id FROM t_knowledge_tag WHERE kb_id=? AND name_key=?",
+                                    doc.getKbId(),
+                                    key)
+                            .fetch(0, String.class);
             String id;
             if (existing.isEmpty()) {
                 if (!w.config.isAllowNewTags()) continue;
                 id = IdUtil.getSnowflakeNextIdStr();
-                jdbc.update(
+                dsl.execute(
                         "INSERT INTO t_knowledge_tag(id,kb_id,name,name_key) VALUES(?,?,?,?) ON CONFLICT(kb_id,name_key) DO NOTHING",
                         id,
                         doc.getKbId(),
                         name,
                         key);
                 id =
-                        jdbc.queryForObject(
-                                "SELECT id FROM t_knowledge_tag WHERE kb_id=? AND name_key=?",
-                                String.class,
-                                doc.getKbId(),
-                                key);
+                        dsl.resultQuery(
+                                        "SELECT id FROM t_knowledge_tag WHERE kb_id=? AND name_key=?",
+                                        doc.getKbId(),
+                                        key)
+                                .fetchOne(0, String.class);
             } else id = existing.get(0);
-            jdbc.update(
+            dsl.execute(
                     "INSERT INTO t_document_tag(doc_id,tag_id,parse_version) VALUES(?,?,?) ON CONFLICT DO NOTHING",
                     doc.getId(),
                     id,
@@ -922,7 +916,7 @@ public class DocumentPostprocessingService {
     }
 
     public KnowledgeDocumentDO lockDocument(String id) {
-        return documents.lockCurrent(id);
+        return documents.selectByIdForUpdate(id);
     }
 
     public boolean current(KnowledgeDocumentDO doc, Map<String, Object> work, boolean finalizing) {
@@ -949,10 +943,11 @@ public class DocumentPostprocessingService {
     }
 
     public List<Map<String, Object>> tasks(String doc, long version) {
-        return jdbc.queryForList(
-                "SELECT kind,status,count(*) AS count,MAX(error_message) FILTER (WHERE status='failed') AS error_message FROM t_document_enrichment_task WHERE doc_id=? AND parse_version=? GROUP BY kind,status ORDER BY kind,status",
-                doc,
-                version);
+        return dsl.resultQuery(
+                        "SELECT kind,status,count(*) AS count,MAX(error_message) FILTER (WHERE status='failed') AS error_message FROM t_document_enrichment_task WHERE doc_id=? AND parse_version=? GROUP BY kind,status ORDER BY kind,status",
+                        doc,
+                        version)
+                .fetchMaps();
     }
 
     @org.springframework.transaction.annotation.Transactional
@@ -969,17 +964,17 @@ public class DocumentPostprocessingService {
     @org.springframework.transaction.annotation.Transactional
     public void retireKnowledgeBase(String id) {
         retire("kb_id", id);
-        jdbc.update("DELETE FROM t_document_index_allocation WHERE kb_id=?", id);
+        dsl.execute("DELETE FROM t_document_index_allocation WHERE kb_id=?", id);
     }
 
     public void retireVersion(String id, long version) {
         cancelJobs("doc_id=? AND parse_version=?", id, version);
         for (String table : CHUNK_DERIVATIVES)
-            jdbc.update("DELETE FROM " + table + " x USING t_knowledge_chunk c"
+            dsl.execute("DELETE FROM " + table + " x USING t_knowledge_chunk c"
                             + " WHERE x.chunk_id=c.id AND x.doc_id=c.doc_id AND c.doc_id=? AND c.parse_version=?",
                     id, version);
-        jdbc.update("DELETE FROM t_chunk_graph_edge WHERE doc_id=? AND parse_version=?", id, version);
-        jdbc.update("DELETE FROM t_document_tag WHERE doc_id=? AND parse_version=?", id, version);
+        dsl.execute("DELETE FROM t_chunk_graph_edge WHERE doc_id=? AND parse_version=?", id, version);
+        dsl.execute("DELETE FROM t_document_tag WHERE doc_id=? AND parse_version=?", id, version);
     }
 
     private static final List<String> CHUNK_DERIVATIVES =
@@ -988,17 +983,17 @@ public class DocumentPostprocessingService {
     private void retire(String column, String id) {
         cancelJobs(column + "=?", id);
         for (String table : CHUNK_DERIVATIVES)
-            jdbc.update("DELETE FROM " + table + " WHERE " + column + "=?", id);
-        jdbc.update("DELETE FROM t_chunk_graph_edge WHERE " + column + "=?", id);
-        if ("doc_id".equals(column)) jdbc.update("DELETE FROM t_document_tag WHERE doc_id=?", id);
+            dsl.execute("DELETE FROM " + table + " WHERE " + column + "=?", id);
+        dsl.execute("DELETE FROM t_chunk_graph_edge WHERE " + column + "=?", id);
+        if ("doc_id".equals(column)) dsl.execute("DELETE FROM t_document_tag WHERE doc_id=?", id);
     }
 
     private void cancelJobs(String scope, Object... args) {
         for (String table : List.of("t_document_postprocess", "t_document_enrichment_task"))
-            jdbc.update("UPDATE " + table + " SET status='cancelled',lease_token=NULL,lease_until=NULL"
+            dsl.execute("UPDATE " + table + " SET status='cancelled',lease_token=NULL,lease_until=NULL"
                             + " WHERE " + scope + " AND status IN ('pending','running')",
                     args);
-        jdbc.update("UPDATE t_wiki_ingest_op SET status='cancelled' WHERE "
+        dsl.execute("UPDATE t_wiki_ingest_op SET status='cancelled' WHERE "
                 + scope + " AND status IN ('pending','running')", args);
     }
 }

@@ -1,6 +1,5 @@
 package com.documind.rag.attachment;
 
-import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.documind.foundation.exceptions.ClientException;
 import com.documind.identity.dao.mapper.UserMapper;
 import com.documind.kb.dao.mapper.*;
@@ -69,10 +68,6 @@ public class ResourceAccessService {
     }
 
     private boolean liveConversation(String user, String id) {
-        return conversations.selectOne(
-                        Wrappers.lambdaQuery(ConversationDO.class)
-                                .eq(ConversationDO::getUserId, user)
-                                .eq(ConversationDO::getConversationId, id))
-                != null;
+        return conversations.findOwned(user, id) != null;
     }
 }

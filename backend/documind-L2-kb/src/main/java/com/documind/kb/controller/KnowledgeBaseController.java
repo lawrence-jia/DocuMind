@@ -1,7 +1,7 @@
 package com.documind.kb.controller;
 
-import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.documind.doc.chunk.blockaware.ChunkingMode;
+import com.documind.foundation.database.PageResult;
 import com.documind.foundation.dto.Result;
 import com.documind.foundation.dto.Results;
 import com.documind.kb.controller.dto.KnowledgeBaseCreateDTO;
@@ -55,14 +55,13 @@ public class KnowledgeBaseController {
      * 分页查询知识库列表
      */
     @GetMapping("/knowledge-base")
-    public Result<IPage<KnowledgeBaseVO>> pageQuery(KnowledgeBasePageDTO requestParam) {
+    public Result<PageResult<KnowledgeBaseVO>> pageQuery(KnowledgeBasePageDTO requestParam) {
         return Results.success(knowledgeBaseService.pageQuery(requestParam));
     }
 
     @GetMapping("/knowledge-base/chunk-strategies")
     public Result<List<ChunkStrategyVO>> listChunkStrategies(){
         List<ChunkStrategyVO> list = Arrays.stream(ChunkingMode.values())
-                .filter(ChunkingMode::isVisible)
                 .map(mode -> new ChunkStrategyVO(mode.getValue(),
                         mode.getLabel(),mode.getDefaultConfig()))
                 .toList();

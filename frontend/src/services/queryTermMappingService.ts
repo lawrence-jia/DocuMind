@@ -1,3 +1,4 @@
+import type { PageResult } from "@/types/pagination";
 import { api } from "@/services/api";
 
 export interface QueryTermMapping {
@@ -10,14 +11,6 @@ export interface QueryTermMapping {
   remark?: string | null;
   createTime?: string | null;
   updateTime?: string | null;
-}
-
-export interface PageResult<T> {
-  records: T[];
-  total: number;
-  size: number;
-  current: number;
-  pages: number;
 }
 
 export interface QueryTermMappingPayload {

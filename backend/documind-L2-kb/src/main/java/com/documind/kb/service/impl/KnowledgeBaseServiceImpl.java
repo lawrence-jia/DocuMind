@@ -5,11 +5,8 @@ import com.documind.foundation.constants.BizChangeLogContext;
 
 import cn.hutool.core.bean.BeanUtil;
 import cn.hutool.core.collection.CollUtil;
-import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
-import com.baomidou.mybatisplus.core.metadata.IPage;
-import com.baomidou.mybatisplus.core.toolkit.Wrappers;
-import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.documind.foundation.context.UserContext;
+import com.documind.foundation.database.PageResult;
 import com.documind.foundation.exceptions.ClientException;
 import com.documind.repository.embedding.EmbeddingModelRegistry;
 import org.springframework.dao.DuplicateKeyException;
@@ -103,8 +100,7 @@ public class KnowledgeBaseServiceImpl implements KnowledgeBaseService {
         if (requestParam.getEmbeddingModel() != null) {
             var selected = resolveModel(requestParam.getEmbeddingModel());
             if (!models.matches(kb.getEmbeddingModel(), selected.candidate())) {
-                long running = knowledgeDocumentMapper.selectCount(Wrappers.lambdaQuery(KnowledgeDocumentDO.class)
-                        .eq(KnowledgeDocumentDO::getKbId, kbId).in(KnowledgeDocumentDO::getStatus, "running","finalizing"));
+                long running = knowledgeDocumentMapper.countRunningOrFinalizingInKb(kbId);
                 if (running > 0 || knowledgeBaseMapper.hasIndexedData(kbId, kb.getCollectionName())) {
                     throw new ClientException("知识库已有分块/向量或正在处理文档，不能更换 Embedding 模型");
                 }
@@ -112,7 +108,7 @@ public class KnowledgeBaseServiceImpl implements KnowledgeBaseService {
             kb.setEmbeddingModel(selected.candidate().getId());
         }
         boolean settings=requestParam.getVectorEnabled()!=null||requestParam.getKeywordEnabled()!=null||requestParam.getEnrichmentConfig()!=null;
-        if(settings&&knowledgeDocumentMapper.selectCount(Wrappers.lambdaQuery(KnowledgeDocumentDO.class).eq(KnowledgeDocumentDO::getKbId,kbId).in(KnowledgeDocumentDO::getStatus,"running","finalizing"))>0)throw new ClientException("文档正在处理，暂不能修改处理配置");
+        if(settings&&knowledgeDocumentMapper.countRunningOrFinalizingInKb(kbId)>0)throw new ClientException("文档正在处理，暂不能修改处理配置");
         if(requestParam.getVectorEnabled()!=null)kb.setVectorEnabled(requestParam.getVectorEnabled());
         if(requestParam.getKeywordEnabled()!=null)kb.setKeywordEnabled(requestParam.getKeywordEnabled());
         if(requestParam.getEnrichmentConfig()!=null)kb.setEnrichmentConfig(ingestionPolicy.normalize(requestParam.getEnrichmentConfig()));
@@ -125,8 +121,7 @@ public class KnowledgeBaseServiceImpl implements KnowledgeBaseService {
     }
 
     private KnowledgeBaseDO lockKnowledgeBase(String kbId) {
-        var kb = knowledgeBaseMapper.selectOne(Wrappers.lambdaQuery(KnowledgeBaseDO.class)
-                .eq(KnowledgeBaseDO::getId, kbId).last("FOR UPDATE"));
+        var kb = knowledgeBaseMapper.lockById(kbId);
         if (kb == null) throw new ClientException("知识库不存在");
         return kb;
     }
@@ -145,9 +140,9 @@ public class KnowledgeBaseServiceImpl implements KnowledgeBaseService {
     }
 
     private void requireUniqueName(String name, String excludingId) {
-        long count = knowledgeBaseMapper.selectCount(Wrappers.lambdaQuery(KnowledgeBaseDO.class)
-                .eq(KnowledgeBaseDO::getName, name).ne(excludingId != null, KnowledgeBaseDO::getId, excludingId));
-        if (count > 0) throw new ClientException("知识库名称已存在");
+        if (knowledgeBaseMapper.existsActiveName(name, excludingId)) {
+            throw new ClientException("知识库名称已存在");
+        }
     }
 
     @Override
@@ -158,12 +153,8 @@ public class KnowledgeBaseServiceImpl implements KnowledgeBaseService {
             throw new ClientException("知识库不存在");
         }
 
-        Long docCount = knowledgeDocumentMapper.selectCount(
-                Wrappers.lambdaQuery(KnowledgeDocumentDO.class)
-                        .eq(KnowledgeDocumentDO::getKbId, kbId)
-                        .eq(KnowledgeDocumentDO::getDeleted, 0)
-        );
-        if (docCount != null && docCount > 0) {
+        long docCount = knowledgeDocumentMapper.countByKbId(kbId);
+        if (docCount > 0) {
             throw new ClientException("当前知识库下还有文档，请删除文档");
         }
 
@@ -183,12 +174,10 @@ public class KnowledgeBaseServiceImpl implements KnowledgeBaseService {
                 arg ->{
                     KnowledgeBaseDO current = lockKnowledgeBase(kbId);
                     if ("initializing".equals(current.getInitStatus())) throw new ClientException("知识库正在初始化，请稍后重试");
-                    if (knowledgeDocumentMapper.selectCount(Wrappers.lambdaQuery(KnowledgeDocumentDO.class)
-                            .eq(KnowledgeDocumentDO::getKbId, kbId)) > 0) {
+                    if (knowledgeDocumentMapper.countByKbId(kbId) > 0) {
                         throw new ClientException("当前知识库下还有文档，请删除文档");
                     }
-                    current.setUpdatedBy(operator);
-                    int rows = knowledgeBaseMapper.deleteById(current);
+                    int rows = knowledgeBaseMapper.softDelete(kbId, operator);
                     if(rows == 0){
                         throw new ClientException("知识库不存在或已删除");
                     }
@@ -207,45 +196,24 @@ public class KnowledgeBaseServiceImpl implements KnowledgeBaseService {
     }
 
     @Override
-    public IPage<KnowledgeBaseVO> pageQuery(KnowledgeBasePageDTO requestParam) {
-        LambdaQueryWrapper<KnowledgeBaseDO> queryWrapper = Wrappers.lambdaQuery(KnowledgeBaseDO.class)
-                .like(StringUtils.hasText(requestParam.getName()), KnowledgeBaseDO::getName, requestParam.getName())
-                .eq(KnowledgeBaseDO::getDeleted, 0)
-                .orderByDesc(KnowledgeBaseDO::getUpdateTime);
-
+    public PageResult<KnowledgeBaseVO> pageQuery(KnowledgeBasePageDTO requestParam) {
         long size = Math.min(200L, Math.max(1L, requestParam.getSize()));
-        Page<KnowledgeBaseDO> page = new Page<>(requestParam.getCurrent(), size);
-        IPage<KnowledgeBaseDO> result = knowledgeBaseMapper.selectPage(page, queryWrapper);
+        String nameFilter = StringUtils.hasText(requestParam.getName()) ? requestParam.getName() : null;
+        PageResult<KnowledgeBaseDO> result = knowledgeBaseMapper.findPage(requestParam.getCurrent(), size, nameFilter);
 
         Map<String, Long> docCountMap = new HashMap<>();
-        if(CollUtil.isNotEmpty(result.getRecords())){
+        if (CollUtil.isNotEmpty(result.getRecords())) {
             List<String> kbIds = result.getRecords().stream()
                     .map(KnowledgeBaseDO::getId)
                     .filter(Objects::nonNull)
                     .collect(Collectors.toList());
-            if(!kbIds.isEmpty()){
-                List<Map<String, Object>> rows = knowledgeDocumentMapper.selectMaps(
-                        Wrappers.query(KnowledgeDocumentDO.class)
-                                .select("kb_id", "COUNT(1) AS doc_count")
-                                .in("kb_id", kbIds)
-                                .eq("deleted", 0)
-                                .groupBy("kb_id")
-                );
-                for(Map<String, Object> row: rows){
-                    Object kbIdValue = row.get("kb_id");
-                    Object countValue = row.get("doc_count");
-                    if (kbIdValue == null || countValue == null) {
-                        continue;
-                    }
-                    docCountMap.put(kbIdValue.toString(), ((Number) countValue).longValue());
-                }
-            }
-
+            docCountMap = knowledgeDocumentMapper.countByKbIds(kbIds);
         }
-        return result.convert(each -> {
+        Map<String, Long> finalDocCountMap = docCountMap;
+        return result.map(each -> {
             KnowledgeBaseVO vo = BeanUtil.toBean(each, KnowledgeBaseVO.class);
-            Long docCount = docCountMap.get(each.getId());
-            vo.setDocumentCount(docCount != null ? docCount:0L);
+            Long docCount = finalDocCountMap.get(each.getId());
+            vo.setDocumentCount(docCount != null ? docCount : 0L);
             return vo;
         });
     }

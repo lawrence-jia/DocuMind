@@ -2,7 +2,6 @@ package com.documind.kb.multimodal;
 
 import cn.hutool.core.util.IdUtil;
 
-import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.documind.doc.parser.*;
 import com.documind.foundation.mq.producer.MessageQueueProducer;
 import com.documind.kb.dao.entity.*;
@@ -245,11 +244,7 @@ public class ImageEnrichmentService {
                                     finalizeAttempt(job);
                                     return;
                                 }
-                                var currentKb =
-                                        bases.selectOne(
-                                                Wrappers.lambdaQuery(KnowledgeBaseDO.class)
-                                                        .eq(KnowledgeBaseDO::getId, kb.getId())
-                                                        .last("FOR UPDATE"));
+                                var currentKb = bases.lockById(kb.getId());
                                 if (currentKb == null
                                         || !Objects.equals(
                                                 kb.getEmbeddingModel(),
@@ -326,13 +321,9 @@ public class ImageEnrichmentService {
                         stored, KnowledgeDocumentChunkLogDO.class);
         int failed = jobs.failures(job.getDocId(), job.getParseVersion());
         log.setStage("postprocess");
-        int count = Math.toIntExact(chunks.selectCount(Wrappers.lambdaQuery(KnowledgeChunkDO.class)
-                .eq(KnowledgeChunkDO::getDocId, job.getDocId())
-                .eq(KnowledgeChunkDO::getParseVersion, job.getParseVersion())
-                .eq(KnowledgeChunkDO::getPublished, true)
-                .ne(KnowledgeChunkDO::getChunkType, "parent_text")));
+        int count = Math.toIntExact(chunks.countActivePublishedNonParentChunks(job.getDocId(), job.getParseVersion()));
         log.setChunkCount(count);
-        documents.update(Wrappers.lambdaUpdate(KnowledgeDocumentDO.class).eq(KnowledgeDocumentDO::getId,document.getId()).set(KnowledgeDocumentDO::getChunkCount,count));
+        documents.updateChunkCount(document.getId(), count);
         tasks.recordProgress(log);
         stages.record(log,"multimodal","done",Map.of("failed",failed),null);
         if(failed>0)stages.appendError(document.getId(),"multimodal",failed+" 个图片增强任务失败");
@@ -357,10 +348,7 @@ public class ImageEnrichmentService {
     }
 
     private KnowledgeDocumentDO lockDocument(String id) {
-        return documents.selectOne(
-                Wrappers.lambdaQuery(KnowledgeDocumentDO.class)
-                        .eq(KnowledgeDocumentDO::getId, id)
-                        .last("FOR UPDATE"));
+        return documents.selectByIdForUpdate(id);
     }
 
     private String encode(Object value) {

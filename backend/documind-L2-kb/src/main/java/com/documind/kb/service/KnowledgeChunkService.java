@@ -1,6 +1,6 @@
 package com.documind.kb.service;
 
-import com.baomidou.mybatisplus.core.metadata.IPage;
+import com.documind.foundation.database.PageResult;
 import com.documind.kb.controller.dto.KnowledgeChunkBatchRequest;
 import com.documind.kb.controller.dto.KnowledgeChunkCreateRequest;
 import com.documind.kb.controller.dto.KnowledgeChunkPageRequest;
@@ -19,7 +19,7 @@ public interface KnowledgeChunkService {
      * @param requestParam 分页及过滤参数
      * @return 分块分页结果
      */
-    IPage<KnowledgeChunkVO> pageQuery(String docId, KnowledgeChunkPageRequest requestParam);
+    PageResult<KnowledgeChunkVO> pageQuery(String docId, KnowledgeChunkPageRequest requestParam);
 
     /**
      * 新增单个 Chunk

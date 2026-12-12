@@ -1,9 +1,7 @@
 package com.documind.kb.schedule;
 
 import cn.hutool.core.thread.ThreadFactoryBuilder;
-import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.documind.kb.config.KnowledgeScheduleProperties;
-import com.documind.kb.dao.entity.KnowledgeDocumentScheduleDO;
 import com.documind.kb.dao.mapper.KnowledgeDocumentScheduleMapper;
 import jakarta.annotation.PreDestroy;
 import lombok.RequiredArgsConstructor;
@@ -41,17 +39,7 @@ public class ScheduleLockManager {
 
     public ScheduleLockLease tryAcquire(String scheduleId, Date now) {
         ScheduleLockLease lease = new ScheduleLockLease(scheduleId, nextLockToken());
-        int updated = scheduleMapper.update(
-                Wrappers.lambdaUpdate(KnowledgeDocumentScheduleDO.class)
-                        .set(KnowledgeDocumentScheduleDO::getLockOwner, lease.lockToken())
-                        .set(KnowledgeDocumentScheduleDO::getLockUntil, computeLockUntil())
-                        .eq(KnowledgeDocumentScheduleDO::getId, scheduleId)
-                        .eq(KnowledgeDocumentScheduleDO::getEnabled, 1)
-                        .and(w -> w.isNull(KnowledgeDocumentScheduleDO::getNextRunTime).or().le(KnowledgeDocumentScheduleDO::getNextRunTime, now))
-                        .and(w -> w.isNull(KnowledgeDocumentScheduleDO::getLockUntil)
-                                .or()
-                                .lt(KnowledgeDocumentScheduleDO::getLockUntil, now))
-        );
+        int updated = scheduleMapper.tryAcquireLock(scheduleId, lease.lockToken(), computeLockUntil(), now);
         return updated > 0 ? lease : null;
     }
 
@@ -59,39 +47,21 @@ public class ScheduleLockManager {
         if (lease == null) {
             return false;
         }
-        return scheduleMapper.update(
-                Wrappers.lambdaUpdate(KnowledgeDocumentScheduleDO.class)
-                        .set(KnowledgeDocumentScheduleDO::getLockUntil, computeLockUntil())
-                        .eq(KnowledgeDocumentScheduleDO::getId, lease.scheduleId())
-                        .eq(KnowledgeDocumentScheduleDO::getLockOwner, lease.lockToken())
-                        .gt(KnowledgeDocumentScheduleDO::getLockUntil, new Date())
-        ) > 0;
+        return scheduleMapper.renewLock(lease.scheduleId(), lease.lockToken(), computeLockUntil()) > 0;
     }
 
     public boolean release(ScheduleLockLease lease) {
         if (lease == null) {
             return false;
         }
-        return scheduleMapper.update(
-                Wrappers.lambdaUpdate(KnowledgeDocumentScheduleDO.class)
-                        .set(KnowledgeDocumentScheduleDO::getLockOwner, null)
-                        .set(KnowledgeDocumentScheduleDO::getLockUntil, null)
-                        .eq(KnowledgeDocumentScheduleDO::getId, lease.scheduleId())
-                        .eq(KnowledgeDocumentScheduleDO::getLockOwner, lease.lockToken())
-        ) > 0;
+        return scheduleMapper.releaseLock(lease.scheduleId(), lease.lockToken()) > 0;
     }
 
     public boolean isOwned(ScheduleLockLease lease) {
         if (lease == null) {
             return false;
         }
-        Long count = scheduleMapper.selectCount(
-                Wrappers.lambdaQuery(KnowledgeDocumentScheduleDO.class)
-                        .eq(KnowledgeDocumentScheduleDO::getId, lease.scheduleId())
-                        .eq(KnowledgeDocumentScheduleDO::getLockOwner, lease.lockToken())
-                        .gt(KnowledgeDocumentScheduleDO::getLockUntil, new Date())
-        );
-        return count != null && count > 0;
+        return scheduleMapper.countOwnedLock(lease.scheduleId(), lease.lockToken(), new Date()) > 0;
     }
 
     public ScheduleLockHeartbeat startHeartbeat(ScheduleLockLease lease) {

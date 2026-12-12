@@ -15,9 +15,8 @@
  * limitations under the License.
  */
 
-package com.documind.console.audit.service.impl;
+package com.documind.repository.audit.service.impl;
 
-import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -98,11 +97,7 @@ public class BizChangeLogRecordService implements ILogRecordService {
 
     @Override
     public List<LogRecord> queryLog(String bizNo, String type) {
-        return bizChangeLogMapper.selectList(Wrappers.lambdaQuery(BizChangeLogDO.class)
-                        .eq(BizChangeLogDO::getBizId, bizNo)
-                        .eq(BizChangeLogDO::getBizType, type)
-                        .orderByDesc(BizChangeLogDO::getCreateTime)
-                        .last("LIMIT 100"))
+        return bizChangeLogMapper.findRecentByBiz(bizNo, type, null, 100)
                 .stream()
                 .map(this::toLogRecord)
                 .toList();
@@ -110,12 +105,7 @@ public class BizChangeLogRecordService implements ILogRecordService {
 
     @Override
     public List<LogRecord> queryLogByBizNo(String bizNo, String type, String subType) {
-        return bizChangeLogMapper.selectList(Wrappers.lambdaQuery(BizChangeLogDO.class)
-                        .eq(BizChangeLogDO::getBizId, bizNo)
-                        .eq(BizChangeLogDO::getBizType, type)
-                        .eq(BizChangeLogDO::getOperationType, subType)
-                        .orderByDesc(BizChangeLogDO::getCreateTime)
-                        .last("LIMIT 100"))
+        return bizChangeLogMapper.findRecentByBiz(bizNo, type, subType, 100)
                 .stream()
                 .map(this::toLogRecord)
                 .toList();

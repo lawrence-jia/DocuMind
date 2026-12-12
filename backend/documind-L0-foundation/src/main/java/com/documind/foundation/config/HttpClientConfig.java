@@ -16,7 +16,7 @@ import java.time.Duration;
  syncHttpClient（命名 Bean）：
  定位：用于常规同步网络请求与远程资源拉取。
  特点：连接超时 10s，读写超时 30s，整体调用超时 45s。
- 应用场景：注入到HttpClientHelper、MinerU 文档解析、LightRAG 客户端以及 You.com 搜索插件中使用。
+ 应用场景：注入到HttpClientHelper、MinerU 文档解析以及 You.com 搜索插件中使用。
  */
 @Configuration
 public class HttpClientConfig {

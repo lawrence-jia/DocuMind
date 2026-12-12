@@ -17,8 +17,7 @@ public record AdaptiveOptions(
         int parentChunkSize,
         int childChunkSize,
         List<String> separators,
-        List<String> languages)
-        implements ChunkingOptions {
+        List<String> languages) {
     public AdaptiveOptions {
         if (chunkSize < 1 || chunkSize > 100_000 || overlapSize < 0 || overlapSize > 100_000)
             throw new ClientException("chunkSize 必须为 1–100000，overlapSize 必须为 0–100000（实际最多为块长一半）");
@@ -103,19 +102,6 @@ public record AdaptiveOptions(
                 "separators",
                 separators,
                 "languages",
-                languages);
-    }
-
-    public AdaptiveOptions single(int size, int overlap, int tokens) {
-        return new AdaptiveOptions(
-                strategy,
-                size,
-                Math.min(overlap, size - 1),
-                tokens,
-                false,
-                parentChunkSize,
-                Math.min(childChunkSize, parentChunkSize),
-                separators,
                 languages);
     }
 }

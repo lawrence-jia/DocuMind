@@ -3,11 +3,9 @@ package com.documind.identity.service.impl;
 import cn.dev33.satoken.stp.StpUtil;
 import cn.hutool.core.bean.BeanUtil;
 import cn.hutool.core.util.StrUtil;
-import com.baomidou.mybatisplus.core.metadata.IPage;
-import com.baomidou.mybatisplus.core.toolkit.Wrappers;
-import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.documind.foundation.constants.*;
 import com.documind.foundation.context.UserContext;
+import com.documind.foundation.database.PageResult;
 import com.documind.foundation.exceptions.ClientException;
 import com.documind.identity.controller.dto.*;
 import com.documind.identity.controller.vo.UserVO;
@@ -52,9 +50,7 @@ public class UserServiceImpl implements UserService {
         preferences.validated(); String id=UserContext.requireUser().getUserId();var before=lockUser(id);
         try {
             String value=PREFERENCES_JSON.writeValueAsString(preferences);
-            requireUpdated(userMapper.update(null,Wrappers.lambdaUpdate(UserDO.class).eq(UserDO::getId,id)
-                    .set(UserDO::getPreferences,value,"typeHandler=com.documind.foundation.database.JsonbTypeHandler")
-                    .set(UserDO::getUpdateTime,new java.util.Date())));
+            requireUpdated(userMapper.updatePreferences(id, value));
             audit.put(id,UserPreferences.fromStored(before.getPreferences()),preferences);
         } catch(com.fasterxml.jackson.core.JsonProcessingException impossible) {throw new IllegalStateException("偏好序列化失败");}
     }
@@ -67,8 +63,7 @@ public class UserServiceImpl implements UserService {
         if(objectKey!=null && !objectKey.matches("avatars/"+id+"/[a-f0-9-]{36}\\.png")) throw new ClientException("头像资源归属无效");
         if((publicUrl==null)!=(objectKey==null)) throw new ClientException("头像资源不完整");
         String image=avatar(publicUrl);
-        requireUpdated(userMapper.update(null,Wrappers.lambdaUpdate(UserDO.class).eq(UserDO::getId,id)
-                .set(UserDO::getAvatar,image).set(UserDO::getAvatarKey,objectKey).set(UserDO::getUpdateTime,new java.util.Date())));
+        requireUpdated(userMapper.updateAvatar(id, image, objectKey));
         user.setAvatar(image);user.setAvatarKey(objectKey);audit.put(id,before,user);
     }
 
@@ -85,15 +80,12 @@ public class UserServiceImpl implements UserService {
     }
 
     @Override
-    public IPage<UserVO> pageQuery(UserPageDTO request) {
+    public PageResult<UserVO> pageQuery(UserPageDTO request) {
         if (request == null || request.getCurrent() < 1 || request.getSize() < 1 || request.getSize() > 100
                 || (request.getCurrent() - 1) > Integer.MAX_VALUE / request.getSize()) throw new ClientException("分页参数无效");
         String keyword = StrUtil.trimToNull(request.getKeyword());
         if (keyword != null && keyword.length() > 128) throw new ClientException("搜索词最多 128 个字符");
-        return userMapper.selectPage(new Page<UserDO>(request.getCurrent(), request.getSize()),
-                Wrappers.lambdaQuery(UserDO.class).eq(UserDO::getDeleted, 0)
-                    .and(keyword != null, q -> q.like(UserDO::getUsername, keyword).or().like(UserDO::getRole, keyword))
-                    .orderByDesc(UserDO::getUpdateTime).orderByDesc(UserDO::getId)).convert(this::toVO);
+        return userMapper.findPage(request.getCurrent(), request.getSize(), keyword).map(this::toVO);
     }
 
     @Override
@@ -120,30 +112,36 @@ public class UserServiceImpl implements UserService {
         var user = lockUser(id);
         ensureNotDefaultAdmin(user);
         var before = BeanUtil.copyProperties(user, UserDO.class);
-        var changes = Wrappers.lambdaUpdate(UserDO.class).eq(UserDO::getId, id);
-        boolean changed = false, revoke = false;
+        String nextUsername = null, nextRole = null, encodedPassword = null, nextAvatar = null;
+        boolean changed = false, revoke = false, updateAvatar = false, clearAvatarKey = false;
         if (request.getUsername() != null) {
-            String name = username(request.getUsername()); rejectReservedName(name); ensureUsernameAvailable(name,id);
-            changes.set(UserDO::getUsername,name); user.setUsername(name); changed=true;
+            nextUsername = username(request.getUsername()); rejectReservedName(nextUsername); ensureUsernameAvailable(nextUsername, id);
+            user.setUsername(nextUsername); changed = true;
         }
         if (request.getRole() != null) {
-            String next = role(request.getRole()); revoke = !Objects.equals(next,user.getRole());
-            changes.set(UserDO::getRole,next); user.setRole(next); changed=true;
+            nextRole = role(request.getRole()); revoke = !Objects.equals(nextRole, user.getRole());
+            user.setRole(nextRole); changed = true;
         }
         if (request.getPassword() != null) {
-            String encoded = passwords.encodeNew(request.getPassword());
-            changes.set(UserDO::getPassword,encoded); user.setPassword(encoded); changed=true; revoke=true;
+            encodedPassword = passwords.encodeNew(request.getPassword());
+            user.setPassword(encodedPassword); changed = true; revoke = true;
         }
         if (request.getAvatar() != null) {
-            String next = avatar(request.getAvatar());
-            if(!Objects.equals(next,user.getAvatar())) { changes.set(UserDO::getAvatarKey,null);user.setAvatarKey(null); }
-            changes.set(UserDO::getAvatar,next); user.setAvatar(next); changed=true;
+            nextAvatar = avatar(request.getAvatar());
+            clearAvatarKey = !Objects.equals(nextAvatar, user.getAvatar());
+            if (clearAvatarKey) {
+                user.setAvatarKey(null);
+            }
+            user.setAvatar(nextAvatar); updateAvatar = true; changed = true;
         }
         if (!changed) throw new ClientException("请提供需要修改的资料");
-        changes.set(UserDO::getUpdateTime,new java.util.Date());
-        try { requireUpdated(userMapper.update(null,changes)); }
-        catch (DuplicateKeyException conflict) { throw new ClientException("用户名已存在或被历史账号保留"); }
-        audit.put(id,before,user);
+        try {
+            requireUpdated(userMapper.updateAdminFields(
+                    id, nextUsername, nextRole, encodedPassword, updateAvatar, nextAvatar, clearAvatarKey));
+        } catch (DuplicateKeyException conflict) {
+            throw new ClientException("用户名已存在或被历史账号保留");
+        }
+        audit.put(id, before, user);
         if (revoke) invalidateAfterCommit(id);
     }
 
@@ -157,10 +155,11 @@ public class UserServiceImpl implements UserService {
         String name = username(request.username());
         if (!name.equals(user.getUsername())) { ensureNotDefaultAdmin(user); rejectReservedName(name); ensureUsernameAvailable(name,id); }
         String image = avatar(request.avatar());
-        var update=Wrappers.lambdaUpdate(UserDO.class).eq(UserDO::getId,id)
-                .set(UserDO::getUsername,name).set(UserDO::getAvatar,image).set(UserDO::getUpdateTime,new java.util.Date());
-        if(!Objects.equals(image,user.getAvatar())) {update.set(UserDO::getAvatarKey,null);user.setAvatarKey(null);}
-        try { requireUpdated(userMapper.update(null,update)); }
+        boolean clearAvatarKey = !Objects.equals(image, user.getAvatar());
+        if (clearAvatarKey) {
+            user.setAvatarKey(null);
+        }
+        try { requireUpdated(userMapper.updateProfile(id, name, image, clearAvatarKey)); }
         catch (DuplicateKeyException conflict) { throw new ClientException("用户名已存在或被历史账号保留"); }
         user.setUsername(name); user.setAvatar(image); audit.put(id,before,user);
     }
@@ -173,8 +172,7 @@ public class UserServiceImpl implements UserService {
         String id=UserContext.requireUser().getUserId(); var user=lockUser(id);
         if (!passwords.matches(request.getCurrentPassword(),user.getPassword())) throw new ClientException("当前密码不正确");
         String encoded=passwords.encodeNew(request.getNewPassword());
-        requireUpdated(userMapper.update(null,Wrappers.lambdaUpdate(UserDO.class).eq(UserDO::getId,id)
-                .set(UserDO::getPassword,encoded).set(UserDO::getUpdateTime,new java.util.Date())));
+        requireUpdated(userMapper.updatePassword(id, encoded));
         audit.put(id,null,Map.of("passwordChanged",true)); invalidateAfterCommit(id);
     }
 
@@ -183,11 +181,11 @@ public class UserServiceImpl implements UserService {
     @LogRecord(type="USER", subType="DELETE", bizNo="{{#id}}", success="删除用户", fail="删除用户失败", extra=BizChangeLogContext.SNAPSHOT_EXPRESSION)
     public void delete(String id) {
         var user=lockUser(id); ensureNotDefaultAdmin(user);
-        requireUpdated(userMapper.deleteById(id)); audit.put(id,user,null); invalidateAfterCommit(id);
+        requireUpdated(userMapper.softDeleteById(id)); audit.put(id,user,null); invalidateAfterCommit(id);
     }
 
     private UserDO lockUser(String id) {
-        var user=userMapper.selectOne(Wrappers.lambdaQuery(UserDO.class).eq(UserDO::getId,id).eq(UserDO::getDeleted,0).last("FOR UPDATE"));
+        var user = userMapper.lockById(id);
         if (user==null) throw new ClientException("用户不存在"); return user;
     }
     private void invalidateAfterCommit(String id) {

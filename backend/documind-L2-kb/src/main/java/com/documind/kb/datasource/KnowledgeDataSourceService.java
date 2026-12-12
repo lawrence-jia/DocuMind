@@ -1,8 +1,6 @@
 package com.documind.kb.datasource;
 
 import cn.hutool.core.util.IdUtil;
-import com.baomidou.mybatisplus.core.toolkit.Wrappers;
-import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.documind.foundation.exceptions.ClientException;
 import com.documind.kb.dao.entity.KnowledgeDataSourceDO;
 import com.documind.kb.dao.entity.KnowledgeDataSourceRunDO;
@@ -30,9 +28,8 @@ public class KnowledgeDataSourceService {
 
     public List<Source> list(String kbId) {
         requireKnowledgeBase(kbId);
-        return sources.selectList(Wrappers.lambdaQuery(KnowledgeDataSourceDO.class)
-                .eq(KnowledgeDataSourceDO::getKbId, kbId)
-                .orderByAsc(KnowledgeDataSourceDO::getCreateTime)).stream()
+        return sources.listByKbId(kbId).stream()
+                .sorted(java.util.Comparator.comparing(KnowledgeDataSourceDO::getCreateTime, java.util.Comparator.nullsLast(java.util.Comparator.naturalOrder())))
                 .map(source -> view(source, recentRuns(source.getId(), 1).stream().findFirst().orElse(null))).toList();
     }
 
@@ -53,14 +50,9 @@ public class KnowledgeDataSourceService {
         var source = find(kbId, id, true);
         requireIdle(id);
         apply(source, settings);
-        sources.update(Wrappers.lambdaUpdate(KnowledgeDataSourceDO.class)
-                .eq(KnowledgeDataSourceDO::getId, id)
-                .set(KnowledgeDataSourceDO::getName, source.getName())
-                .set(KnowledgeDataSourceDO::getKind, source.getKind())
-                .set(KnowledgeDataSourceDO::getAddresses, source.getAddresses())
-                .set(KnowledgeDataSourceDO::getIntervalMinutes, source.getIntervalMinutes())
-                .set(KnowledgeDataSourceDO::getPaused, source.getPaused())
-                .set(KnowledgeDataSourceDO::getNextSyncAt, source.getNextSyncAt()));
+        sources.updateSettings(
+                kbId, id, source.getName(), source.getKind(), source.getAddresses(),
+                source.getIntervalMinutes(), source.getPaused(), source.getNextSyncAt());
     }
 
     @Transactional
@@ -85,8 +77,7 @@ public class KnowledgeDataSourceService {
 
     @Transactional
     public boolean queueScheduled(String id) {
-        var source = sources.selectOne(Wrappers.lambdaQuery(KnowledgeDataSourceDO.class)
-                .eq(KnowledgeDataSourceDO::getId, id).last("FOR UPDATE"));
+        var source = sources.selectByIdForUpdate(id);
         var now = OffsetDateTime.now(ZoneOffset.UTC);
         if (source == null || source.getPaused() || source.getNextSyncAt() == null
                 || source.getNextSyncAt().isAfter(now) || active(id)) return false;
@@ -104,33 +95,19 @@ public class KnowledgeDataSourceService {
                        Set<String> discovered) {
         var run = runs.selectById(id);
         if (run == null) return;
-        var source = sources.selectOne(Wrappers.lambdaQuery(KnowledgeDataSourceDO.class)
-                .eq(KnowledgeDataSourceDO::getId, run.getSourceId()).last("FOR UPDATE"));
+        var source = sources.selectByIdForUpdate(run.getSourceId());
         if (source == null) return;
         var now = OffsetDateTime.now(ZoneOffset.UTC);
-        int finished = runs.update(Wrappers.lambdaUpdate(KnowledgeDataSourceRunDO.class)
-                .eq(KnowledgeDataSourceRunDO::getId, id).eq(KnowledgeDataSourceRunDO::getStatus, "running")
-                .set(KnowledgeDataSourceRunDO::getStatus, status)
-                .set(KnowledgeDataSourceRunDO::getFinishedAt, now)
-                .set(KnowledgeDataSourceRunDO::getImported, imported)
-                .set(KnowledgeDataSourceRunDO::getUpdated, updated)
-                .set(KnowledgeDataSourceRunDO::getSkipped, skipped)
-                .set(KnowledgeDataSourceRunDO::getFailed, failed)
-                .set(KnowledgeDataSourceRunDO::getMessage, message));
+        int finished = runs.finishRun(id, status, imported, updated, skipped, failed, message);
         if (finished == 1) {
             if ("success".equals(status) && discovered != null) reconciliation.reconcile(source, discovered, now);
-            sources.update(Wrappers.lambdaUpdate(KnowledgeDataSourceDO.class)
-                    .eq(KnowledgeDataSourceDO::getId, source.getId())
-                    .set(KnowledgeDataSourceDO::getNextSyncAt, nextSync(source, now)));
+            sources.updateNextSyncAt(source.getId(), nextSync(source, now));
         }
     }
 
     private KnowledgeDataSourceDO find(String kbId, String id, boolean lock) {
         requireKnowledgeBase(kbId);
-        var query = Wrappers.lambdaQuery(KnowledgeDataSourceDO.class)
-                .eq(KnowledgeDataSourceDO::getKbId, kbId).eq(KnowledgeDataSourceDO::getId, id);
-        if (lock) query.last("FOR UPDATE");
-        var source = sources.selectOne(query);
+        var source = lock ? sources.findByKbAndIdForUpdate(kbId, id) : sources.findByKbAndId(kbId, id);
         if (source == null) throw new ClientException("数据源不存在");
         return source;
     }
@@ -142,9 +119,7 @@ public class KnowledgeDataSourceService {
     }
 
     private boolean active(String id) {
-        return runs.exists(Wrappers.lambdaQuery(KnowledgeDataSourceRunDO.class)
-                .eq(KnowledgeDataSourceRunDO::getSourceId, id)
-                .in(KnowledgeDataSourceRunDO::getStatus, "queued", "running"));
+        return runs.existsActiveBySource(id);
     }
 
     private void requireIdle(String id) {
@@ -152,9 +127,7 @@ public class KnowledgeDataSourceService {
     }
 
     private List<KnowledgeDataSourceRunDO> recentRuns(String id, int size) {
-        return runs.selectPage(new Page<>(1, size, false), Wrappers.lambdaQuery(KnowledgeDataSourceRunDO.class)
-                .eq(KnowledgeDataSourceRunDO::getSourceId, id)
-                .orderByDesc(KnowledgeDataSourceRunDO::getCreateTime, KnowledgeDataSourceRunDO::getId)).getRecords();
+        return runs.listRecentBySource(id, size);
     }
 
     private KnowledgeDataSourceRunDO enqueue(String id, String trigger) {

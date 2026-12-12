@@ -1,3 +1,4 @@
+import type { PageResult } from "@/types/pagination";
 import { api } from "./api";
 
 export interface KnowledgeBase {
@@ -102,14 +103,6 @@ export interface KnowledgeDocumentChunkLog {
   createTime?: string | null;
 }
 
-export interface PageResult<T> {
-  records: T[];
-  total: number;
-  size: number;
-  current: number;
-  pages: number;
-}
-
 export interface DocumentScheduleExecution {
   id: string;
   status: string;
@@ -124,14 +117,6 @@ export interface DocumentProcessingTask {
   status: string;
   attempts: number;
   errorMessage?: string | null;
-}
-
-export interface KnowledgeBaseUpdatePayload {
-  vectorEnabled?: boolean;
-  keywordEnabled?: boolean;
-  enrichmentConfig?: string;
-  name?: string;
-  embeddingModel?: string;
 }
 
 export interface KnowledgeDocumentPageParams {
@@ -170,20 +155,6 @@ export const getChunkStrategies = async (): Promise<ChunkStrategyOption[]> => {
   return api.get<ChunkStrategyOption[], ChunkStrategyOption[]>("/knowledge-base/chunk-strategies");
 };
 
-export const getKnowledgeBases = async (
-  current = 1,
-  size = 200,
-  name?: string
-): Promise<KnowledgeBase[]> => {
-  const page = await api.get<PageResult<KnowledgeBase>, PageResult<KnowledgeBase>>(
-    "/knowledge-base",
-    {
-      params: { current, size, name: name || undefined }
-    }
-  );
-  return page?.records || [];
-};
-
 export const getKnowledgeBasesPage = async (
   current = 1,
   size = 10,
@@ -194,19 +165,21 @@ export const getKnowledgeBasesPage = async (
   });
 };
 
+export const getKnowledgeBases = async (
+  current = 1,
+  size = 200,
+  name?: string
+): Promise<KnowledgeBase[]> => {
+  const page = await getKnowledgeBasesPage(current, size, name);
+  return page?.records ?? [];
+};
+
 export const getKnowledgeBase = async (id: string): Promise<KnowledgeBase> => {
   return api.get<KnowledgeBase, KnowledgeBase>(`/knowledge-base/${id}`);
 };
 
 export const createKnowledgeBase = async (data: Partial<KnowledgeBase>): Promise<string> => {
   return api.post<string, string>("/knowledge-base", data);
-};
-
-export const updateKnowledgeBase = async (
-  id: string,
-  data: KnowledgeBaseUpdatePayload
-): Promise<void> => {
-  await api.put(`/knowledge-base/${id}`, data);
 };
 
 export const renameKnowledgeBase = async (id: string, name: string): Promise<void> => {
@@ -248,14 +221,6 @@ export const searchKnowledgeDocuments = async (
       }
     }
   );
-};
-
-export const getDocuments = async (
-  kbId: string,
-  params: KnowledgeDocumentPageParams = {}
-): Promise<KnowledgeDocument[]> => {
-  const page = await getDocumentsPage(kbId, params);
-  return page.records || [];
 };
 
 export const uploadDocument = async (
@@ -344,14 +309,6 @@ export const getChunksPage = async (
       }
     }
   );
-};
-
-export const getChunks = async (
-  docId: string,
-  params: KnowledgeChunkPageParams = {}
-): Promise<KnowledgeChunk[]> => {
-  const page = await getChunksPage(docId, params);
-  return page.records || [];
 };
 
 export const createChunk = async (

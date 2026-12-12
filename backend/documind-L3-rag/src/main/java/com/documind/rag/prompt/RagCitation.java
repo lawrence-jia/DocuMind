@@ -6,7 +6,7 @@ import java.util.Map;
 
 /**
  * 来源快照与实际送入 Prompt 的正文一一对应。
- * sourceType 为 vector / keyword / graph（旧快照可缺省）；graph 的 chunkId、distance 必须为空，
+ * sourceType 为 vector / keyword（兼容历史快照缺省或旧类型）；
  * evidenceId 是独立证据标识而非可下载文件授权或业务块主键。
  */
 public record RagCitation(int index, String kbId, String docId, String chunkId, String snippet, Double distance,

@@ -2,12 +2,10 @@ package com.documind.kb.service.impl;
 
 import cn.hutool.core.util.IdUtil;
 
-import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.documind.foundation.exceptions.ClientException;
 import com.documind.kb.config.KnowledgeScheduleProperties;
 import com.documind.kb.dao.entity.KnowledgeDocumentChunkLogDO;
 import com.documind.kb.dao.entity.KnowledgeDocumentDO;
-import com.documind.kb.dao.entity.KnowledgeDocumentScheduleDO;
 import com.documind.kb.dao.mapper.KnowledgeDocumentChunkLogMapper;
 import com.documind.kb.dao.mapper.KnowledgeDocumentMapper;
 import com.documind.kb.dao.mapper.KnowledgeDocumentScheduleMapper;
@@ -39,12 +37,6 @@ public class KnowledgeDocumentTaskService {
     private final com.documind.kb.schedule.ScheduleStateManager scheduleStates;
     private final com.documind.kb.ingestion.IngestionStages stages;
 
-    public KnowledgeDocumentChunkEvent prepare(String docId, String operator) {
-        KnowledgeDocumentDO document = documentMapper.selectById(docId);
-        if (document == null) throw new ClientException("文档不存在");
-        return prepare(document, operator);
-    }
-
     public KnowledgeDocumentChunkEvent prepare(KnowledgeDocumentDO document, String operator) {
         return KnowledgeDocumentChunkEvent.builder()
                 .docId(document.getId())
@@ -67,13 +59,7 @@ public class KnowledgeDocumentTaskService {
         if (("running".equals(document.getStatus()) || "finalizing".equals(document.getStatus())))
             throw new ClientException("文档正在分块处理中");
         // 与模型切换共用知识库锁；开始任务后不能再切换模型。
-        if (knowledgeBaseMapper.selectOne(
-                        Wrappers.lambdaQuery(com.documind.kb.dao.entity.KnowledgeBaseDO.class)
-                                .eq(
-                                        com.documind.kb.dao.entity.KnowledgeBaseDO::getId,
-                                        document.getKbId())
-                                .last("FOR UPDATE"))
-                == null) {
+        if (knowledgeBaseMapper.lockById(document.getKbId()) == null) {
             throw new ClientException("知识库不存在");
         }
         if (!Objects.equals(event.getKbId(), document.getKbId())
@@ -91,7 +77,6 @@ public class KnowledgeDocumentTaskService {
                         .taskVersion(event.getTaskVersion())
                         .status("pending")
                         .reprocessStage(event.getReprocessStage())
-                        .processMode(document.getProcessMode())
                         .chunkStrategy(document.getChunkStrategy())
                         .chunkCount(0)
                         .startTime(now)
@@ -109,16 +94,8 @@ public class KnowledgeDocumentTaskService {
         if (refresh != null && refresh.getDeadline().before(task.getDeadline()))
             task.setDeadline(refresh.getDeadline());
         taskMapper.insert(task);
-        documentMapper.update(
-                Wrappers.lambdaUpdate(KnowledgeDocumentDO.class)
-                        .eq(KnowledgeDocumentDO::getId, document.getId())
-                        .set(KnowledgeDocumentDO::getChunkTaskId, task.getId())
-                        .set(KnowledgeDocumentDO::getChunkVersion, task.getTaskVersion())
-                        .set(KnowledgeDocumentDO::getStatus, "running")
-                        .set(KnowledgeDocumentDO::getProcessingStage, "queued")
-                        .set(KnowledgeDocumentDO::getPendingSubtasksCount, 0)
-                        .set(KnowledgeDocumentDO::getUpdatedBy, event.getOperator())
-                        .set(KnowledgeDocumentDO::getUpdateTime, now));
+        documentMapper.acceptChunkTask(
+                document.getId(), task.getId(), task.getTaskVersion(), event.getOperator(), now);
     }
 
     /** 重复消息、终态或过期任务直接跳过，只有第一个消费者能领取。 */
@@ -210,28 +187,7 @@ public class KnowledgeDocumentTaskService {
     }
 
     private void saveProgress(KnowledgeDocumentChunkLogDO progress) {
-        taskMapper.update(
-                Wrappers.lambdaUpdate(KnowledgeDocumentChunkLogDO.class)
-                        .eq(KnowledgeDocumentChunkLogDO::getId, progress.getId())
-                        .set(KnowledgeDocumentChunkLogDO::getStage, progress.getStage())
-                        .set(KnowledgeDocumentChunkLogDO::getChunkCount, progress.getChunkCount())
-                        .set(
-                                progress.getChunkingDiagnostics() != null,
-                                KnowledgeDocumentChunkLogDO::getChunkingDiagnostics,
-                                progress.getChunkingDiagnostics(),
-                                "typeHandler=com.documind.foundation.database.JsonbTypeHandler")
-                        .set(
-                                KnowledgeDocumentChunkLogDO::getExtractDuration,
-                                progress.getExtractDuration())
-                        .set(
-                                KnowledgeDocumentChunkLogDO::getChunkDuration,
-                                progress.getChunkDuration())
-                        .set(
-                                KnowledgeDocumentChunkLogDO::getEmbedDuration,
-                                progress.getEmbedDuration())
-                        .set(
-                                KnowledgeDocumentChunkLogDO::getPersistDuration,
-                                progress.getPersistDuration()));
+        taskMapper.updateProgress(progress);
     }
 
     public void cancel(String docId, String reason) {
@@ -251,13 +207,7 @@ public class KnowledgeDocumentTaskService {
 
     /** 条件在持有文档锁后重新判断，不能按先前查出的 docId 批量重置一轮新任务。 */
     public int recoverExpired() {
-        List<KnowledgeDocumentChunkLogDO> candidates =
-                taskMapper.selectList(
-                        Wrappers.lambdaQuery(KnowledgeDocumentChunkLogDO.class)
-                                .in(KnowledgeDocumentChunkLogDO::getStatus, "pending", "running")
-                                .le(KnowledgeDocumentChunkLogDO::getDeadline, new Date())
-                                .orderByAsc(KnowledgeDocumentChunkLogDO::getDocId)
-                                .last("LIMIT 200"));
+        List<KnowledgeDocumentChunkLogDO> candidates = taskMapper.listExpiredActive(new Date(), 200);
         int recovered = 0;
         for (var candidate : candidates) {
             var document = lockDocument(candidate.getDocId());
@@ -275,10 +225,7 @@ public class KnowledgeDocumentTaskService {
         requireRunning(task);
         if (task.getScheduleId() != null && !Boolean.TRUE.equals(task.getSourcePublished()))
             scheduleStates.publishSuccess(task, prepared.getFileUrl());
-        taskMapper.update(
-                Wrappers.lambdaUpdate(KnowledgeDocumentChunkLogDO.class)
-                        .eq(KnowledgeDocumentChunkLogDO::getId, task.getId())
-                        .set(KnowledgeDocumentChunkLogDO::getSourcePublished, true));
+        taskMapper.markSourcePublished(task.getId());
         task.setSourcePublished(true);
     }
 
@@ -294,27 +241,16 @@ public class KnowledgeDocumentTaskService {
             String reason) {
         Date end = new Date();
         stages.stopAttempt(task, state, reason);
-        taskMapper.update(
-                Wrappers.lambdaUpdate(KnowledgeDocumentChunkLogDO.class)
-                        .eq(KnowledgeDocumentChunkLogDO::getId, task.getId())
-                        .set(KnowledgeDocumentChunkLogDO::getStatus, state)
-                        .set(
-                                KnowledgeDocumentChunkLogDO::getErrorMessage,
-                                com.documind.kb.schedule.KnowledgeLogSanitizer.sanitize(reason))
-                        .set(KnowledgeDocumentChunkLogDO::getEndTime, end)
-                        .set(
-                                KnowledgeDocumentChunkLogDO::getTotalDuration,
-                                end.getTime() - task.getStartTime().getTime()));
+        taskMapper.markStopped(
+                task.getId(),
+                state,
+                com.documind.kb.schedule.KnowledgeLogSanitizer.sanitize(reason),
+                end,
+                end.getTime() - task.getStartTime().getTime());
         if (task.getScheduleId() != null && !Boolean.TRUE.equals(task.getSourcePublished()))
             scheduleStates.taskFailed(task, reason);
         if (current(document, task)) {
-            documentMapper.update(
-                    Wrappers.lambdaUpdate(KnowledgeDocumentDO.class)
-                            .eq(KnowledgeDocumentDO::getId, document.getId())
-                            .set(KnowledgeDocumentDO::getStatus, state)
-                            .set(KnowledgeDocumentDO::getPendingSubtasksCount, 0)
-                            .set(KnowledgeDocumentDO::getProcessingStage, state)
-                            .set(KnowledgeDocumentDO::getUpdateTime, end));
+            documentMapper.markChunkTaskStopped(document.getId(), state, end);
         }
     }
 
@@ -333,18 +269,11 @@ public class KnowledgeDocumentTaskService {
     }
 
     private KnowledgeDocumentDO lockDocument(String docId) {
-        return documentMapper.selectOne(
-                Wrappers.lambdaQuery(KnowledgeDocumentDO.class)
-                        .eq(KnowledgeDocumentDO::getId, docId)
-                        .last("FOR UPDATE"));
+        return documentMapper.selectByIdForUpdate(docId);
     }
 
     private void requireSchedule(String id, String token) {
-        var schedule =
-                scheduleMapper.selectOne(
-                        Wrappers.lambdaQuery(KnowledgeDocumentScheduleDO.class)
-                                .eq(KnowledgeDocumentScheduleDO::getId, id)
-                                .last("FOR UPDATE"));
+        var schedule = scheduleMapper.selectByIdForUpdate(id);
         if (schedule == null
                 || !Integer.valueOf(1).equals(schedule.getEnabled())
                 || !Objects.equals(schedule.getLockOwner(), token)

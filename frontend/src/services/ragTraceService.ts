@@ -1,3 +1,4 @@
+import type { PageResult } from "@/types/pagination";
 import { api } from "@/services/api";
 
 export interface RagTraceRun {
@@ -38,14 +39,6 @@ export interface RagTraceNode {
 export interface RagTraceDetail {
   run: RagTraceRun;
   nodes: RagTraceNode[];
-}
-
-export interface PageResult<T> {
-  records: T[];
-  total: number;
-  size: number;
-  current: number;
-  pages: number;
 }
 
 export interface RagTraceRunQuery {

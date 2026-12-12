@@ -30,11 +30,8 @@ public class KnowledgeDocumentUpdateRequest {
     private String parserEngine;
     private String parserConfig;
 
-    /** 旧客户端可省略此字段或传入 chunk。 */
-    private String processMode;
-
     /**
-     * 分块策略，如 fixed_size、structure_aware
+     * 分块策略，如 auto、heading、heuristic 或 recursive
      */
     private String chunkStrategy;
 

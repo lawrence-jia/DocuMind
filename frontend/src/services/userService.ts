@@ -1,3 +1,4 @@
+import type { PageResult } from "@/types/pagination";
 import { api } from "@/services/api";
 import type { CurrentUser } from "@/types";
 import type { UserPreferences } from "@/types/preferences";
@@ -9,14 +10,6 @@ export interface UserItem {
   avatar?: string | null;
   createTime?: string | null;
   updateTime?: string | null;
-}
-
-export interface PageResult<T> {
-  records: T[];
-  total: number;
-  size: number;
-  current: number;
-  pages: number;
 }
 
 export interface UserCreatePayload {

@@ -2,7 +2,7 @@ package com.documind.identity.controller;
 
 
 import cn.dev33.satoken.stp.StpUtil;
-import com.baomidou.mybatisplus.core.metadata.IPage;
+import com.documind.foundation.database.PageResult;
 import com.documind.identity.controller.dto.ChangePasswordDTO;
 import com.documind.identity.controller.dto.UserCreateDTO;
 import com.documind.identity.controller.dto.UserPageDTO;
@@ -85,7 +85,7 @@ public class UserController {
      * @return 用户分页结果
      */
     @GetMapping("/users")
-    public Result<IPage<UserVO>> pageQuery(UserPageDTO requestParam) {
+    public Result<PageResult<UserVO>> pageQuery(UserPageDTO requestParam) {
         StpUtil.checkRole("admin");
         return Results.success(userService.pageQuery(requestParam));
     }

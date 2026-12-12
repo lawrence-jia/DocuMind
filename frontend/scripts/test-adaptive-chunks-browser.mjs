@@ -14,7 +14,7 @@ async function until(expression){const deadline=Date.now()+15000;while(Date.now(
 
 const tableHeader='| Item | Amount |\n| --- | --- |\n';const tableRow='| apples | 12345 |\n';const tableSource='# Manual\n\n'+tableHeader+tableRow;
 const config={chunkSize:512,overlapSize:80,tokenLimit:0,enableParentChild:true,parentChunkSize:4096,childChunkSize:384,separators:["\n\n","\n","。"],languages:[]};
-const doc={id:'doc',kbId:'kb',docName:'Adaptive manual.md',fileType:'md',fileSize:512,fileUrl:'source',enabled:1,status:'success',chunkStrategy:'auto',chunkConfig:JSON.stringify(config),processMode:'chunk',sourceType:'file',chunkCount:2,parserEngine:'simple',parserConfig:'{}'};
+const doc={id:'doc',kbId:'kb',docName:'Adaptive manual.md',fileType:'md',fileSize:512,fileUrl:'source',enabled:1,status:'success',chunkStrategy:'auto',chunkConfig:JSON.stringify(config),sourceType:'file',chunkCount:2,parserEngine:'simple',parserConfig:'{}'};
 const page=records=>({records,total:records.length,current:1,size:20,pages:1});let saved;let uploadBody;let previewCalls=0;
 async function intercept({requestId,request}) {
  requests.push(request);const path=new URL(request.url).pathname.replace('/api/documind','');let data;

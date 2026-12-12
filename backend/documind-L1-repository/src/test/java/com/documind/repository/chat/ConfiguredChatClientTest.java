@@ -116,7 +116,7 @@ class ConfiguredChatClientTest {
 
     @Test void configurationExampleBindsEnvironmentPlaceholdersWithoutCallingModel() throws Exception {
         var path = java.nio.file.Path.of(System.getProperty("basedir"))
-                .resolve("../documind-L5-app/src/main/resources/application-chat.example").normalize();
+                .resolve("../documind-L4-app/src/main/resources/application-chat.example").normalize();
         var source = new org.springframework.boot.env.YamlPropertySourceLoader()
                 .load("chat-example", new org.springframework.core.io.FileSystemResource(path)).get(0);
         new ApplicationContextRunner().withUserConfiguration(Wiring.class)

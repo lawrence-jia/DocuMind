@@ -2,11 +2,13 @@ package com.documind.kb.controller;
 
 import cn.dev33.satoken.stp.StpUtil;
 
-import com.baomidou.mybatisplus.core.metadata.IPage;
-import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import com.documind.doc.chunk.blockaware.AdaptiveSplitter;
+import com.documind.doc.chunk.blockaware.DocumentChunkingService;
+import com.documind.doc.parser.SourceIndex;
+import com.documind.foundation.database.PageResult;
 import com.documind.foundation.dto.Result;
 import com.documind.foundation.dto.Results;
-import com.documind.kb.controller.dto.KnowledgeDocumentGovernanceRequest;
+import com.documind.foundation.exceptions.ClientException;
 import com.documind.kb.controller.dto.KnowledgeDocumentPageRequest;
 import com.documind.kb.controller.dto.KnowledgeDocumentUpdateRequest;
 import com.documind.kb.controller.dto.KnowledgeDocumentUploadDTO;
@@ -28,6 +30,7 @@ import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Function;
 
 /**
  * 知识库文档管理控制器
@@ -43,18 +46,16 @@ public class KnowledgeDocumentController {
     private final com.documind.kb.dao.mapper.KnowledgeDocumentScheduleExecMapper scheduleExecutions;
     private final com.documind.kb.dao.mapper.KnowledgeDocumentMapper documents;
     private final com.documind.kb.service.impl.KnowledgeDocumentExtractionService extractions;
+    private final DocumentChunkingService chunking;
 
     /** 仅返回管理诊断字段，不暴露租约令牌和文件对象键。 */
     @GetMapping("/knowledge-base/docs/{docId}/schedule-executions")
-    public Result<IPage<ScheduleExecutionView>> scheduleExecutions(@PathVariable String docId,
+    public Result<PageResult<ScheduleExecutionView>> scheduleExecutions(@PathVariable String docId,
             @RequestParam(defaultValue="1") long current,@RequestParam(defaultValue="20") long size) {
         cn.dev33.satoken.stp.StpUtil.checkRole("admin");
         documentService.get(docId);
-        var page = scheduleExecutions.selectPage(new Page<>(Math.max(1,current),Math.max(1,Math.min(size,100))),
-                new com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper<com.documind.kb.dao.entity.KnowledgeDocumentScheduleExecDO>()
-                    .eq(com.documind.kb.dao.entity.KnowledgeDocumentScheduleExecDO::getDocId,docId)
-                    .orderByDesc(com.documind.kb.dao.entity.KnowledgeDocumentScheduleExecDO::getStartTime));
-        return Results.success(page.convert(row -> new ScheduleExecutionView(row.getId(),row.getStatus(),
+        var page = scheduleExecutions.findPageByDocId(docId, Math.max(1, current), Math.max(1, Math.min(size, 100)));
+        return Results.success(page.map(row -> new ScheduleExecutionView(row.getId(),row.getStatus(),
                 com.documind.kb.schedule.KnowledgeLogSanitizer.sanitize(row.getMessage()),row.getStartTime(),row.getEndTime())));
     }
     public record ScheduleExecutionView(String id,String status,String message,java.util.Date startTime,java.util.Date endTime) { }
@@ -114,20 +115,6 @@ public class KnowledgeDocumentController {
         return Results.success();
     }
 
-    @GetMapping("/knowledge-base/{kbId}/docs/stale")
-    public Result<java.util.List<KnowledgeDocumentService.StaleDocument>> staleDocuments(
-            @PathVariable String kbId, @RequestParam(required = false) String stage) {
-        StpUtil.checkRole("admin");
-        return Results.success(documentService.staleDocuments(kbId, stage));
-    }
-
-    @PostMapping("/knowledge-base/docs/{docId}/reprocess")
-    public Result<KnowledgeDocumentService.ReprocessTask> reprocess(
-            @PathVariable String docId, @RequestParam(required = false) String stage) {
-        StpUtil.checkRole("admin");
-        return Results.success(documentService.reprocess(docId, stage));
-    }
-
     /**
      * 删除文档
      */
@@ -155,19 +142,12 @@ public class KnowledgeDocumentController {
         return Results.success();
     }
 
-    @PutMapping("/knowledge-base/docs/{docId}/governance")
-    public Result<Void> updateGovernance(@PathVariable String docId,
-                                        @RequestBody KnowledgeDocumentGovernanceRequest request) {
-        documentService.updateGovernance(docId, request);
-        return Results.success();
-    }
-
     /**
      * 分页查询知识库下的文档列表
      */
     @GetMapping("/knowledge-base/{kb-id}/docs")
-    public Result<IPage<KnowledgeDocumentVO>> page(@PathVariable("kb-id") String kbId,
-                                                   KnowledgeDocumentPageRequest requestParam) {
+    public Result<PageResult<KnowledgeDocumentVO>> page(@PathVariable("kb-id") String kbId,
+                                                        KnowledgeDocumentPageRequest requestParam) {
         return Results.success(documentService.page(kbId, requestParam));
     }
 
@@ -194,9 +174,11 @@ public class KnowledgeDocumentController {
      * 查询文档分块处理日志
      */
     @GetMapping("/knowledge-base/docs/{docId}/chunk-logs")
-    public Result<IPage<KnowledgeDocumentChunkLogVO>> getChunkLogs(@PathVariable String docId,
-                                                                   Page<KnowledgeDocumentChunkLogVO> page) {
-        return Results.success(documentService.getChunkLogs(docId, page));
+    public Result<PageResult<KnowledgeDocumentChunkLogVO>> getChunkLogs(
+            @PathVariable String docId,
+            @RequestParam(defaultValue = "1") long current,
+            @RequestParam(defaultValue = "10") long size) {
+        return Results.success(documentService.getChunkLogs(docId, current, size));
     }
 
     /**
@@ -207,19 +189,33 @@ public class KnowledgeDocumentController {
         return Results.success(documentService.preview(docId));
     }
 
-    public record ChunkPreviewRequest(String strategy,String config) {}
-    public record PreviewSlice(String content,int start,int end,String contextHeader,int parentIndex,String contextBody,java.util.List<java.util.Map<String,Object>> sourceLocators) {}
-    public record ChunkPreview(java.util.List<PreviewSlice> children,java.util.List<PreviewSlice> parents,int childCount,int parentCount,com.documind.doc.chunk.blockaware.AdaptiveSplitter.Diagnostics diagnostics) {}
+    public record ChunkPreviewRequest(String strategy, String config) {}
+
+    public record PreviewSlice(String content, int start, int end, String contextHeader, int parentIndex,
+                               String contextBody, List<Map<String, Object>> sourceLocators) {}
+
+    public record ChunkPreview(List<PreviewSlice> children, List<PreviewSlice> parents, int childCount,
+                               int parentCount, AdaptiveSplitter.Diagnostics diagnostics) {}
+
     @PostMapping("/knowledge-base/docs/{docId}/chunk-preview")
-    public Result<ChunkPreview> chunkPreview(@PathVariable String docId,@RequestBody(required=false) ChunkPreviewRequest request) {
-        documentService.get(docId);var document=documents.selectById(docId);
-        if(document==null)throw new com.documind.foundation.exceptions.ClientException("文档不存在");
-        var chunker=new com.documind.doc.chunk.blockaware.DocumentChunkingService(new com.fasterxml.jackson.databind.ObjectMapper());
-        var config=chunker.resolve(request==null || request.strategy()==null?document.getChunkStrategy():request.strategy(),request==null || request.config()==null?document.getChunkConfig():request.config());
-        var result=chunker.splitDocument(extractions.extract(document,false).document(),config.options());
-        var source=new com.documind.doc.parser.SourceIndex(result.document());
-        java.util.function.Function<com.documind.doc.chunk.blockaware.DocumentChunkingService.Slice,PreviewSlice> view=row->new PreviewSlice(row.content(),row.start(),row.end(),row.contextHeader(),row.parentIndex(),row.contextBody(),source.locators(row.start(),row.end()));
-        return Results.success(new ChunkPreview(result.slices().stream().limit(200).map(view).toList(),result.parents().stream().limit(200).map(view).toList(),result.slices().size(),result.parents().size(),result.diagnostics()));
+    public Result<ChunkPreview> chunkPreview(@PathVariable String docId,
+                                             @RequestBody(required = false) ChunkPreviewRequest request) {
+        documentService.get(docId);
+        var document = documents.selectById(docId);
+        if (document == null) throw new ClientException("文档不存在");
+
+        String strategy = request == null || request.strategy() == null ? document.getChunkStrategy() : request.strategy();
+        String config = request == null || request.config() == null ? document.getChunkConfig() : request.config();
+        var options = chunking.resolve(strategy, config).options();
+        var result = chunking.splitDocument(extractions.extract(document, false).document(), options);
+        var source = new SourceIndex(result.document());
+        Function<DocumentChunkingService.Slice, PreviewSlice> toPreview = slice -> new PreviewSlice(
+                slice.content(), slice.start(), slice.end(), slice.contextHeader(), slice.parentIndex(),
+                slice.contextBody(), source.locators(slice.start(), slice.end()));
+        return Results.success(new ChunkPreview(
+                result.slices().stream().limit(200).map(toPreview).toList(),
+                result.parents().stream().limit(200).map(toPreview).toList(),
+                result.slices().size(), result.parents().size(), result.diagnostics()));
     }
 
     /** Inspect extraction independently of chunking and embedding. */

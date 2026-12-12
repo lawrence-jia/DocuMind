@@ -91,11 +91,11 @@ public class SaTokenConfig implements WebMvcConfigurer {
             }
             StpUtil.checkLogin();
         })).addPathPatterns("/**")
-                .excludePathPatterns("/auth/**", "/error", "/health/live", "/r/*");
+                .excludePathPatterns("/auth/**", "/error", "/health/live");
 
         registry.addInterceptor(userContextInterceptor)
                 .addPathPatterns("/**")
-                .excludePathPatterns("/auth/**", "/error", "/health/live", "/r/*");
+                .excludePathPatterns("/auth/**", "/error", "/health/live");
     }
 
 

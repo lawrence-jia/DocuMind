@@ -1,32 +1,132 @@
 package com.documind.rag.dao.mapper;
 
-import com.baomidou.mybatisplus.core.mapper.BaseMapper;
+import com.documind.foundation.database.IdGenerator;
+import com.documind.foundation.database.JooqPgSupport;
+import com.documind.jooq.tables.records.TChatTaskRecord;
 import com.documind.rag.dao.entity.ChatTaskDO;
-import org.apache.ibatis.annotations.*;
+import lombok.RequiredArgsConstructor;
+import org.jooq.DSLContext;
+import org.jooq.impl.DSL;
+import org.springframework.stereotype.Repository;
+
+import java.time.LocalDateTime;
 import java.util.List;
 
-public interface ChatTaskMapper extends BaseMapper<ChatTaskDO> {
-    String TASK_COLUMNS = "id, user_id, conversation_id, request_id, request_fingerprint, kb_id, user_message_id, " +
-            "assistant_message_id, status, error_code, error_message, deadline_at, finished_at, create_time, update_time";
+import static com.documind.jooq.Tables.T_CHAT_TASK;
 
-    @Select("SELECT " + TASK_COLUMNS + " FROM t_chat_task WHERE user_id=#{userId} AND request_id=#{requestId}")
-    ChatTaskDO findRequest(@Param("userId") String userId, @Param("requestId") String requestId);
+@Repository
+@RequiredArgsConstructor
+public class ChatTaskMapper {
 
-    @Select("SELECT " + TASK_COLUMNS + " FROM t_chat_task WHERE user_id=#{userId} AND id=#{taskId}")
-    ChatTaskDO findOwned(@Param("userId") String userId, @Param("taskId") String taskId);
+    private final DSLContext dsl;
 
-    @Select("SELECT " + TASK_COLUMNS + " FROM t_chat_task WHERE status='RUNNING' AND deadline_at<=clock_timestamp() " +
-            "ORDER BY deadline_at, id LIMIT 200")
-    List<ChatTaskDO> expired();
+    public int insert(ChatTaskDO t) {
+        if (t.getId() == null) {
+            t.setId(IdGenerator.nextIdStr());
+        }
+        LocalDateTime now = LocalDateTime.now();
+        if (t.getCreateTime() == null) {
+            t.setCreateTime(JooqPgSupport.toDate(now));
+        }
+        if (t.getUpdateTime() == null) {
+            t.setUpdateTime(JooqPgSupport.toDate(now));
+        }
+        return dsl.insertInto(T_CHAT_TASK)
+                .set(T_CHAT_TASK.ID, t.getId())
+                .set(T_CHAT_TASK.USER_ID, t.getUserId())
+                .set(T_CHAT_TASK.CONVERSATION_ID, t.getConversationId())
+                .set(T_CHAT_TASK.REQUEST_ID, t.getRequestId())
+                .set(T_CHAT_TASK.REQUEST_FINGERPRINT, t.getRequestFingerprint())
+                .set(T_CHAT_TASK.KB_ID, t.getKbId())
+                .set(T_CHAT_TASK.USER_MESSAGE_ID, t.getUserMessageId())
+                .set(T_CHAT_TASK.ASSISTANT_MESSAGE_ID, t.getAssistantMessageId())
+                .set(T_CHAT_TASK.STATUS, t.getStatus())
+                .set(T_CHAT_TASK.ERROR_CODE, t.getErrorCode())
+                .set(T_CHAT_TASK.ERROR_MESSAGE, t.getErrorMessage())
+                .set(T_CHAT_TASK.DEADLINE_AT, JooqPgSupport.toLocalDateTime(t.getDeadlineAt()))
+                .set(T_CHAT_TASK.FINISHED_AT, JooqPgSupport.toLocalDateTime(t.getFinishedAt()))
+                .set(T_CHAT_TASK.CREATE_TIME, JooqPgSupport.toLocalDateTime(t.getCreateTime()))
+                .set(T_CHAT_TASK.UPDATE_TIME, JooqPgSupport.toLocalDateTime(t.getUpdateTime()))
+                .execute();
+    }
 
-    @Update("UPDATE t_chat_task SET status=#{status}, error_code=#{errorCode}, error_message=#{errorMessage}, " +
-            "finished_at=clock_timestamp(), update_time=clock_timestamp() " +
-            "WHERE id=#{id} AND user_id=#{userId} AND status='RUNNING' " +
-            "AND (#{status}<>'SUCCESS' OR deadline_at>clock_timestamp())")
-    int finish(ChatTaskDO task);
+    public ChatTaskDO findRequest(String userId, String requestId) {
+        return dsl.selectFrom(T_CHAT_TASK)
+                .where(T_CHAT_TASK.USER_ID.eq(userId))
+                .and(T_CHAT_TASK.REQUEST_ID.eq(requestId))
+                .fetchOne(this::toDO);
+    }
 
-    @Update("UPDATE t_chat_task SET status='CANCELLED', error_code='CONVERSATION_DELETED', " +
-            "error_message='会话已删除', finished_at=clock_timestamp(), update_time=clock_timestamp() " +
-            "WHERE user_id=#{userId} AND conversation_id=#{conversationId} AND status='RUNNING'")
-    int cancelConversation(@Param("userId") String userId, @Param("conversationId") String conversationId);
+    public ChatTaskDO findOwned(String userId, String taskId) {
+        return dsl.selectFrom(T_CHAT_TASK)
+                .where(T_CHAT_TASK.USER_ID.eq(userId))
+                .and(T_CHAT_TASK.ID.eq(taskId))
+                .fetchOne(this::toDO);
+    }
+
+    public ChatTaskDO findByAssistantMessage(String assistantMessageId, String userId) {
+        return dsl.selectFrom(T_CHAT_TASK)
+                .where(T_CHAT_TASK.ASSISTANT_MESSAGE_ID.eq(assistantMessageId))
+                .and(T_CHAT_TASK.USER_ID.eq(userId))
+                .fetchOne(this::toDO);
+    }
+
+    public List<ChatTaskDO> expired() {
+        return dsl.selectFrom(T_CHAT_TASK)
+                .where(T_CHAT_TASK.STATUS.eq("RUNNING"))
+                .and(DSL.condition("{0} <= clock_timestamp()", T_CHAT_TASK.DEADLINE_AT))
+                .orderBy(T_CHAT_TASK.DEADLINE_AT, T_CHAT_TASK.ID)
+                .limit(200)
+                .fetch(this::toDO);
+    }
+
+    public int finish(ChatTaskDO task) {
+        var clockNow = DSL.field("clock_timestamp()", LocalDateTime.class);
+        return dsl.update(T_CHAT_TASK)
+                .set(T_CHAT_TASK.STATUS, task.getStatus())
+                .set(T_CHAT_TASK.ERROR_CODE, task.getErrorCode())
+                .set(T_CHAT_TASK.ERROR_MESSAGE, task.getErrorMessage())
+                .set(T_CHAT_TASK.FINISHED_AT, clockNow)
+                .set(T_CHAT_TASK.UPDATE_TIME, clockNow)
+                .where(T_CHAT_TASK.ID.eq(task.getId()))
+                .and(T_CHAT_TASK.USER_ID.eq(task.getUserId()))
+                .and(T_CHAT_TASK.STATUS.eq("RUNNING"))
+                .and(DSL.val(task.getStatus()).ne("SUCCESS")
+                        .or(DSL.condition("{0} > clock_timestamp()", T_CHAT_TASK.DEADLINE_AT)))
+                .execute();
+    }
+
+    public int cancelConversation(String userId, String conversationId) {
+        var clockNow = DSL.field("clock_timestamp()", LocalDateTime.class);
+        return dsl.update(T_CHAT_TASK)
+                .set(T_CHAT_TASK.STATUS, "CANCELLED")
+                .set(T_CHAT_TASK.ERROR_CODE, "CONVERSATION_DELETED")
+                .set(T_CHAT_TASK.ERROR_MESSAGE, "会话已删除")
+                .set(T_CHAT_TASK.FINISHED_AT, clockNow)
+                .set(T_CHAT_TASK.UPDATE_TIME, clockNow)
+                .where(T_CHAT_TASK.USER_ID.eq(userId))
+                .and(T_CHAT_TASK.CONVERSATION_ID.eq(conversationId))
+                .and(T_CHAT_TASK.STATUS.eq("RUNNING"))
+                .execute();
+    }
+
+    private ChatTaskDO toDO(TChatTaskRecord r) {
+        ChatTaskDO d = new ChatTaskDO();
+        d.setId(r.getId());
+        d.setUserId(r.getUserId());
+        d.setConversationId(r.getConversationId());
+        d.setRequestId(r.getRequestId());
+        d.setRequestFingerprint(r.getRequestFingerprint());
+        d.setKbId(r.getKbId());
+        d.setUserMessageId(r.getUserMessageId());
+        d.setAssistantMessageId(r.getAssistantMessageId());
+        d.setStatus(r.getStatus());
+        d.setErrorCode(r.getErrorCode());
+        d.setErrorMessage(r.getErrorMessage());
+        d.setDeadlineAt(JooqPgSupport.toDate(r.getDeadlineAt()));
+        d.setFinishedAt(JooqPgSupport.toDate(r.getFinishedAt()));
+        d.setCreateTime(JooqPgSupport.toDate(r.getCreateTime()));
+        d.setUpdateTime(JooqPgSupport.toDate(r.getUpdateTime()));
+        return d;
+    }
 }

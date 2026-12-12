@@ -1,8 +1,5 @@
 package com.documind.kb.datasource;
 
-import com.baomidou.mybatisplus.core.MybatisConfiguration;
-import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
-import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import com.documind.foundation.exceptions.ClientException;
 import com.documind.kb.dao.entity.KnowledgeBaseDO;
 import com.documind.kb.dao.entity.KnowledgeDataSourceDO;
@@ -19,8 +16,6 @@ import com.documind.kb.schedule.ScheduleLockManager;
 import com.documind.kb.schedule.ScheduleRefreshProcessor;
 import com.documind.kb.service.KnowledgeDocumentService;
 import com.documind.kb.service.impl.KnowledgeDocumentServiceImpl.DocumentGovernanceChanged;
-import org.apache.ibatis.builder.MapperBuilderAssistant;
-import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.springframework.context.ApplicationEventPublisher;
 
@@ -32,14 +27,6 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 class KnowledgeDataSourceWorkerTest {
-    @BeforeAll
-    static void initializeMappings() {
-        var assistant = new MapperBuilderAssistant(new MybatisConfiguration(), "");
-        TableInfoHelper.initTableInfo(assistant, KnowledgeDataSourceRunDO.class);
-        TableInfoHelper.initTableInfo(assistant, KnowledgeDataSourceDO.class);
-        TableInfoHelper.initTableInfo(assistant, KnowledgeDocumentDO.class);
-    }
-
     @Test
     void sourceImportsNewDocumentsAndRefreshesExistingOnesAfterIndividualFailures() {
         var service = mock(KnowledgeDataSourceService.class);
@@ -67,16 +54,16 @@ class KnowledgeDataSourceWorkerTest {
                 .lifecycleStatus("active").missingSince(OffsetDateTime.now().minusDays(2)).build();
         var schedule = KnowledgeDocumentScheduleDO.builder().id("refresh").build();
         var lease = new ScheduleLockLease("refresh", "owner");
-        when(runs.update(any())).thenReturn(1);
+        when(runs.claimQueued(any(), any())).thenReturn(1);
         when(sources.selectById("source")).thenReturn(source);
         when(knowledgeBases.selectById("kb")).thenReturn(KnowledgeBaseDO.builder().id("kb").initStatus("ready").build());
         when(links.fetch("feed", "https://example.org/feed")).thenReturn(List.of(
                 "https://example.org/new", "https://example.org/missing",
                 "https://example.org/changed", "https://example.org/unchanged"));
-        when(documents.selectOne(any())).thenReturn(null, null, doc, doc);
+        when(documents.findByDataSourceAndLocation(eq("source"), anyString())).thenReturn(null, null, doc, doc);
         doThrow(new ClientException("HTTP 404")).when(ingestion).importFromDataSource("kb", "source",
                 "https://example.org/missing");
-        when(schedules.selectOne(any())).thenReturn(schedule);
+        when(schedules.findByDocId("existing")).thenReturn(schedule);
         when(locks.tryAcquire(eq("refresh"), any())).thenReturn(lease);
         when(refreshes.process(lease)).thenReturn(new ScheduleRefreshProcessor.Result(true, null),
                 new ScheduleRefreshProcessor.Result(false, null));
@@ -117,30 +104,28 @@ class KnowledgeDataSourceWorkerTest {
         var doc = KnowledgeDocumentDO.builder().id("doc").sourceLocation(address).lifecycleStatus("active")
                 .enabled(1).status("running").build();
         when(sources.selectById("source")).thenReturn(source);
-        when(sources.selectOne(any())).thenReturn(source);
-        when(runs.update(any())).thenReturn(1);
+        when(sources.selectByIdForUpdate("source")).thenReturn(source);
+        when(runs.claimQueued(any(), any())).thenReturn(1);
+        when(runs.finishRun(any(), any(), anyInt(), anyInt(), anyInt(), anyInt(), any())).thenReturn(1);
         when(runs.selectById("run")).thenReturn(run);
         when(bases.selectById("kb")).thenReturn(KnowledgeBaseDO.builder().initStatus("ready")
                 .collectionName("space").build());
-        when(docs.selectList(any())).thenReturn(List.of(doc));
-        when(docs.selectOne(any())).thenReturn(doc);
+        when(docs.listForReconcileForUpdate(any(), any(), anyBoolean(), anyBoolean(), anySet())).thenReturn(List.of(doc));
+        when(docs.findByDataSourceAndLocation(any(), any())).thenReturn(doc);
         when(links.fetch("urls", address)).thenReturn(List.of(), List.of(), List.of(address), List.of())
                 .thenThrow(new ClientException("订阅源暂不可用")).thenReturn(List.of());
         doAnswer(call -> {
-            LambdaUpdateWrapper<KnowledgeDocumentDO> update = call.getArgument(0);
-            var values = update.getParamNameValuePairs();
-            if (update.getSqlSet().contains("missing_since="))
-                doc.setMissingSince(values.values().stream().filter(OffsetDateTime.class::isInstance)
-                        .map(OffsetDateTime.class::cast).findFirst().orElse(null));
-            if (update.getSqlSet().contains("lifecycle_status=")) doc.setLifecycleStatus("archived");
+            doc.setMissingSince(call.getArgument(1));
+            String nextLifecycle = call.getArgument(3);
+            if (nextLifecycle != null) doc.setLifecycleStatus(nextLifecycle);
             return 1;
-        }).when(docs).update(any());
+        }).when(docs).updateReconcileState(eq("doc"), any(), any(), any(), any());
 
         worker.execute(run);
         assertNotNull(doc.getMissingSince());
         assertEquals("active", doc.getLifecycleStatus());
         worker.execute(run);
-        verify(docs, times(1)).update(any());
+        verify(docs, times(1)).updateReconcileState(eq("doc"), any(), any(), any(), any());
         verifyNoInteractions(events);
 
         worker.execute(run);
@@ -169,25 +154,19 @@ class KnowledgeDataSourceWorkerTest {
         source.setKind("feed");
         var row = KnowledgeDocumentDO.builder().id("doc").lifecycleStatus("active")
                 .sourceLocation("https://example.org/old").build();
-        when(docs.selectList(any())).thenReturn(List.of(row));
+        when(docs.listForReconcileForUpdate(any(), any(), anyBoolean(), anyBoolean(), anySet())).thenReturn(List.of(row));
         when(bases.selectById("kb")).thenReturn(KnowledgeBaseDO.builder().collectionName("space").build());
 
         reconciliation.reconcile(source, Set.of(), now.minusDays(2));
-        verify(docs, never()).update(any());
+        verify(docs, never()).updateReconcileState(any(), any(), any(), any(), any());
 
         row.setMissingSince(now.minusDays(2));
         reconciliation.reconcile(source, Set.of(), now);
-        var update = org.mockito.ArgumentCaptor.<LambdaUpdateWrapper<KnowledgeDocumentDO>>captor();
-        verify(docs).update(update.capture());
-        assertTrue(update.getValue().getSqlSet().contains("missing_since="));
-        assertTrue(update.getValue().getParamNameValuePairs().containsValue(null));
-        assertFalse(update.getValue().getSqlSet().contains("lifecycle_status="));
+        verify(docs).updateReconcileState(eq("doc"), isNull(), any(), isNull(), isNull());
         verifyNoInteractions(events);
 
         reconciliation.withdraw(source, now);
-        verify(docs, times(2)).update(update.capture());
-        assertTrue(update.getValue().getSqlSet().contains("lifecycle_status="));
-        assertTrue(update.getValue().getParamNameValuePairs().containsValue("archived"));
+        verify(docs).updateReconcileState(eq("doc"), any(), any(), eq("archived"), eq("system"));
         verify(events).publishEvent(new DocumentGovernanceChanged("space"));
     }
 
@@ -205,16 +184,12 @@ class KnowledgeDataSourceWorkerTest {
         String address = "https://example.org/returning";
         var row = KnowledgeDocumentDO.builder().id("doc").lifecycleStatus("archived").updatedBy("system")
                 .sourceLocation(address).missingSince(now.minusDays(2)).build();
-        when(docs.selectList(any())).thenReturn(List.of(row));
+        when(docs.listForReconcileForUpdate(any(), any(), anyBoolean(), anyBoolean(), anySet())).thenReturn(List.of(row));
         when(bases.selectById("kb")).thenReturn(KnowledgeBaseDO.builder().collectionName("space").build());
 
         reconciliation.reconcile(source, Set.of(address), now);
 
-        var update = org.mockito.ArgumentCaptor.<LambdaUpdateWrapper<KnowledgeDocumentDO>>captor();
-        verify(docs).update(update.capture());
-        assertTrue(update.getValue().getSqlSet().contains("lifecycle_status="));
-        assertTrue(update.getValue().getParamNameValuePairs().containsValue("active"));
-        assertTrue(update.getValue().getParamNameValuePairs().containsValue(null));
+        verify(docs).updateReconcileState(eq("doc"), isNull(), any(), eq("active"), isNull());
         verify(events).publishEvent(new DocumentGovernanceChanged("space"));
     }
 }

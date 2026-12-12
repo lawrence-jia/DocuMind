@@ -1,6 +1,6 @@
 package com.documind.kb.service;
 
-import com.baomidou.mybatisplus.core.metadata.IPage;
+import com.documind.foundation.database.PageResult;
 import com.documind.kb.controller.dto.KnowledgeBaseCreateDTO;
 import com.documind.kb.controller.dto.KnowledgeBasePageDTO;
 import com.documind.kb.controller.dto.KnowledgeBaseUpdateDTO;
@@ -15,5 +15,5 @@ public interface KnowledgeBaseService {
 
     KnowledgeBaseVO queryById(String kbId);
 
-    IPage<KnowledgeBaseVO> pageQuery(KnowledgeBasePageDTO requestParam);
+    PageResult<KnowledgeBaseVO> pageQuery(KnowledgeBasePageDTO requestParam);
 }

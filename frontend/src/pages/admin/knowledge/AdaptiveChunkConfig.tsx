@@ -1,10 +1,10 @@
 import { Input } from "@/components/ui/input";
 
 export const isAdaptiveStrategy = (value?: string) =>
-  ["auto", "heading", "heuristic", "recursive", "legacy"].includes(value ?? "");
+  ["auto", "heading", "heuristic", "recursive"].includes(value ?? "");
 export const configString = (value: unknown) =>
   Array.isArray(value) ? JSON.stringify(value) : String(value);
-export const adaptiveDefaults: Record<string, string> = {
+export const adaptiveDefaults = {
   chunkSize: "512",
   overlapSize: "80",
   tokenLimit: "0",
@@ -16,7 +16,7 @@ export const adaptiveDefaults: Record<string, string> = {
 };
 export function adaptiveConfig(values: Record<string, unknown>) {
   const raw = { ...adaptiveDefaults, ...values };
-  const number = (key: string) => {
+  const number = (key: keyof typeof adaptiveDefaults) => {
     const value = raw[key];
     if (value == null || String(value).trim() === "" || !Number.isSafeInteger(Number(value)))
       throw new Error(`${key} 必须为整数`);
@@ -37,7 +37,7 @@ export function adaptiveConfig(values: Record<string, unknown>) {
     childChunkSize > parentChunkSize
   )
     throw new Error("子块必须为正数且不大于父块，父块最多 100000 字符");
-  const list = (key: string) => {
+  const list = (key: keyof typeof adaptiveDefaults) => {
     let value: unknown;
     try {
       value = typeof raw[key] === "string" ? JSON.parse(raw[key] as string) : raw[key];
@@ -72,7 +72,7 @@ export function AdaptiveChunkConfig({
   onChange
 }: {
   values: Record<string, unknown>;
-  onChange: (key: string, value: string) => void;
+  onChange: (key: keyof typeof adaptiveDefaults, value: string) => void;
 }) {
   const merged = { ...adaptiveDefaults, ...values };
   return (
@@ -81,11 +81,11 @@ export function AdaptiveChunkConfig({
         按标题、章节版式、递归分隔符逐层切分并校验，长度按 Unicode 字符计数。正文保留来源位置。
       </p>
       <div className="grid gap-3 md:grid-cols-3">
-        {[
+        {([
           ["chunkSize", "目标块长（字符）"],
           ["overlapSize", "重叠字符（最多有效块长一半）"],
           ["tokenLimit", "Token 估算上限（0 不限）"]
-        ].map(([key, label]) => (
+        ] as const).map(([key, label]) => (
           <label className="space-y-1 text-sm" key={key}>
             {label}
             <Input
@@ -106,10 +106,10 @@ export function AdaptiveChunkConfig({
       </label>
       {merged.enableParentChild === "true" && (
         <div className="grid gap-3 md:grid-cols-2">
-          {[
+          {([
             ["parentChunkSize", "父块字符数"],
             ["childChunkSize", "子块字符数（重叠 20%）"]
-          ].map(([key, label]) => (
+          ] as const).map(([key, label]) => (
             <label className="space-y-1 text-sm" key={key}>
               {label}
               <Input

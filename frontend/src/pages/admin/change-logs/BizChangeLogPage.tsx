@@ -1,3 +1,4 @@
+import type { PageResult } from "@/types/pagination";
 import { getAuditPolicy, exportAuditLogs, type AuditPolicy, type BizChangeLogQuery } from "@/services/bizChangeLogService";
 import { useAuthStore } from "@/stores/authStore";
 import { ResourceError } from "@/components/common/ResourceError";
@@ -52,8 +53,7 @@ import { cn } from "@/lib/utils";
 import {
   getBizChangeLog,
   getBizChangeLogsPage,
-  type BizChangeLog,
-  type PageResult
+  type BizChangeLog
 } from "@/services/bizChangeLogService";
 import { getErrorMessage } from "@/utils/error";
 

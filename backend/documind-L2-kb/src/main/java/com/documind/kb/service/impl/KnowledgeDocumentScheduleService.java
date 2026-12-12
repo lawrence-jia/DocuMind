@@ -1,6 +1,5 @@
 package com.documind.kb.service.impl;
 
-import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.documind.foundation.exceptions.ClientException;
 import com.documind.kb.config.KnowledgeScheduleProperties;
 import com.documind.kb.dao.entity.KnowledgeDocumentDO;
@@ -60,8 +59,7 @@ public class KnowledgeDocumentScheduleService {
     /** 与文档配置同事务。未启用时不建空记录；已有记录关闭后保留历史，但不再被扫描。 */
     @Transactional(rollbackFor = Exception.class)
     public void sync(KnowledgeDocumentDO before, KnowledgeDocumentDO after) {
-        var schedule = scheduleMapper.selectOne(Wrappers.lambdaQuery(KnowledgeDocumentScheduleDO.class)
-                .eq(KnowledgeDocumentScheduleDO::getDocId, after.getId()).last("FOR UPDATE"));
+        var schedule = scheduleMapper.findByDocIdForUpdate(after.getId());
         boolean managed = after.getDataSourceId() != null;
         boolean configured = "url".equals(after.getSourceType())
                 && (managed || Integer.valueOf(1).equals(after.getScheduleEnabled()));
@@ -82,25 +80,23 @@ public class KnowledgeDocumentScheduleService {
                     || !Objects.equals(before.getEnabled(), after.getEnabled()));
         if (!changed && (!active || managed || schedule.getNextRunTime() != null)) return;
 
-        var update = Wrappers.lambdaUpdate(KnowledgeDocumentScheduleDO.class)
-                .eq(KnowledgeDocumentScheduleDO::getId, schedule.getId())
-                .set(KnowledgeDocumentScheduleDO::getCronExpr, after.getScheduleCron())
-                .set(KnowledgeDocumentScheduleDO::getEnabled, active ? 1 : 0)
-                .set(KnowledgeDocumentScheduleDO::getNextRunTime, active && !managed ? next(after) : null)
-                // 使旧 URL/旧 Cron 的在途拉取失去写回资格，不能把旧基线写回来。
-                .set(KnowledgeDocumentScheduleDO::getLockOwner, null)
-                .set(KnowledgeDocumentScheduleDO::getLockUntil, null)
-                .set(KnowledgeDocumentScheduleDO::getUpdateTime, new Date());
+        schedule.setCronExpr(after.getScheduleCron());
+        schedule.setEnabled(active ? 1 : 0);
+        schedule.setNextRunTime(active && !managed ? next(after) : null);
+        // 使旧 URL/旧 Cron 的在途拉取失去写回资格，不能把旧基线写回来。
+        schedule.setLockOwner(null);
+        schedule.setLockUntil(null);
+        schedule.setUpdateTime(new Date());
         if (sourceChanged) {
-            update.set(KnowledgeDocumentScheduleDO::getLastEtag, null)
-                    .set(KnowledgeDocumentScheduleDO::getLastModified, null)
-                    .set(KnowledgeDocumentScheduleDO::getLastContentHash, null)
-                    .set(KnowledgeDocumentScheduleDO::getLastRunTime, null)
-                    .set(KnowledgeDocumentScheduleDO::getLastSuccessTime, null)
-                    .set(KnowledgeDocumentScheduleDO::getLastStatus, null)
-                    .set(KnowledgeDocumentScheduleDO::getLastError, null);
+            schedule.setLastEtag(null);
+            schedule.setLastModified(null);
+            schedule.setLastContentHash(null);
+            schedule.setLastRunTime(null);
+            schedule.setLastSuccessTime(null);
+            schedule.setLastStatus(null);
+            schedule.setLastError(null);
         }
-        scheduleMapper.update(update);
+        scheduleMapper.updateById(schedule);
     }
 
     private Date next(KnowledgeDocumentDO document) {

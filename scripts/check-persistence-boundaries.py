@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check DocuMind's production SQL boundaries."""
+"""Check DocuMind's production SQL and persistence boundaries (100% jOOQ)."""
 
 from pathlib import Path
 import re
@@ -7,30 +7,35 @@ import sys
 
 
 ROOT = Path(__file__).resolve().parent.parent
-JDBC_IMPORT = re.compile(r"import org\.springframework\.jdbc\.core\.[\w.]*"
-                         r"(?:JdbcTemplate|JdbcOperations|JdbcClient);")
+FORBIDDEN_LEGACY = re.compile(
+    r"(?:"
+    r"import\s+com\.baomidou\.|"
+    r"import\s+org\.apache\.ibatis\.|"
+    r"import\s+org\.mybatis\.|"
+    r"import\s+org\.springframework\.jdbc\.core\.[\w.]*(?:JdbcTemplate|JdbcOperations|JdbcClient);"
+    r")"
+)
+DSL_IMPORT = re.compile(r"import\s+org\.jooq\.DSLContext;")
 WILDCARD = re.compile(r"(?:\bSELECT\s+(?:(?:DISTINCT|ALL)\s+)?(?:\w+\.)?|,\s*\w+\.)\*", re.IGNORECASE)
-DYNAMIC_LAST = re.compile(r'\.last\((?!\s*"[^"\r\n]*"\s*\))')
-VECTOR_ADAPTERS = {"PgVectorStoreAdmin.java", "PgVectorStoreService.java"}
 
 
 def main():
     issues = []
     for source in (ROOT / "backend").glob("*/src/main/**/*"):
-        if source.suffix != ".java" and not source.name.endswith("Mapper.xml"):
+        if source.name.endswith("Mapper.xml"):
+            issues.append(f"{source.relative_to(ROOT)}: legacy MyBatis Mapper XML must not exist")
+            continue
+        if source.suffix != ".java":
             continue
         content = source.read_text(encoding="utf-8")
         path = source.relative_to(ROOT)
-        if JDBC_IMPORT.search(content) and (
-            source.name not in VECTOR_ADAPTERS or "repository/vector/pg" not in path.as_posix()
-        ):
-            issues.append(f"{path}: move Spring JDBC access to a persistence adapter")
+        path_posix = path.as_posix()
+        if FORBIDDEN_LEGACY.search(content):
+            issues.append(f"{path}: legacy MyBatis-Plus / JdbcTemplate access is forbidden; use jOOQ")
+        if "/controller/" in path_posix and DSL_IMPORT.search(content):
+            issues.append(f"{path}: controllers must not inject DSLContext directly")
         if WILDCARD.search(content):
             issues.append(f"{path}: explicitly list the SELECT projection")
-        if source.suffix == ".xml" and "${" in content:
-            issues.append(f"{path}: bind Mapper parameters with #{{...}}")
-        if source.suffix == ".java" and DYNAMIC_LAST.search(content):
-            issues.append(f"{path}: use parameter binding or a fixed SQL literal in .last()")
     if issues:
         sys.exit("\n".join(sorted(issues)))
 

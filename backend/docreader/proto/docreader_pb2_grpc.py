@@ -39,25 +39,10 @@ class DocReaderStub:
                 request_serializer=docreader__pb2.UploadFrame.SerializeToString,
                 response_deserializer=docreader__pb2.ReadStreamResponse.FromString,
                 _registered_method=True)
-        self.Read = channel.unary_unary(
-                '/docreader.DocReader/Read',
-                request_serializer=docreader__pb2.ReadRequest.SerializeToString,
-                response_deserializer=docreader__pb2.ReadResponse.FromString,
-                _registered_method=True)
-        self.ReadStream = channel.unary_stream(
-                '/docreader.DocReader/ReadStream',
-                request_serializer=docreader__pb2.ReadRequest.SerializeToString,
-                response_deserializer=docreader__pb2.ReadStreamResponse.FromString,
-                _registered_method=True)
         self.ListEngines = channel.unary_unary(
                 '/docreader.DocReader/ListEngines',
                 request_serializer=docreader__pb2.ListEnginesRequest.SerializeToString,
                 response_deserializer=docreader__pb2.ListEnginesResponse.FromString,
-                _registered_method=True)
-        self.PreprocessImage = channel.unary_unary(
-                '/docreader.DocReader/PreprocessImage',
-                request_serializer=docreader__pb2.PreprocessImageRequest.SerializeToString,
-                response_deserializer=docreader__pb2.PreprocessImageResponse.FromString,
                 _registered_method=True)
         self.GetInfo = channel.unary_unary(
                 '/docreader.DocReader/GetInfo',
@@ -76,39 +61,8 @@ class DocReaderServicer:
         context.set_details('Method not implemented!')
         raise NotImplementedError('Method not implemented!')
 
-    def Read(self, request, context):
-        """Missing associated documentation comment in .proto file."""
-        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
-        context.set_details('Method not implemented!')
-        raise NotImplementedError('Method not implemented!')
-
-    def ReadStream(self, request, context):
-        """ReadStream is the streaming counterpart of Read. It first emits one
-        ReadStreamResponse carrying the parse metadata (markdown / metadata /
-        error), then emits one message per image. This keeps every gRPC message
-        small so large scanned PDFs (hundreds of page images, far exceeding the
-        unary message-size cap) can be returned without RESOURCE_EXHAUSTED. Parsers
-        that support incremental images can render and send a bounded number of
-        pages at a time instead of retaining the full image set in the server.
-        """
-        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
-        context.set_details('Method not implemented!')
-        raise NotImplementedError('Method not implemented!')
-
     def ListEngines(self, request, context):
         """Missing associated documentation comment in .proto file."""
-        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
-        context.set_details('Method not implemented!')
-        raise NotImplementedError('Method not implemented!')
-
-    def PreprocessImage(self, request, context):
-        """PreprocessImage straightens and crops a photographed page so that OCR sees
-        an upright, content-tight image. The caller sends the raw photograph and
-        receives either the corrected page or a verdict that this input is not a
-        page worth correcting — never an error for "not correctable", because the
-        caller's fallback (use the original bytes) is a normal outcome rather than
-        a failure to report.
-        """
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
         context.set_details('Method not implemented!')
         raise NotImplementedError('Method not implemented!')
@@ -128,25 +82,10 @@ def add_DocReaderServicer_to_server(servicer, server):
                     request_deserializer=docreader__pb2.UploadFrame.FromString,
                     response_serializer=docreader__pb2.ReadStreamResponse.SerializeToString,
             ),
-            'Read': grpc.unary_unary_rpc_method_handler(
-                    servicer.Read,
-                    request_deserializer=docreader__pb2.ReadRequest.FromString,
-                    response_serializer=docreader__pb2.ReadResponse.SerializeToString,
-            ),
-            'ReadStream': grpc.unary_stream_rpc_method_handler(
-                    servicer.ReadStream,
-                    request_deserializer=docreader__pb2.ReadRequest.FromString,
-                    response_serializer=docreader__pb2.ReadStreamResponse.SerializeToString,
-            ),
             'ListEngines': grpc.unary_unary_rpc_method_handler(
                     servicer.ListEngines,
                     request_deserializer=docreader__pb2.ListEnginesRequest.FromString,
                     response_serializer=docreader__pb2.ListEnginesResponse.SerializeToString,
-            ),
-            'PreprocessImage': grpc.unary_unary_rpc_method_handler(
-                    servicer.PreprocessImage,
-                    request_deserializer=docreader__pb2.PreprocessImageRequest.FromString,
-                    response_serializer=docreader__pb2.PreprocessImageResponse.SerializeToString,
             ),
             'GetInfo': grpc.unary_unary_rpc_method_handler(
                     servicer.GetInfo,
@@ -192,60 +131,6 @@ class DocReader:
             _registered_method=True)
 
     @staticmethod
-    def Read(request,
-            target,
-            options=(),
-            channel_credentials=None,
-            call_credentials=None,
-            insecure=False,
-            compression=None,
-            wait_for_ready=None,
-            timeout=None,
-            metadata=None):
-        return grpc.experimental.unary_unary(
-            request,
-            target,
-            '/docreader.DocReader/Read',
-            docreader__pb2.ReadRequest.SerializeToString,
-            docreader__pb2.ReadResponse.FromString,
-            options,
-            channel_credentials,
-            insecure,
-            call_credentials,
-            compression,
-            wait_for_ready,
-            timeout,
-            metadata,
-            _registered_method=True)
-
-    @staticmethod
-    def ReadStream(request,
-            target,
-            options=(),
-            channel_credentials=None,
-            call_credentials=None,
-            insecure=False,
-            compression=None,
-            wait_for_ready=None,
-            timeout=None,
-            metadata=None):
-        return grpc.experimental.unary_stream(
-            request,
-            target,
-            '/docreader.DocReader/ReadStream',
-            docreader__pb2.ReadRequest.SerializeToString,
-            docreader__pb2.ReadStreamResponse.FromString,
-            options,
-            channel_credentials,
-            insecure,
-            call_credentials,
-            compression,
-            wait_for_ready,
-            timeout,
-            metadata,
-            _registered_method=True)
-
-    @staticmethod
     def ListEngines(request,
             target,
             options=(),
@@ -262,33 +147,6 @@ class DocReader:
             '/docreader.DocReader/ListEngines',
             docreader__pb2.ListEnginesRequest.SerializeToString,
             docreader__pb2.ListEnginesResponse.FromString,
-            options,
-            channel_credentials,
-            insecure,
-            call_credentials,
-            compression,
-            wait_for_ready,
-            timeout,
-            metadata,
-            _registered_method=True)
-
-    @staticmethod
-    def PreprocessImage(request,
-            target,
-            options=(),
-            channel_credentials=None,
-            call_credentials=None,
-            insecure=False,
-            compression=None,
-            wait_for_ready=None,
-            timeout=None,
-            metadata=None):
-        return grpc.experimental.unary_unary(
-            request,
-            target,
-            '/docreader.DocReader/PreprocessImage',
-            docreader__pb2.PreprocessImageRequest.SerializeToString,
-            docreader__pb2.PreprocessImageResponse.FromString,
             options,
             channel_credentials,
             insecure,

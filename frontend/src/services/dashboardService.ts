@@ -1,5 +1,5 @@
+import type { PageResult } from "@/types/pagination";
 import { api } from "@/services/api";
-import type { PageResult } from "@/services/knowledgeService";
 
 export type DashboardKpi = {
   value: number;

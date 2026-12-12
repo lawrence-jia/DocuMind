@@ -1,3 +1,4 @@
+import type { PageResult } from "@/types/pagination";
 import { ResourceError } from "@/components/common/ResourceError";
 import { useResourceRequest } from "@/hooks/useResourceRequest";
 import { useDefaultPageSize } from "@/hooks/useDefaultPageSize";
@@ -19,7 +20,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { RelativeTime } from "@/components/RelativeTime";
 
-import type { KnowledgeChunk, KnowledgeDocument, PageResult } from "@/services/knowledgeService";
+import type { KnowledgeChunk, KnowledgeDocument } from "@/services/knowledgeService";
 import {
   batchToggleChunks,
   createChunk,

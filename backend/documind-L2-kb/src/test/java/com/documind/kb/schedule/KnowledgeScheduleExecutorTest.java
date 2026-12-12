@@ -1,6 +1,5 @@
 package com.documind.kb.schedule;
 
-import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.documind.kb.config.*;
 import com.documind.kb.dao.entity.KnowledgeDocumentScheduleDO;
 import com.documind.kb.dao.mapper.KnowledgeDocumentScheduleMapper;
@@ -30,9 +29,7 @@ class KnowledgeScheduleExecutorTest {
         var mapper=mock(KnowledgeDocumentScheduleMapper.class); var locks=mock(ScheduleLockManager.class);
         var processor=mock(ScheduleRefreshProcessor.class); var tasks=mock(KnowledgeDocumentTaskService.class);
         var states=mock(ScheduleStateManager.class); List<Runnable> queue=new ArrayList<>();
-        var page = new Page<KnowledgeDocumentScheduleDO>();
-        page.setRecords(List.of(KnowledgeDocumentScheduleDO.builder().id("schedule").build()));
-        when(mapper.selectPage(any(), any())).thenReturn(page);
+        when(mapper.listDueSchedules(any(), anyInt())).thenReturn(List.of(KnowledgeDocumentScheduleDO.builder().id("schedule").build()));
         var job=new KnowledgeDocumentScheduleJob(mapper,new KnowledgeScheduleProperties(),locks,processor,tasks,states,queue::add);
         job.scan(); verifyNoInteractions(locks,processor); assertEquals(1,queue.size());
         var lease=new ScheduleLockLease("schedule","owner"); when(locks.tryAcquire(eq("schedule"),any())).thenReturn(lease);
@@ -41,9 +38,7 @@ class KnowledgeScheduleExecutorTest {
     @Test void queueRejectionDoesNotCreateLeaseOrExecution() {
         var mapper=mock(KnowledgeDocumentScheduleMapper.class); var locks=mock(ScheduleLockManager.class);
         var processor=mock(ScheduleRefreshProcessor.class); var tasks=mock(KnowledgeDocumentTaskService.class); var states=mock(ScheduleStateManager.class);
-        var page = new Page<KnowledgeDocumentScheduleDO>();
-        page.setRecords(List.of(KnowledgeDocumentScheduleDO.builder().id("schedule").build()));
-        when(mapper.selectPage(any(), any())).thenReturn(page);
+        when(mapper.listDueSchedules(any(), anyInt())).thenReturn(List.of(KnowledgeDocumentScheduleDO.builder().id("schedule").build()));
         var job=new KnowledgeDocumentScheduleJob(mapper,new KnowledgeScheduleProperties(),locks,processor,tasks,states,
                 command -> { throw new RejectedExecutionException(); });
         assertDoesNotThrow(job::scan); verifyNoInteractions(locks,processor,states,tasks);

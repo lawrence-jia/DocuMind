@@ -1,9 +1,10 @@
+import type { PageResult } from "@/types/pagination";
 import { useCallback, useEffect, useState } from "react";
 import { api } from "@/services/api";
 import { ResourceError } from "@/components/common/ResourceError";
 import { Button } from "@/components/ui/button";
 import { useResourceRequest } from "@/hooks/useResourceRequest";
-import { getDocumentProcessingTasks, startDocumentChunk, type DocumentProcessingTask, type PageResult } from "@/services/knowledgeService";
+import { getDocumentProcessingTasks, startDocumentChunk, type DocumentProcessingTask } from "@/services/knowledgeService";
 import { getErrorMessage } from "@/utils/error";
 
 type Stage = {

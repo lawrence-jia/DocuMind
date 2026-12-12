@@ -150,8 +150,8 @@ class KnowledgeDocumentExtractionServiceTest {
         when(cache.selectById("previous")).thenReturn(previous);
         var candidate = new DocumentExtraction("candidate", "builtin", Map.of(), List.of(), List.of());
         when(bases.selectById("kb")).thenReturn(base);
-        when(bases.selectOne(any())).thenReturn(base);
-        when(documents.selectOne(any())).thenReturn(doc);
+        when(bases.lockById("kb")).thenReturn(base);
+        when(documents.selectByIdForUpdate("doc")).thenReturn(doc);
         when(transactions.getTransaction(any())).thenReturn(new SimpleTransactionStatus());
         when(storage.openStream("source")).thenReturn(new ByteArrayInputStream(new byte[0]));
         when(extractor.extract(any(), eq("doc.txt"), eq("auto"), eq("{}"))).thenReturn(candidate);

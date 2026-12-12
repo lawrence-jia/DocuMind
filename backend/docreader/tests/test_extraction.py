@@ -144,9 +144,13 @@ def test_grpc_upload_contract_uses_real_worker_and_reports_errors(monkeypatch):
                 assert "789" in frames[0].meta.markdown_content and "12345" in frames[0].meta.markdown_content
                 assert frames[0].meta.image_count == len(frames) - 1 == 1
                 assert frames[1].image.image_data
-                with pytest.raises(grpc.aio.AioRpcError):
-                    async for _ in client.ReadStream(pb.ReadRequest(url="http://localhost/private")):
+                async def url_header():
+                    yield pb.UploadFrame(header=pb.ReadRequest(url="http://localhost/private"))
+
+                with pytest.raises(grpc.aio.AioRpcError) as error:
+                    async for _ in client.ReadUpload(url_header()):
                         pass
+                assert error.value.code() == grpc.StatusCode.INVALID_ARGUMENT
         finally:
             await server.stop(0)
     asyncio.run(verify())

@@ -1,6 +1,5 @@
 package com.documind.rag.service;
 
-import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.documind.foundation.exceptions.ClientException;
 import com.documind.rag.controller.vo.*;
 import com.documind.rag.dao.entity.*;
@@ -55,14 +54,12 @@ public class ConversationService {
         attachments.deleteConversation(userId,conversationId);
         conversations.deleteSummary(userId, conversationId);
         conversations.deleteFeedback(userId, conversationId);
-        messages.delete(Wrappers.lambdaQuery(ChatMessageDO.class)
-                .eq(ChatMessageDO::getUserId, userId).eq(ChatMessageDO::getConversationId, conversationId));
-        conversations.deleteById(conversation.getId());
+        messages.softDeleteByConversation(userId, conversationId);
+        conversations.softDeleteById(conversation.getId());
     }
 
     private ConversationDO requireOwned(String userId, String conversationId) {
-        var conversation = conversations.selectOne(Wrappers.lambdaQuery(ConversationDO.class)
-                .eq(ConversationDO::getUserId, userId).eq(ConversationDO::getConversationId, conversationId));
+        var conversation = conversations.findOwned(userId, conversationId);
         if (conversation == null) throw new ClientException("会话不存在或无权访问");
         return conversation;
     }

@@ -30,17 +30,14 @@ public class KnowledgeDocumentUploadDTO {
      */
     private String scheduleCron;
 
-    /** 旧客户端可省略此字段或传入 chunk。 */
-    private String processMode;
-
     /**
-     * 分块策略：fixed_size / structure_aware
+     * 分块策略，如 auto、heading、heuristic 或 recursive
      */
     private String chunkStrategy;
 
     /**
      * 分块参数JSON
-     * 如 {"chunkSize":512,"overlapSize":128} 或 {"targetChars":1400,"maxChars":1800,"minChars":600,"overlapChars":0}
+     * 如 {"chunkSize":512,"overlapSize":128}
      */
     private String chunkConfig;
 

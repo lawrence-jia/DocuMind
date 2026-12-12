@@ -1,10 +1,11 @@
+import type { PageResult } from "@/types/pagination";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Activity, Clock3, RefreshCw, Search, TrendingUp } from "lucide-react";
 import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { getRagTraceRuns, type PageResult, type RagTraceRun } from "@/services/ragTraceService";
+import { getRagTraceRuns, type RagTraceRun } from "@/services/ragTraceService";
 import { getErrorMessage } from "@/utils/error";
 import { RunsTable } from "@/pages/admin/traces/components/RunsTable";
 import { StatCard, type StatCardTone } from "@/pages/admin/traces/components/StatCard";

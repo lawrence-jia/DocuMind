@@ -1,12 +1,10 @@
 package com.documind.kb.dao.entity;
 
-import com.baomidou.mybatisplus.annotation.TableName;
 import lombok.Data;
 
 import java.time.OffsetDateTime;
 
 @Data
-@TableName("t_knowledge_data_source")
 public class KnowledgeDataSourceDO {
     private String id;
     private String kbId;

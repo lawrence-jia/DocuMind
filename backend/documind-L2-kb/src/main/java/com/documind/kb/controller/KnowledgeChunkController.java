@@ -1,6 +1,6 @@
 package com.documind.kb.controller;
 
-import com.baomidou.mybatisplus.core.metadata.IPage;
+import com.documind.foundation.database.PageResult;
 import com.documind.foundation.dto.Result;
 import com.documind.foundation.dto.Results;
 import com.documind.kb.controller.dto.KnowledgeChunkBatchRequest;
@@ -27,8 +27,8 @@ public class KnowledgeChunkController {
      * 分页查询 Chunk 列表
      */
     @GetMapping("/knowledge-base/docs/{doc-id}/chunks")
-    public Result<IPage<KnowledgeChunkVO>> pageQuery(@PathVariable("doc-id") String docId,
-                                                     @Validated KnowledgeChunkPageRequest requestParam) {
+    public Result<PageResult<KnowledgeChunkVO>> pageQuery(@PathVariable("doc-id") String docId,
+                                                          @Validated KnowledgeChunkPageRequest requestParam) {
         return Results.success(knowledgeChunkService.pageQuery(docId, requestParam));
     }
 

@@ -61,7 +61,6 @@ class RagWeKnoraParityTest {
         props.setTopK(1);
         props.setQueryExpansionEnabled(true);
         props.setMultihopExpansionEnabled(false);
-        props.setTermVectorExpansionEnabled(false);
 
         var service = new RagRetrievalService(catalog, embeddings, search, props, reranker);
         var scope = new KnowledgeBaseCatalog.Scope("kb", "Library", "col", "emb-model", true, true);
@@ -138,7 +137,6 @@ class RagWeKnoraParityTest {
         props.setTopK(2);
         props.setQueryExpansionEnabled(false);
         props.setMultihopExpansionEnabled(false);
-        props.setTermVectorExpansionEnabled(false);
 
         var service = new RagRetrievalService(catalog, embeddings, search, props, reranker);
         var scope = new KnowledgeBaseCatalog.Scope("kb", "Library", "col", "emb-model", true, true);

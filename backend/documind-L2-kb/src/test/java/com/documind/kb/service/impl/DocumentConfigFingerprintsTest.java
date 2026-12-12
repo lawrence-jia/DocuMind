@@ -34,7 +34,7 @@ class DocumentConfigFingerprintsTest {
             json, bases, models);
     private final KnowledgeDocumentDO doc = KnowledgeDocumentDO.builder()
             .id("doc").docName("manual.txt").fileUrl("file").fileType("txt").fileHash("contents")
-            .chunkStrategy("fixed_size").build();
+            .chunkStrategy("auto").build();
     private final KnowledgeBaseDO base = KnowledgeBaseDO.builder()
             .id("kb").collectionName("space").embeddingModel("model").build();
 
@@ -43,7 +43,7 @@ class DocumentConfigFingerprintsTest {
     }
 
     @Test void normalizedDefaultsAndJsonKeyOrderProduceIdenticalHashes() {
-        doc.setChunkConfig("{\"chunkSize\":512,\"overlapSize\":128}");
+        doc.setChunkConfig("{\"chunkSize\":512,\"overlapSize\":80}");
         base.setEnrichmentConfig("{\"modelId\":\"rewrite\",\"maxTags\":5}");
         var original = fingerprints.target(doc, base, "extract");
         assertNull(original.staleStage(publish(original)));

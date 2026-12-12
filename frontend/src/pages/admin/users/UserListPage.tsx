@@ -1,3 +1,4 @@
+import type { PageResult } from "@/types/pagination";
 import { ResourceError } from "@/components/common/ResourceError";
 import { useResourceRequest } from "@/hooks/useResourceRequest";
 import { useDefaultPageSize } from "@/hooks/useDefaultPageSize";
@@ -16,7 +17,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import type { PageResult, UserItem, UserCreatePayload, UserUpdatePayload } from "@/services/userService";
+import type { UserItem, UserCreatePayload, UserUpdatePayload } from "@/services/userService";
 import { createUser, deleteUser, getUsersPage, updateUser } from "@/services/userService";
 import { getErrorMessage } from "@/utils/error";
 import { RelativeTime } from "@/components/RelativeTime";

@@ -21,12 +21,6 @@ public class ChatAttachmentController {
         return Results.success(service.upload(UserContext.requireUser().getUserId(), file));
     }
 
-    @GetMapping("/{id}")
-    public Result<AttachmentView> get(@PathVariable String id) {
-        return Results.success(
-                AttachmentView.of(service.requireOwned(UserContext.requireUser().getUserId(), id)));
-    }
-
     @GetMapping("/{id}/extraction")
     public Result<DocumentExtraction> extraction(@PathVariable String id) {
         return Results.success(service.extraction(UserContext.requireUser().getUserId(), id));

@@ -78,17 +78,6 @@ class Reader(rpc.DocReaderServicer):
         finally:
             self.slots.release()
 
-    async def ReadStream(self, request, context):
-        async def upload():
-            header = pb.ReadRequest()
-            header.CopyFrom(request)
-            header.ClearField("file_content")
-            yield pb.UploadFrame(header=header)
-            for start in range(0, len(request.file_content), 64 * 1024):
-                yield pb.UploadFrame(data=request.file_content[start:start + 64 * 1024])
-        async for frame in self.ReadUpload(upload(), context):
-            yield frame
-
     async def convert(self, header, source, context):
         if header.config.parser_engine not in {"", "builtin"}:
             await context.abort(grpc.StatusCode.INVALID_ARGUMENT, "Only builtin is executed by DocReader")

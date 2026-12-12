@@ -1,7 +1,6 @@
 package com.documind.kb.schedule;
 
 import cn.hutool.core.util.IdUtil;
-import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.documind.foundation.exceptions.ClientException;
 import com.documind.kb.config.KnowledgeScheduleProperties;
 import com.documind.kb.dao.entity.*;
@@ -75,8 +74,7 @@ public class ScheduleStateManager {
     @Transactional
     public KnowledgeDocumentScheduleExecDO requireRunning(ScheduleLockLease lease, String execId) {
         var schedule = lockSchedule(lease);
-        var exec = execMapper.selectOne(Wrappers.lambdaQuery(KnowledgeDocumentScheduleExecDO.class)
-                .eq(KnowledgeDocumentScheduleExecDO::getId, execId).last("FOR UPDATE"));
+        var exec = execMapper.selectByIdForUpdate(execId);
         if (!owned(schedule, lease, true) || exec == null || !"running".equals(exec.getStatus())
                 || !Objects.equals(exec.getLockToken(), lease.lockToken()) || !exec.getDeadline().after(new Date())) {
             throw new ClientException("刷新执行或租约已失效");
@@ -92,19 +90,9 @@ public class ScheduleStateManager {
         if (!Objects.equals(candidateUrl, exec.getCandidateUrl())) throw new ClientException("候选文件与本次刷新不一致");
         var schedule = lockSchedule(lease);
         cleanup.published(exec.getDocId(), exec.getId(), candidateUrl, exec.getOldFileUrl());
-        int updated = scheduleMapper.update(Wrappers.lambdaUpdate(KnowledgeDocumentScheduleDO.class)
-                .eq(KnowledgeDocumentScheduleDO::getId, lease.scheduleId())
-                .eq(KnowledgeDocumentScheduleDO::getLockOwner, lease.lockToken())
-                .gt(KnowledgeDocumentScheduleDO::getLockUntil, new Date())
-                .set(KnowledgeDocumentScheduleDO::getLastStatus, "success")
-                .set(KnowledgeDocumentScheduleDO::getLastError, null)
-                .set(KnowledgeDocumentScheduleDO::getLastRunTime, exec.getStartTime())
-                .set(KnowledgeDocumentScheduleDO::getLastSuccessTime, new Date())
-                .set(KnowledgeDocumentScheduleDO::getNextRunTime, next(schedule))
-                .set(KnowledgeDocumentScheduleDO::getLastEtag, exec.getEtag())
-                .set(KnowledgeDocumentScheduleDO::getLastModified, exec.getLastModified())
-                .set(KnowledgeDocumentScheduleDO::getLastContentHash, exec.getContentHash())
-                .set(KnowledgeDocumentScheduleDO::getLockOwner, null).set(KnowledgeDocumentScheduleDO::getLockUntil, null));
+        int updated = scheduleMapper.publishSuccess(
+                lease.scheduleId(), lease.lockToken(), new Date(), exec.getStartTime(),
+                next(schedule), exec.getEtag(), exec.getLastModified(), exec.getContentHash());
         if (updated != 1) throw new ClientException("刷新成功摘要未能提交");
         finishExec(exec, "success", "文件与索引已完整发布");
     }
@@ -138,18 +126,12 @@ public class ScheduleStateManager {
         // 失败可释放尚未被他人接管的过期锁；内容基线必须持有有效租约才能更新。
         boolean owned = owned(schedule, lease, !"failed".equals(status));
         if (owned) {
-            var update = Wrappers.lambdaUpdate(KnowledgeDocumentScheduleDO.class)
-                    .eq(KnowledgeDocumentScheduleDO::getId, lease.scheduleId())
-                    .eq(KnowledgeDocumentScheduleDO::getLockOwner, lease.lockToken())
-                    .set(KnowledgeDocumentScheduleDO::getLastRunTime, ctx.getStartTime())
-                    .set(KnowledgeDocumentScheduleDO::getNextRunTime, next(schedule))
-                    .set(KnowledgeDocumentScheduleDO::getLastStatus, status)
-                    .set(KnowledgeDocumentScheduleDO::getLastError, brief(reason))
-                    .set(KnowledgeDocumentScheduleDO::getLockOwner, null).set(KnowledgeDocumentScheduleDO::getLockUntil, null);
-            if (fetched != null) update.set(KnowledgeDocumentScheduleDO::getLastEtag, fetched.etag())
-                    .set(KnowledgeDocumentScheduleDO::getLastModified, fetched.lastModified())
-                    .set(KnowledgeDocumentScheduleDO::getLastContentHash, fetched.contentHash());
-            owned = scheduleMapper.update(update) == 1;
+            owned = scheduleMapper.finishRun(
+                    lease.scheduleId(), lease.lockToken(), ctx.getStartTime(), next(schedule),
+                    status, brief(reason), fetched != null,
+                    fetched == null ? null : fetched.etag(),
+                    fetched == null ? null : fetched.lastModified(),
+                    fetched == null ? null : fetched.contentHash()) == 1;
         }
         if (exec != null) finishExec(exec, owned ? status : "failed", owned ? reason : "租约已失效：" + reason);
         return owned;
@@ -158,9 +140,7 @@ public class ScheduleStateManager {
     /** 调用方已锁文档；包括尚未生成分块任务的下载阶段。日志按审计保留并结束在途执行。 */
     @Transactional
     public void cancelDocument(String docId) {
-        var executions = execMapper.selectList(Wrappers.lambdaQuery(KnowledgeDocumentScheduleExecDO.class)
-                .eq(KnowledgeDocumentScheduleExecDO::getDocId, docId)
-                .eq(KnowledgeDocumentScheduleExecDO::getStatus, "running"));
+        var executions = execMapper.listRunningByDocId(docId);
         for (var exec : executions) {
             markFailedIfOwned(new ScheduleLockLease(exec.getScheduleId(), exec.getLockToken()),
                     context(exec, null), "文档已删除");
@@ -170,15 +150,11 @@ public class ScheduleStateManager {
     /** 包括尚在下载/上传阶段、未创建分块任务的执行记录。 */
     @Transactional
     public int recoverExpired() {
-        var expired = execMapper.selectList(Wrappers.lambdaQuery(KnowledgeDocumentScheduleExecDO.class)
-                .eq(KnowledgeDocumentScheduleExecDO::getStatus, "running")
-                .le(KnowledgeDocumentScheduleExecDO::getDeadline, new Date())
-                .orderByAsc(KnowledgeDocumentScheduleExecDO::getDocId).last("LIMIT 200"));
+        var expired = execMapper.listExpiredRunning(new Date(), 200);
         int count = 0;
         for (var exec : expired) {
             // 与任务发布遵守文档 → 调度顺序，防止恢复过程与发布死锁。
-            documentMapper.selectOne(Wrappers.lambdaQuery(KnowledgeDocumentDO.class)
-                    .eq(KnowledgeDocumentDO::getId, exec.getDocId()).last("FOR UPDATE"));
+            documentMapper.selectByIdForUpdate(exec.getDocId());
             var current = execMapper.selectById(exec.getId());
             if (current != null && "running".equals(current.getStatus()) && !current.getDeadline().after(new Date())) {
                 markFailedIfOwned(new ScheduleLockLease(current.getScheduleId(), current.getLockToken()), context(current, null), "刷新超时或进程退出，未重新执行");
@@ -189,19 +165,14 @@ public class ScheduleStateManager {
     }
 
     private void disable(KnowledgeDocumentScheduleDO schedule, KnowledgeDocumentScheduleExecDO exec, String status, String reason) {
-        scheduleMapper.update(Wrappers.lambdaUpdate(KnowledgeDocumentScheduleDO.class).eq(KnowledgeDocumentScheduleDO::getId,schedule.getId())
-                .set(KnowledgeDocumentScheduleDO::getEnabled,0).set(KnowledgeDocumentScheduleDO::getNextRunTime,null)
-                .set(KnowledgeDocumentScheduleDO::getLockOwner,null).set(KnowledgeDocumentScheduleDO::getLockUntil,null)
-                .set(KnowledgeDocumentScheduleDO::getLastStatus,status).set(KnowledgeDocumentScheduleDO::getLastError,brief(reason))
-                .set(KnowledgeDocumentScheduleDO::getLastRunTime,exec.getStartTime()));
+        scheduleMapper.disableSchedule(schedule.getId(), status, brief(reason), exec.getStartTime());
         finishExec(exec, status, reason);
     }
     private void finishExec(KnowledgeDocumentScheduleExecDO exec, String status, String reason) {
         exec.setStatus(status); exec.setMessage(brief(reason)); exec.setEndTime(new Date()); execMapper.updateById(exec);
     }
     private KnowledgeDocumentScheduleDO lockSchedule(ScheduleLockLease lease) {
-        return scheduleMapper.selectOne(Wrappers.lambdaQuery(KnowledgeDocumentScheduleDO.class)
-                .eq(KnowledgeDocumentScheduleDO::getId, lease.scheduleId()).last("FOR UPDATE"));
+        return scheduleMapper.selectByIdForUpdate(lease.scheduleId());
     }
     private boolean owned(KnowledgeDocumentScheduleDO schedule, ScheduleLockLease lease, boolean unexpired) {
         return schedule != null && Objects.equals(schedule.getLockOwner(),lease.lockToken())

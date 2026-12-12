@@ -366,7 +366,7 @@ public class RagChatService {
                 }
 
                 // 【业务节点 4: 在用户指定的知识库中检索】
-                // 向量相似度检索 (pgvector) + 知识图谱召回 (LightRAG) + 倒数排名融合 (RRF)
+                // 混合检索（pgvector 向量 + BM25/FTS + 实体/反馈补丁）+ 倒数排名融合 (RRF) + 重排
                 phase = "retrieval";
                 progress("retrieve");
                 var targets = request.kbIds().stream()

@@ -1,3 +1,4 @@
+import type { PageResult } from "@/types/pagination";
 import { ResourceError } from "@/components/common/ResourceError";
 import { useResourceRequest } from "@/hooks/useResourceRequest";
 import { useDefaultPageSize } from "@/hooks/useDefaultPageSize";
@@ -36,7 +37,7 @@ import {
   SelectValue
 } from "@/components/ui/select";
 import { Badge } from "@/components/ui/badge";
-import type { PageResult, QueryTermMapping } from "@/services/queryTermMappingService";
+import type { QueryTermMapping } from "@/services/queryTermMappingService";
 import {
   createQueryTermMapping,
   deleteQueryTermMapping,

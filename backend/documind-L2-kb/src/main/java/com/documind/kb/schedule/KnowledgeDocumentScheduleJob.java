@@ -1,7 +1,5 @@
 package com.documind.kb.schedule;
 
-import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
-import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.documind.kb.config.KnowledgeScheduleProperties;
 import com.documind.kb.service.impl.KnowledgeDocumentTaskService;
 import com.documind.kb.dao.entity.KnowledgeDocumentScheduleDO;
@@ -58,19 +56,8 @@ public class KnowledgeDocumentScheduleJob {
     @Scheduled(fixedDelayString = "${rag.kb.schedule.scan-delay-ms:10000}")
     public void scan() {
         Date now = new Date();
-        List<KnowledgeDocumentScheduleDO> schedules = scheduleMapper.selectPage(
-                new Page<>(1, Math.max(scheduleProperties.getBatchSize(), 1), false),
-                new LambdaQueryWrapper<KnowledgeDocumentScheduleDO>()
-                        .eq(KnowledgeDocumentScheduleDO::getEnabled, 1)
-                        .isNotNull(KnowledgeDocumentScheduleDO::getCronExpr)
-                        .and(wrapper -> wrapper.isNull(KnowledgeDocumentScheduleDO::getNextRunTime)
-                                .or()
-                                .le(KnowledgeDocumentScheduleDO::getNextRunTime, now))
-                        .and(wrapper -> wrapper.isNull(KnowledgeDocumentScheduleDO::getLockUntil)
-                                .or()
-                                .lt(KnowledgeDocumentScheduleDO::getLockUntil, now))
-                        .orderByAsc(KnowledgeDocumentScheduleDO::getNextRunTime)
-        ).getRecords();
+        List<KnowledgeDocumentScheduleDO> schedules = scheduleMapper.listDueSchedules(
+                now, Math.max(scheduleProperties.getBatchSize(), 1));
 
         if (schedules == null || schedules.isEmpty()) {
             return;

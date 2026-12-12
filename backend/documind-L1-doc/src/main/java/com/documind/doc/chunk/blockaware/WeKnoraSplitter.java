@@ -326,7 +326,7 @@ final class WeKnoraSplitter {
         switch (cfg.strategy == null ? "" : cfg.strategy) {
             case "heading" -> chain.add("heading");
             case "heuristic" -> chain.add("heuristic");
-            case "legacy", "recursive", "" -> {}
+            case "recursive", "" -> {}
             default -> {
                 profile = profile(text);
                 if (profile.headingTotal() >= 3

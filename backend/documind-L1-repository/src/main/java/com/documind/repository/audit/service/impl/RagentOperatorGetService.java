@@ -15,7 +15,7 @@
  * limitations under the License.
  */
 
-package com.documind.console.audit.service.impl;
+package com.documind.repository.audit.service.impl;
 
 import com.mzt.logapi.beans.Operator;
 import com.mzt.logapi.service.IOperatorGetService;

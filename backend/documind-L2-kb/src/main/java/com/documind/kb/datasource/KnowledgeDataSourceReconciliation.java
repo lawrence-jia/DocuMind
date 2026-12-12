@@ -1,8 +1,6 @@
 package com.documind.kb.datasource;
 
-import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.documind.kb.dao.entity.KnowledgeDataSourceDO;
-import com.documind.kb.dao.entity.KnowledgeDocumentDO;
 import com.documind.kb.dao.mapper.KnowledgeBaseMapper;
 import com.documind.kb.dao.mapper.KnowledgeDocumentMapper;
 import com.documind.kb.service.impl.KnowledgeDocumentServiceImpl.DocumentGovernanceChanged;
@@ -34,19 +32,7 @@ public class KnowledgeDataSourceReconciliation {
 
     private void reconcile(KnowledgeDataSourceDO source, Set<String> discovered, OffsetDateTime now, boolean withdrawn) {
         boolean rolling = !withdrawn && !KnowledgeDataSourceLinks.isCompleteInventory(source.getKind());
-        var query = Wrappers.lambdaQuery(KnowledgeDocumentDO.class)
-                .eq(KnowledgeDocumentDO::getDataSourceId, source.getId()).eq(KnowledgeDocumentDO::getKbId, source.getKbId())
-                .and(status -> {
-                    status.eq(KnowledgeDocumentDO::getLifecycleStatus, "active");
-                    if (rolling) status.isNotNull(KnowledgeDocumentDO::getMissingSince);
-                    if (!withdrawn && !discovered.isEmpty()) {
-                        status.or(automatic -> automatic.eq(KnowledgeDocumentDO::getLifecycleStatus, "archived")
-                                .eq(KnowledgeDocumentDO::getUpdatedBy, "system")
-                                .isNotNull(KnowledgeDocumentDO::getMissingSince)
-                                .in(KnowledgeDocumentDO::getSourceLocation, discovered));
-                    }
-                });
-        var rows = documents.selectList(query.orderByAsc(KnowledgeDocumentDO::getId).last("FOR UPDATE"));
+        var rows = documents.listForReconcileForUpdate(source.getId(), source.getKbId(), rolling, withdrawn, discovered);
         boolean changedLifecycle = false;
         for (var row : rows) {
             var missing = row.getMissingSince();
@@ -55,19 +41,18 @@ public class KnowledgeDataSourceReconciliation {
             boolean confirm = withdrawn || (!seen && missing != null && !now.isBefore(missing.plus(CONFIRM_AFTER)));
             if (!rolling && !seen && missing != null && !confirm) continue;
 
-            var update = Wrappers.lambdaUpdate(KnowledgeDocumentDO.class)
-                    .eq(KnowledgeDocumentDO::getId, row.getId())
-                    .set(KnowledgeDocumentDO::getMissingSince, seen || rolling ? null : missing == null ? now : missing)
-                    .set(KnowledgeDocumentDO::getUpdateTime, Date.from(now.toInstant()));
+            OffsetDateTime nextMissing = seen || rolling ? null : missing == null ? now : missing;
+            String nextLifecycle = null;
+            String nextUpdatedBy = null;
             if (seen && "archived".equals(row.getLifecycleStatus())) {
-                update.set(KnowledgeDocumentDO::getLifecycleStatus, "active");
+                nextLifecycle = "active";
                 changedLifecycle = true;
             } else if (!rolling && confirm) {
-                update.set(KnowledgeDocumentDO::getLifecycleStatus, "archived")
-                        .set(KnowledgeDocumentDO::getUpdatedBy, "system");
+                nextLifecycle = "archived";
+                nextUpdatedBy = "system";
                 changedLifecycle = true;
             }
-            documents.update(update);
+            documents.updateReconcileState(row.getId(), nextMissing, Date.from(now.toInstant()), nextLifecycle, nextUpdatedBy);
         }
         if (changedLifecycle) {
             var base = bases.selectById(source.getKbId());

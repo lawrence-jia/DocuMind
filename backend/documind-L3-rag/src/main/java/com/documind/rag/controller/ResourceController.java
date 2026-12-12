@@ -3,8 +3,9 @@ package com.documind.rag.controller;
 import com.documind.foundation.context.UserContext;
 import com.documind.foundation.dto.*;
 import com.documind.foundation.exceptions.ClientException;
-import com.documind.rag.attachment.*;
-import com.documind.repository.resource.*;
+import com.documind.rag.attachment.ResourceAccessService;
+import com.documind.repository.resource.ResourceCatalog;
+import com.documind.repository.resource.StoredResource;
 
 import jakarta.servlet.http.HttpServletResponse;
 
@@ -21,7 +22,6 @@ import java.util.*;
 public class ResourceController {
     private final ResourceCatalog resources;
     private final ResourceAccessService access;
-    private final ResourceUrlResolver resolver;
 
     @GetMapping("/resources/{handle}/content")
     public void content(
@@ -33,24 +33,6 @@ public class ResourceController {
                 access.require(UserContext.requireUser().getUserId(), "resource://" + handle),
                 download,
                 response);
-    }
-
-    @PostMapping("/resources/{handle}/access-grants")
-    public Result<ResourceUrlResolver.Resolved> grant(@PathVariable String handle) {
-        return Results.success(
-                resolver.external(UserContext.requireUser().getUserId(), "resource://" + handle));
-    }
-
-    @DeleteMapping("/resources/access-grants/{token}")
-    public Result<Void> revoke(@PathVariable String token) {
-        resources.revoke(token, UserContext.requireUser().getUserId());
-        return Results.success();
-    }
-
-    @GetMapping("/r/{token}")
-    public void granted(@PathVariable String token, HttpServletResponse response) throws Exception {
-        var grant = resources.grant(token);
-        send(access.require(grant.userId(), "resource://" + grant.handle()), false, response);
     }
 
     private void send(StoredResource resource, boolean download, HttpServletResponse response)

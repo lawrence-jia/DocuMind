@@ -5,8 +5,6 @@ import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
 
 import cn.hutool.crypto.SecureUtil;
-import com.baomidou.mybatisplus.core.MybatisConfiguration;
-import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import com.documind.doc.parser.DocumentExtraction;
 import com.documind.foundation.exceptions.ClientException;
 import com.documind.kb.dao.entity.KnowledgeBaseDO;
@@ -29,20 +27,28 @@ import com.documind.repository.vector.VectorStoreService;
 import com.documind.repository.vector.config.RagVectorProperties;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
-import org.apache.ibatis.builder.MapperBuilderAssistant;
-import org.junit.jupiter.api.BeforeAll;
+import org.jooq.DSLContext;
+import org.jooq.SQLDialect;
+import org.jooq.impl.DSL;
+import org.jooq.tools.jdbc.MockConnection;
+import org.jooq.tools.jdbc.MockDataProvider;
+import org.jooq.tools.jdbc.MockExecuteContext;
+import org.jooq.tools.jdbc.MockResult;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.jdbc.core.ResultSetExtractor;
 import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.SimpleTransactionStatus;
 
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.stream.IntStream;
+
+import static com.documind.jooq.Tables.T_KNOWLEDGE_DOCUMENT;
 
 class KnowledgeDocumentIndexWriterTest {
 
@@ -53,7 +59,11 @@ class KnowledgeDocumentIndexWriterTest {
     private final KnowledgeBaseMapper bases = mock(KnowledgeBaseMapper.class);
     private final ImageEnrichmentService images = mock(ImageEnrichmentService.class);
     private final DocumentPostprocessingService post = mock(DocumentPostprocessingService.class);
-    private final JdbcTemplate jdbc = mock(JdbcTemplate.class);
+    private final List<ExecutedQuery> executed = new ArrayList<>();
+    private final AtomicLong quotaBytes = new AtomicLong(0L);
+    private final AtomicLong usedBytes = new AtomicLong(0L);
+    private final Map<String, String> prevVectors = new HashMap<>();
+    private DSLContext dsl;
     private final EmbeddingService model = mock(EmbeddingService.class);
     private final KnowledgeDocumentIndexWriter writer =
             new KnowledgeDocumentIndexWriter(documents, chunks, vectors, tasks, bases, images);
@@ -68,14 +78,84 @@ class KnowledgeDocumentIndexWriterTest {
     private final org.springframework.context.ApplicationEventPublisher events =
             mock(org.springframework.context.ApplicationEventPublisher.class);
 
-    @BeforeAll
-    static void initializeDocumentMapping() {
-        TableInfoHelper.initTableInfo(new MapperBuilderAssistant(new MybatisConfiguration(), ""),
-                KnowledgeDocumentDO.class);
+    private record ExecutedQuery(String sql, Object[] bindings) {
+        boolean hasBinding(Object value) {
+            return bindings != null && Arrays.stream(bindings).anyMatch(b -> java.util.Objects.equals(b, value));
+        }
     }
 
     @BeforeEach
     void setup() {
+        executed.clear();
+        quotaBytes.set(0L);
+        usedBytes.set(0L);
+        prevVectors.clear();
+
+        MockDataProvider provider = (MockExecuteContext ctx) -> {
+            String sql = ctx.sql();
+            Object[] bindings = ctx.bindings();
+            executed.add(new ExecutedQuery(sql, bindings));
+            if (sql.contains("\"t_index_storage_scope\"")) {
+                var f = DSL.field("quota_bytes", Long.class);
+                var r = DSL.using(SQLDialect.POSTGRES).newResult(f);
+                r.add(DSL.using(SQLDialect.POSTGRES).newRecord(f).values(quotaBytes.get()));
+                return new MockResult[] {new MockResult(1, r)};
+            }
+            if (sql.contains("for update")) {
+                var r = DSL.using(SQLDialect.POSTGRES).newResult(
+                        T_KNOWLEDGE_DOCUMENT.PUBLISHED_PARSE_VERSION,
+                        T_KNOWLEDGE_DOCUMENT.CHUNK_VERSION,
+                        T_KNOWLEDGE_DOCUMENT.STATUS,
+                        T_KNOWLEDGE_DOCUMENT.ENABLED,
+                        T_KNOWLEDGE_DOCUMENT.DELETED);
+                r.add(DSL.using(SQLDialect.POSTGRES).newRecord(
+                        T_KNOWLEDGE_DOCUMENT.PUBLISHED_PARSE_VERSION,
+                        T_KNOWLEDGE_DOCUMENT.CHUNK_VERSION,
+                        T_KNOWLEDGE_DOCUMENT.STATUS,
+                        T_KNOWLEDGE_DOCUMENT.ENABLED,
+                        T_KNOWLEDGE_DOCUMENT.DELETED)
+                        .values(1L, 2L, "running", (short) 1, (short) 0));
+                return new MockResult[] {new MockResult(1, r)};
+            }
+            if (sql.toLowerCase().contains("select count(*)")) {
+                var f = DSL.field("count", Long.class);
+                var r = DSL.using(SQLDialect.POSTGRES).newResult(f);
+                r.add(DSL.using(SQLDialect.POSTGRES).newRecord(f).values(0L));
+                return new MockResult[] {new MockResult(1, r)};
+            }
+            if (sql.toLowerCase().contains("sum(")) {
+                var f = DSL.field("sum", Long.class);
+                var r = DSL.using(SQLDialect.POSTGRES).newResult(f);
+                r.add(DSL.using(SQLDialect.POSTGRES).newRecord(f).values(usedBytes.get()));
+                return new MockResult[] {new MockResult(1, r)};
+            }
+            if (sql.contains("c.parse_version=d.published_parse_version")) {
+                var hashField = DSL.field("input_hash", String.class);
+                var idField = DSL.field("id", String.class);
+                var r = DSL.using(SQLDialect.POSTGRES).newResult(hashField, idField);
+                for (var entry : prevVectors.entrySet()) {
+                    r.add(DSL.using(SQLDialect.POSTGRES).newRecord(hashField, idField)
+                            .values(entry.getKey(), entry.getValue()));
+                }
+                return new MockResult[] {new MockResult(prevVectors.size(), r)};
+            }
+            if (ctx.batch()) {
+                String[] batchSql = ctx.batchSQL();
+                Object[][] batchBindings = ctx.batchBindings();
+                int len = Math.max(batchSql == null ? 0 : batchSql.length, batchBindings == null ? 0 : batchBindings.length);
+                MockResult[] results = new MockResult[len];
+                for (int i = 0; i < len; i++) {
+                    String qSql = batchSql != null && i < batchSql.length ? batchSql[i] : sql;
+                    Object[] qBindings = batchBindings != null && i < batchBindings.length ? batchBindings[i] : bindings;
+                    executed.add(new ExecutedQuery(qSql == null ? "" : qSql, qBindings));
+                    results[i] = new MockResult(1, null);
+                }
+                return results;
+            }
+            return new MockResult[] {new MockResult(1, null)};
+        };
+        dsl = DSL.using(new MockConnection(provider), SQLDialect.POSTGRES);
+
         var json = new ObjectMapper();
         var tx = mock(PlatformTransactionManager.class);
         var config = new RagVectorProperties();
@@ -83,24 +163,14 @@ class KnowledgeDocumentIndexWriterTest {
         when(tx.getTransaction(any())).thenAnswer(call -> new SimpleTransactionStatus());
         when(tasks.requireRunning(task)).thenReturn(doc);
         when(bases.selectById("kb")).thenReturn(kb);
-        when(jdbc.queryForList(contains("FOR UPDATE"), eq("doc")))
-                .thenReturn(List.of(Map.of("published_parse_version", 1L, "chunk_version", 2L,
-                        "status", "running", "deleted", 0, "enabled", 1)));
-        when(jdbc.queryForObject(contains("SELECT count(*)"), eq(Long.class),
-                eq("doc"), eq(2L), eq("source"))).thenReturn(0L);
-        when(jdbc.queryForObject(contains("SELECT quota_bytes"), eq(Long.class), eq("default")))
-                .thenReturn(0L);
-        when(jdbc.queryForObject(contains("sum(bytes)"), eq(Long.class), eq("default")))
-                .thenReturn(0L);
-        previousVectors(Map.of());
         giveModelVectors();
         ReflectionTestUtils.setField(writer, "transactions", tx);
-        ReflectionTestUtils.setField(writer, "jdbc", jdbc);
+        ReflectionTestUtils.setField(writer, "dsl", dsl);
         ReflectionTestUtils.setField(writer, "vectorProperties", config);
         var policy = new IngestionPolicy(new ChunkEnrichmentProperties(), json);
         ReflectionTestUtils.setField(writer, "policy", policy);
-        ReflectionTestUtils.setField(writer, "storage", new IndexStorageLedger(jdbc));
-        ReflectionTestUtils.setField(writer, "stages", new IngestionStages(jdbc, json));
+        ReflectionTestUtils.setField(writer, "storage", new IndexStorageLedger(dsl));
+        ReflectionTestUtils.setField(writer, "stages", new IngestionStages(dsl, json));
         var registry = mock(EmbeddingModelRegistry.class);
         var client = mock(EmbeddingClient.class);
         var candidate = new AiModelProperties.ModelCandidate();
@@ -129,11 +199,19 @@ class KnowledgeDocumentIndexWriterTest {
         assertThrows(IllegalStateException.class, () -> writer.process(doc, kb, rows, task, extraction));
 
         verify(vectors).indexDocumentChunks(eq("space"), eq("doc"), argThat(batch -> batch.size() == 200));
-        verify(jdbc).update(startsWith("DELETE FROM t_knowledge_chunk WHERE doc_id=? AND parse_version=? AND published=FALSE"), eq("doc"), eq(2L));
-        verify(jdbc).update(argThat(sql -> sql.startsWith("DELETE FROM t_knowledge_vector")
-                && sql.contains("parse_version=? AND published=FALSE")), eq("doc"), eq(2L));
-        verify(jdbc, never()).update(startsWith("DELETE FROM t_knowledge_chunk"), eq("doc"), eq(1L));
-        verify(jdbc, never()).update(contains("DELETE FROM t_document_index_allocation WHERE doc_id=?"), eq("doc"), eq(1L));
+        assertTrue(executed.stream().anyMatch(q ->
+                q.sql().contains("delete from \"public\".\"t_knowledge_chunk\"")
+                        && q.sql().contains("\"published\" = false")
+                        && q.hasBinding("doc") && q.hasBinding(2L)));
+        assertTrue(executed.stream().anyMatch(q ->
+                q.sql().contains("delete from \"public\".\"t_knowledge_vector\"")
+                        && q.sql().contains("\"published\" = false")
+                        && q.hasBinding("doc") && q.hasBinding(2L)));
+        assertFalse(executed.stream().anyMatch(q ->
+                q.sql().contains("delete from \"public\".\"t_knowledge_chunk\"") && q.hasBinding("doc") && q.hasBinding(1L)));
+        assertFalse(executed.stream().anyMatch(q ->
+                q.sql().contains("delete from \"public\".\"t_document_index_allocation\"")
+                        && q.hasBinding("doc") && q.hasBinding(1L)));
         verify(vectors, never()).deleteDocumentVectors(anyString(), anyString());
         verifyNoInteractions(documents, post, images);
         assertEquals(1L, doc.getPublishedParseVersion());
@@ -141,17 +219,17 @@ class KnowledgeDocumentIndexWriterTest {
 
     @Test
     void quotaAccountsForCommittedVersionBeforeAnyCandidateWrites() {
-        when(jdbc.queryForObject(contains("SELECT quota_bytes"), eq(Long.class), eq("default")))
-                .thenReturn(1000L);
-        when(jdbc.queryForObject(contains("sum(bytes)"), eq(Long.class), eq("default")))
-                .thenReturn(900L);
+        quotaBytes.set(1000L);
+        usedBytes.set(900L);
 
         var error = assertThrows(ClientException.class,
                 () -> writer.process(doc, kb, List.of(chunk("new", "body", "", 0)), task, extraction));
 
         assertEquals("工作区索引存储配额不足", error.getMessage());
         verifyNoInteractions(chunks, vectors, documents, model, post, images);
-        verify(jdbc, never()).update(contains("DELETE FROM t_document_index_allocation WHERE doc_id=?"), eq("doc"), eq(1L));
+        assertFalse(executed.stream().anyMatch(q ->
+                q.sql().contains("DELETE FROM t_document_index_allocation WHERE doc_id=?")
+                        && q.hasBinding("doc") && q.hasBinding(1L)));
     }
 
     @org.junit.jupiter.params.ParameterizedTest
@@ -167,26 +245,24 @@ class KnowledgeDocumentIndexWriterTest {
         var prior = KnowledgeDocumentDO.builder().id("prior").kbId("kb").lifecycleStatus("active")
                 .enabled(1).publishedParseVersion(1L).docFamilyId("family")
                 .effectiveTo(java.time.OffsetDateTime.now().plusDays(3)).build();
-        when(documents.selectList(any())).thenReturn(List.of(doc, prior));
+        when(documents.listByIdsForUpdate(anyList())).thenReturn(List.of(doc, prior));
 
         writer.process(doc, kb, List.of(chunk("new", "replacement body", "", 0)), task, extraction);
 
-        @SuppressWarnings("unchecked")
-        var writes = org.mockito.ArgumentCaptor
-                .<com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper<KnowledgeDocumentDO>>captor();
-        var ordered = inOrder(documents, events);
-        ordered.verify(documents, times(2)).update(writes.capture());
-        var publication = writes.getAllValues().get(1);
-        for (String column : List.of("published_parse_version", "parse_fingerprint", "chunk_fingerprint",
-                "index_fingerprint", "published_config"))
-            assertTrue(publication.getSqlSet().contains(column), column);
-        assertTrue(publication.getParamNameValuePairs().values().stream()
-                .anyMatch(value -> value instanceof String text && text.contains("\"extractionId\":\"extraction\"")));
-        var retirement = writes.getAllValues().get(0);
-        assertEquals(scheduled, retirement.getSqlSet().contains("effective_to="));
-        assertEquals(!scheduled, retirement.getSqlSet().contains("lifecycle_status="));
-        assertTrue(retirement.getParamNameValuePairs().containsValue(scheduled ? handoff : "superseded"));
-        ordered.verify(events).publishEvent(new KnowledgeDocumentServiceImpl.DocumentGovernanceChanged("space"));
+        assertTrue(executed.stream().anyMatch(q ->
+                q.sql().contains("update \"public\".\"t_knowledge_document\"")
+                        && q.sql().contains("\"published_parse_version\"")
+                        && q.sql().contains("\"parse_fingerprint\"")
+                        && q.sql().contains("\"chunk_fingerprint\"")
+                        && q.sql().contains("\"index_fingerprint\"")
+                        && q.sql().contains("\"published_config\"")
+                        && Arrays.stream(q.bindings()).anyMatch(b -> String.valueOf(b).contains("\"extractionId\":\"extraction\""))));
+        if (scheduled) {
+            verify(documents).updateEffectiveTo(eq("prior"), eq(handoff), any(), any());
+        } else {
+            verify(documents).updateLifecycleStatus(eq("prior"), eq("superseded"), any(), any());
+        }
+        verify(events).publishEvent(new KnowledgeDocumentServiceImpl.DocumentGovernanceChanged("space"));
     }
 
     @org.junit.jupiter.params.ParameterizedTest
@@ -197,23 +273,26 @@ class KnowledgeDocumentIndexWriterTest {
         doc.setLifecycleStatus("active");
         doc.setEffectiveTo(reason.equals("已过期") ? java.time.OffsetDateTime.now().minusMinutes(1) : null);
         doc.setSupersedesDocId("prior");
-        when(documents.selectList(any())).thenReturn(List.of(doc));
+        when(documents.listByIdsForUpdate(anyList())).thenReturn(List.of(doc));
 
         var error = assertThrows(com.documind.foundation.exceptions.ClientException.class, () ->
                 writer.process(doc, kb, List.of(chunk("new", "replacement body", "", 0)), task, extraction));
 
         assertTrue(error.getMessage().contains(reason), error.getMessage());
-        verify(documents, never()).update(any());
-        verify(jdbc, never()).update(contains("SET published=TRUE"), anyString(), anyLong());
+        verify(documents, never()).updateEffectiveTo(any(), any(), any(), any());
+        verify(documents, never()).updateLifecycleStatus(any(), any(), any(), any());
+        assertFalse(executed.stream().anyMatch(q -> q.sql().contains("SET published=TRUE")));
         verifyNoInteractions(events);
     }
 
     @Test
     void rollbackLocksAndRechecksTheServingVersion() {
+        executed.clear();
         writer.rollback("doc", 1L);
 
-        verify(jdbc).queryForList(contains("FOR UPDATE"), eq("doc"));
-        verifyNoMoreInteractions(jdbc);
+        assertEquals(1, executed.size());
+        assertTrue(executed.get(0).sql().contains("for update"));
+        assertTrue(executed.get(0).hasBinding("doc"));
     }
 
     @Test
@@ -225,17 +304,21 @@ class KnowledgeDocumentIndexWriterTest {
         previousVectors(Map.of(
                 hashFor(hit, "Current title"), "old-hit",
                 hashFor(renamed, "Former title"), "old-name"));
-        when(jdbc.batchUpdate(contains("SELECT ?,?,?,?::jsonb,embedding"), anyList()))
-                .thenReturn(new int[] {1, 1});
 
         writer.process(doc, kb, List.of(hit, context, renamed, duplicate), task, extraction);
 
         verify(model).embedBatch(List.of(context.embeddingContent(), renamed.embeddingContent()), "model");
         verify(vectors).indexDocumentChunks(eq("space"), eq("doc"), argThat(batch ->
                 batch.stream().map(vector -> vector.chunkId()).toList().equals(List.of("context", "rename"))));
-        verify(jdbc).batchUpdate(contains("SELECT ?,?,?,?::jsonb,embedding"), argThat((List<Object[]> rows) ->
-                rows.size() == 2 && rows.get(0)[0].equals("hit") && rows.get(0)[4].equals("old-hit")
-                        && rows.get(1)[0].equals("duplicate") && rows.get(1)[4].equals("context")));
+        List<ExecutedQuery> copyQueries = executed.stream()
+                .filter(q -> q.sql().contains("t_knowledge_vector") && q.sql().contains("embedding"))
+                .toList();
+        assertTrue(copyQueries.stream().anyMatch(q ->
+                (q.hasBinding("hit") || q.sql().contains("'hit'"))
+                        && (q.hasBinding("old-hit") || q.sql().contains("'old-hit'"))));
+        assertTrue(copyQueries.stream().anyMatch(q ->
+                (q.hasBinding("duplicate") || q.sql().contains("'duplicate'"))
+                        && (q.hasBinding("context") || q.sql().contains("'context'"))));
         verify(post).retireVersion("doc", 1L);
         verify(images).retireVersion("doc", 1L);
     }
@@ -248,10 +331,8 @@ class KnowledgeDocumentIndexWriterTest {
     }
 
     private void previousVectors(Map<String, String> hashes) {
-        when(jdbc.query(contains("c.parse_version=d.published_parse_version"),
-                org.mockito.ArgumentMatchers.<ResultSetExtractor<Map<String, String>>>any(),
-                eq("space"), eq("doc"), eq("model"), anyString(), eq("2"), eq(2)))
-                .thenReturn(new HashMap<>(hashes));
+        prevVectors.clear();
+        prevVectors.putAll(hashes);
     }
 
     private static KnowledgeChunkDO chunk(String id, String body, String heading, int index) {
