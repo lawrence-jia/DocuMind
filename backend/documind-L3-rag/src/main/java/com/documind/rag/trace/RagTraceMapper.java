@@ -3,6 +3,7 @@ package com.documind.rag.trace;
 import lombok.RequiredArgsConstructor;
 import org.jooq.Condition;
 import org.jooq.DSLContext;
+import org.jooq.Query;
 import org.jooq.impl.DSL;
 import org.springframework.stereotype.Repository;
 
@@ -202,14 +203,125 @@ public class RagTraceMapper {
         return DSL.and(conds);
     }
 
+    /**
+     * 在单个事务内按因果顺序批量提交 Trace 操作（RunInsert -> NodeInsert -> NodeFinish -> RunFinish）。
+     */
+    public void executeBatch(List<TraceOp> ops) {
+        if (ops == null || ops.isEmpty()) {
+            return;
+        }
+        List<RunInsert> runInserts = new ArrayList<>();
+        List<NodeInsert> nodeInserts = new ArrayList<>();
+        List<NodeFinish> nodeFinishes = new ArrayList<>();
+        List<RunFinish> runFinishes = new ArrayList<>();
+        for (TraceOp op : ops) {
+            if (op instanceof RunInsert r) runInserts.add(r);
+            else if (op instanceof NodeInsert n) nodeInserts.add(n);
+            else if (op instanceof NodeFinish nf) nodeFinishes.add(nf);
+            else if (op instanceof RunFinish rf) runFinishes.add(rf);
+        }
+        LocalDateTime now = LocalDateTime.now();
+        dsl.transaction(cfg -> {
+            DSLContext tx = DSL.using(cfg);
+            if (!runInserts.isEmpty()) {
+                List<Query> queries = new ArrayList<>(runInserts.size());
+                for (RunInsert run : runInserts) {
+                    queries.add(tx.insertInto(T_RAG_TRACE_RUN)
+                            .set(T_RAG_TRACE_RUN.ID, run.id())
+                            .set(T_RAG_TRACE_RUN.TRACE_ID, run.traceId())
+                            .set(T_RAG_TRACE_RUN.TRACE_NAME, run.traceName())
+                            .set(T_RAG_TRACE_RUN.ENTRY_METHOD, run.entryMethod())
+                            .set(T_RAG_TRACE_RUN.CONVERSATION_ID, run.conversationId())
+                            .set(T_RAG_TRACE_RUN.TASK_ID, run.taskId())
+                            .set(T_RAG_TRACE_RUN.USER_ID, run.userId())
+                            .set(T_RAG_TRACE_RUN.STATUS, run.status())
+                            .set(T_RAG_TRACE_RUN.START_TIME, run.startTime())
+                            .set(T_RAG_TRACE_RUN.EXTRA_DATA, run.extraData())
+                            .set(T_RAG_TRACE_RUN.DELETED, NOT_DELETED));
+                }
+                tx.batch(queries).execute();
+            }
+            if (!nodeInserts.isEmpty()) {
+                List<Query> queries = new ArrayList<>(nodeInserts.size());
+                for (NodeInsert node : nodeInserts) {
+                    queries.add(tx.insertInto(T_RAG_TRACE_NODE)
+                            .set(T_RAG_TRACE_NODE.ID, node.id())
+                            .set(T_RAG_TRACE_NODE.TRACE_ID, node.traceId())
+                            .set(T_RAG_TRACE_NODE.NODE_ID, node.nodeId())
+                            .set(T_RAG_TRACE_NODE.PARENT_NODE_ID, node.parentNodeId())
+                            .set(T_RAG_TRACE_NODE.DEPTH, node.depth())
+                            .set(T_RAG_TRACE_NODE.NODE_TYPE, node.nodeType())
+                            .set(T_RAG_TRACE_NODE.NODE_NAME, node.nodeName())
+                            .set(T_RAG_TRACE_NODE.CLASS_NAME, node.className())
+                            .set(T_RAG_TRACE_NODE.METHOD_NAME, node.methodName())
+                            .set(T_RAG_TRACE_NODE.STATUS, node.status())
+                            .set(T_RAG_TRACE_NODE.START_TIME, node.startTime())
+                            .set(T_RAG_TRACE_NODE.END_TIME, node.endTime())
+                            .set(T_RAG_TRACE_NODE.DURATION_MS, node.durationMs())
+                            .set(T_RAG_TRACE_NODE.EXTRA_DATA, node.extraData())
+                            .set(T_RAG_TRACE_NODE.DELETED, NOT_DELETED));
+                }
+                tx.batch(queries).execute();
+            }
+            if (!nodeFinishes.isEmpty()) {
+                List<Query> queries = new ArrayList<>(nodeFinishes.size());
+                for (NodeFinish nf : nodeFinishes) {
+                    queries.add(tx.update(T_RAG_TRACE_NODE)
+                            .set(T_RAG_TRACE_NODE.STATUS, nf.status())
+                            .set(T_RAG_TRACE_NODE.ERROR_MESSAGE, nf.errorMessage())
+                            .set(T_RAG_TRACE_NODE.END_TIME, nf.endTime())
+                            .set(T_RAG_TRACE_NODE.DURATION_MS, nf.durationMs())
+                            .set(T_RAG_TRACE_NODE.EXTRA_DATA, nf.extraData())
+                            .set(T_RAG_TRACE_NODE.UPDATE_TIME, now)
+                            .where(T_RAG_TRACE_NODE.ID.eq(nf.id()))
+                            .and(T_RAG_TRACE_NODE.DELETED.eq(NOT_DELETED)));
+                }
+                tx.batch(queries).execute();
+            }
+            if (!runFinishes.isEmpty()) {
+                List<Query> queries = new ArrayList<>(runFinishes.size());
+                for (RunFinish rf : runFinishes) {
+                    queries.add(tx.update(T_RAG_TRACE_RUN)
+                            .set(T_RAG_TRACE_RUN.STATUS, rf.status())
+                            .set(T_RAG_TRACE_RUN.ERROR_MESSAGE, rf.errorMessage())
+                            .set(T_RAG_TRACE_RUN.END_TIME, rf.endTime())
+                            .set(T_RAG_TRACE_RUN.DURATION_MS, rf.durationMs())
+                            .set(T_RAG_TRACE_RUN.EXTRA_DATA, rf.extraData())
+                            .set(T_RAG_TRACE_RUN.UPDATE_TIME, now)
+                            .where(T_RAG_TRACE_RUN.ID.eq(rf.id()))
+                            .and(T_RAG_TRACE_RUN.DELETED.eq(NOT_DELETED)));
+                }
+                tx.batch(queries).execute();
+            }
+        });
+    }
+
+    /** 单条执行 Trace 操作，用于批量事务回滚后的逐条降级写入。 */
+    public void executeSingle(TraceOp op) {
+        if (op instanceof RunInsert r) insertRun(r);
+        else if (op instanceof NodeInsert n) insertNode(n);
+        else if (op instanceof NodeFinish nf) finishNode(nf.id(), nf.status(), nf.errorMessage(),
+                nf.endTime(), nf.durationMs(), nf.extraData());
+        else if (op instanceof RunFinish rf) finishRun(rf.id(), rf.status(), rf.errorMessage(),
+                rf.endTime(), rf.durationMs(), rf.extraData());
+    }
+
+    public sealed interface TraceOp permits RunInsert, NodeInsert, NodeFinish, RunFinish { }
+
     public record RunInsert(String id, String traceId, String traceName, String entryMethod,
                             String conversationId, String taskId, String userId, String status,
-                            LocalDateTime startTime, String extraData) { }
+                            LocalDateTime startTime, String extraData) implements TraceOp { }
 
     public record NodeInsert(String id, String traceId, String nodeId, String parentNodeId, Integer depth,
                              String nodeType, String nodeName, String className, String methodName,
                              String status, LocalDateTime startTime, LocalDateTime endTime,
-                             Long durationMs, String extraData) { }
+                             Long durationMs, String extraData) implements TraceOp { }
+
+    public record NodeFinish(String id, String status, String errorMessage,
+                             LocalDateTime endTime, Long durationMs, String extraData) implements TraceOp { }
+
+    public record RunFinish(String id, String status, String errorMessage,
+                            LocalDateTime endTime, Long durationMs, String extraData) implements TraceOp { }
 
     public record RunRow(String traceId, String traceName, String entryMethod, String conversationId,
                          String taskId, String userId, String status, String errorMessage,

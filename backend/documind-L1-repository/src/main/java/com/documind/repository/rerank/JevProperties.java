@@ -18,6 +18,16 @@ public class JevProperties {
     private String reasoningEffort = "none";
     private int timeoutSeconds = 60;
     private int batchSize = 20;
+    /** Official/systemone cross-user micro-batching; disabled by default until verified on target JEV. */
+    private boolean crossUserBatchEnabled = false;
+    private int crossUserBatchMinSize = 4;
+    private int crossUserBatchMaxSize = 50;
+    private int crossUserBatchMaxChars = 48_000;
+    private long crossUserBatchMinWaitMs = 2;
+    private long crossUserBatchMaxWaitMs = 5;
+    private int crossUserBatchQueueCapacity = 1024;
+    /** Explicit isolation domain; when blank, requires authenticated UserContext.getUserId(). */
+    private String isolationDomain = "";
 
     public boolean isConfigured() {
         return enabled

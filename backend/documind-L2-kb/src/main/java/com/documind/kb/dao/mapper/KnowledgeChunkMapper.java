@@ -401,6 +401,111 @@ public class KnowledgeChunkMapper {
                 .fetch(this::toVectorHit);
     }
 
+    public record IndexedVectorHit(int queryIndex, VectorHit hit) { }
+
+    /**
+     * 单次 SQL 批量执行多个查询向量的 ANN 检索（使用 unnest + CROSS JOIN LATERAL），
+     * 按 queryIndex（0-based）与距离顺序返回。
+     */
+    public List<IndexedVectorHit> searchVectorsBatch(
+            String collectionName, List<String> vectors, int limit, OffsetDateTime asOf) {
+        if (vectors == null || vectors.isEmpty()) {
+            return List.of();
+        }
+        int candidateLimit = Math.min(1000, Math.max(limit * 4, 80));
+        var ts = JooqPgSupport.timestamptz(asOf);
+        return dsl.resultQuery(
+                        """
+                        SELECT q.ord - 1 AS query_idx, r.id, r.doc_id, r.kb_id, r.content, r.doc_name, r.file_type,
+                               r.distance, r.source_locators, r.authority_tier, r.version_label,
+                               r.effective_from, r.effective_to, r.published_parse_version
+                        FROM unnest(?::text[]) WITH ORDINALITY AS q(vec_text, ord)
+                        CROSS JOIN LATERAL (
+                            WITH ann AS (
+                                SELECT v.id, v.collection_name, v.content, v.metadata,
+                                       v.embedding <=> CAST(q.vec_text AS vector) AS distance
+                                FROM t_knowledge_vector v
+                                WHERE v.collection_name=?
+                                  AND v.serving_eligible=TRUE
+                                  AND v.doc_effective_from_bound <= ?::timestamptz
+                                  AND v.doc_effective_to_bound > ?::timestamptz
+                                  AND v.embedding IS NOT NULL
+                                ORDER BY v.embedding <=> CAST(q.vec_text AS vector)
+                                LIMIT ?
+                            )
+                            SELECT a.id, c.doc_id, c.kb_id,""" + DISPLAY_CONTENT + " AS content,"
+                                + " d.doc_name, d.file_type, a.distance, c.source_locators::text AS source_locators, "
+                                + GOVERNANCE_COLUMNS + "\n"
+                                + SCOPE_JOIN + "\n"
+                                + "JOIN ann a ON a.id=c.id AND a.collection_name=kb.collection_name\n"
+                                + "WHERE " + ELIGIBLE_FILTER + "\n"
+                                + """
+                                      AND kb.vector_enabled=TRUE AND c.chunk_type<>'parent_text'
+                                      AND a.metadata->>'doc_id'=d.id AND a.content=c.content
+                                    ORDER BY a.distance, a.id LIMIT ?
+                        ) r
+                        ORDER BY q.ord, r.distance, r.id
+                        """,
+                        vectors.toArray(String[]::new),
+                        collectionName, ts, ts, candidateLimit,
+                        collectionName, ts, ts, limit)
+                .fetch(rec -> new IndexedVectorHit(
+                        rec.get("query_idx", Integer.class),
+                        toVectorHit(rec)));
+    }
+
+    /**
+     * 单次 SQL 批量执行时间窗内多向量精确检索（小语料免全表扫描）。
+     */
+    public List<IndexedVectorHit> searchVectorsExactInWindowBatch(
+            String collectionName, List<String> vectors, int limit, OffsetDateTime asOf) {
+        if (vectors == null || vectors.isEmpty()) {
+            return List.of();
+        }
+        int candidateLimit = Math.min(1000, Math.max(limit * 4, 80));
+        var ts = JooqPgSupport.timestamptz(asOf);
+        return dsl.resultQuery(
+                        """
+                        SELECT q.ord - 1 AS query_idx, r.id, r.doc_id, r.kb_id, r.content, r.doc_name, r.file_type,
+                               r.distance, r.source_locators, r.authority_tier, r.version_label,
+                               r.effective_from, r.effective_to, r.published_parse_version
+                        FROM unnest(?::text[]) WITH ORDINALITY AS q(vec_text, ord)
+                        CROSS JOIN LATERAL (
+                            WITH window_vectors AS MATERIALIZED (
+                                SELECT v.id, v.embedding <=> CAST(q.vec_text AS vector) AS distance
+                                FROM t_knowledge_vector v
+                                WHERE v.collection_name=?
+                                  AND v.serving_eligible=TRUE
+                                  AND v.doc_effective_from_bound <= ?::timestamptz
+                                  AND v.doc_effective_to_bound > ?::timestamptz
+                                  AND v.embedding IS NOT NULL
+                            ),
+                            candidates AS (
+                                SELECT id, distance FROM window_vectors
+                                ORDER BY distance, id LIMIT ?
+                            )
+                            SELECT a.id, c.doc_id, c.kb_id,""" + DISPLAY_CONTENT + " AS content,"
+                                + " d.doc_name, d.file_type, a.distance, c.source_locators::text AS source_locators, "
+                                + GOVERNANCE_COLUMNS + "\n"
+                                + SCOPE_JOIN + "\n"
+                                + "JOIN candidates a ON a.id=c.id\n"
+                                + "JOIN t_knowledge_vector v ON v.id=c.id AND v.collection_name=kb.collection_name\n"
+                                + "WHERE " + ELIGIBLE_FILTER + "\n"
+                                + """
+                                      AND kb.vector_enabled=TRUE AND c.chunk_type<>'parent_text'
+                                      AND v.metadata->>'doc_id'=d.id AND v.content=c.content
+                                    ORDER BY a.distance, a.id LIMIT ?
+                        ) r
+                        ORDER BY q.ord, r.distance, r.id
+                        """,
+                        vectors.toArray(String[]::new),
+                        collectionName, ts, ts, candidateLimit,
+                        collectionName, ts, ts, limit)
+                .fetch(rec -> new IndexedVectorHit(
+                        rec.get("query_idx", Integer.class),
+                        toVectorHit(rec)));
+    }
+
     public List<VectorHit> searchVectorsExact(String collectionName, String vector, int limit) {
         return searchVectorsExact(collectionName, vector, limit, OffsetDateTime.now(ZoneOffset.UTC));
     }

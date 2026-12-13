@@ -99,4 +99,79 @@ class RagTraceRecorderTest {
         verify(mapper).insertRun(any());
         verifyNoMoreInteractions(mapper);
     }
+
+    @Test
+    void asyncBatchModeWritesViaExecuteBatchAndPreservesCausalOrder() {
+        RagTraceMapper asyncMapper = mock(RagTraceMapper.class);
+        RagTraceRecorder asyncRecorder = new RagTraceRecorder(asyncMapper, json, true, 64, 5000, 128);
+        try {
+            var trace = asyncRecorder.session("conv-a", "task-a", "user-a", "异步测试");
+            trace.start();
+            trace.startStage("RETRIEVAL", "混合检索", "AdaptiveRecall", "recall", Map.of("k", 10));
+            trace.completeStage(Map.of("hits", 5));
+            trace.markFirstToken();
+            trace.finish("SUCCESS", null, 88);
+            asyncRecorder.flush();
+        } finally {
+            asyncRecorder.shutdown();
+        }
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<List<RagTraceMapper.TraceOp>> captor = ArgumentCaptor.forClass(List.class);
+        verify(asyncMapper, atLeastOnce()).executeBatch(captor.capture());
+        List<RagTraceMapper.TraceOp> allOps = captor.getAllValues().stream().flatMap(List::stream).toList();
+        assertTrue(allOps.stream().anyMatch(op -> op instanceof RagTraceMapper.RunInsert));
+        assertTrue(allOps.stream().anyMatch(op -> op instanceof RagTraceMapper.NodeInsert));
+        assertTrue(allOps.stream().anyMatch(op -> op instanceof RagTraceMapper.NodeFinish));
+        assertTrue(allOps.stream().anyMatch(op -> op instanceof RagTraceMapper.RunFinish));
+        int firstRunInsert = -1, lastRunFinish = -1;
+        for (int i = 0; i < allOps.size(); i++) {
+            if (allOps.get(i) instanceof RagTraceMapper.RunInsert && firstRunInsert < 0) firstRunInsert = i;
+            if (allOps.get(i) instanceof RagTraceMapper.RunFinish) lastRunFinish = i;
+        }
+        assertTrue(firstRunInsert >= 0 && lastRunFinish > firstRunInsert);
+    }
+
+    @Test
+    void asyncBatchModeDropsGracefullyWhenQueueIsFull() {
+        RagTraceMapper slowMapper = mock(RagTraceMapper.class);
+        doAnswer(inv -> {
+            Thread.sleep(200);
+            return null;
+        }).when(slowMapper).executeBatch(anyList());
+        RagTraceRecorder asyncRecorder = new RagTraceRecorder(slowMapper, json, true, 1, 10, 2);
+        try {
+            assertDoesNotThrow(() -> {
+                for (int i = 0; i < 10; i++) {
+                    var t = asyncRecorder.session("c" + i, "t" + i, "u" + i, "q" + i);
+                    t.start();
+                    t.finish("SUCCESS", null, 1);
+                }
+            });
+        } finally {
+            asyncRecorder.shutdown();
+        }
+    }
+
+    @Test
+    void asyncBatchModeFallsBackToSingleWritesWhenBatchFails() {
+        RagTraceMapper flakyMapper = mock(RagTraceMapper.class);
+        doThrow(new IllegalStateException("batch error")).when(flakyMapper).executeBatch(anyList());
+        // Fail only the first single write; remaining ops must still be persisted.
+        doThrow(new IllegalStateException("bad row"))
+                .doNothing()
+                .when(flakyMapper).executeSingle(any());
+
+        RagTraceRecorder asyncRecorder = new RagTraceRecorder(flakyMapper, json, true, 64, 5000, 128);
+        try {
+            var trace = asyncRecorder.session("conv-f", "task-f", "user-f", "fallback");
+            trace.start();
+            trace.finish("SUCCESS", null, 12);
+            asyncRecorder.flush();
+        } finally {
+            asyncRecorder.shutdown();
+        }
+        verify(flakyMapper, atLeastOnce()).executeBatch(anyList());
+        verify(flakyMapper, atLeast(3)).executeSingle(any());
+    }
 }

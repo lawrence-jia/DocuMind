@@ -244,4 +244,31 @@ class PgKnowledgeVectorSearchServiceTest {
         var service = new PgKnowledgeVectorSearchService(mapper, props768());
         assertEquals(List.of("c81"), service.search("col", unitVector768(), 1, asOf).stream().map(Hit::chunkId).toList());
     }
+
+    @Test
+    void batchSearchGroupsHitsByQueryIndexAndFallsBackOnlyForShortQueries() {
+        var mapper = mock(KnowledgeChunkMapper.class);
+        var asOf = OffsetDateTime.parse("2026-12-02T10:00:00Z");
+        when(mapper.hasAtLeastCollectionVectors("col", 8192, asOf)).thenReturn(true);
+        var h0 = new KnowledgeChunkMapper.VectorHit("c0", "d1", "kb1", "body0", "doc.md", "md", 0.1);
+        var h1 = new KnowledgeChunkMapper.VectorHit("c1", "d1", "kb1", "body1", "doc.md", "md", 0.2);
+        when(mapper.searchVectorsBatch(eq("col"), anyList(), eq(1), eq(asOf)))
+                .thenReturn(List.of(
+                        new KnowledgeChunkMapper.IndexedVectorHit(0, h0)));
+        when(mapper.hnswSearchBudget()).thenReturn(40);
+        when(mapper.hasAtLeastCollectionVectors("col", 40, asOf)).thenReturn(true);
+        when(mapper.searchVectorsExact(eq("col"), anyString(), eq(1), eq(asOf)))
+                .thenReturn(List.of(h1));
+
+        var service = new PgKnowledgeVectorSearchService(mapper, props768());
+        float[] v2 = unitVector768();
+        v2[1] = 0.5f;
+        var results = service.searchBatch("col", List.of(unitVector768(), v2), 1, asOf);
+
+        assertEquals(2, results.size());
+        assertEquals(List.of("c0"), results.get(0).stream().map(Hit::chunkId).toList());
+        assertEquals(List.of("c1"), results.get(1).stream().map(Hit::chunkId).toList());
+        verify(mapper, times(1)).searchVectorsBatch(eq("col"), argThat(l -> l.size() == 2), eq(1), eq(asOf));
+        verify(mapper, times(1)).searchVectorsExact(eq("col"), anyString(), eq(1), eq(asOf));
+    }
 }

@@ -21,6 +21,15 @@ public class AiModelProperties {
     private int embeddingMaxConcurrent = 4;
     private int embeddingBatchSize = 32;
     private int embeddingBatchMaxChars = 32_000;
+    /** 在线查询动态合批参数：空闲直发，繁忙时短窗口合批（2~5ms），高积压直接满批。 */
+    private boolean embeddingDynamicBatchEnabled = true;
+    private int embeddingDynamicBatchMinSize = 4;
+    private int embeddingDynamicBatchMaxSize = 16;
+    private long embeddingDynamicBatchMinWaitMs = 2;
+    private long embeddingDynamicBatchMaxWaitMs = 5;
+    private int embeddingDynamicBatchQueueCapacity = 1024;
+    /** 合批安全域模式：USER（按登录用户隔离，未登录直通不跨用户合批）或 SHARED（显式单租户共享）。 */
+    private String embeddingBatchIsolationMode = "USER";
 
     private ModelGroup embedding = new ModelGroup();
     private ChatModelGroup chat = new ChatModelGroup();

@@ -643,20 +643,7 @@ public class PgKnowledgeVectorSearchService implements KnowledgeVectorSearchServ
         if (collectionName == null || collectionName.isBlank())
             throw new ClientException("向量空间不能为空");
         if (topK < 1 || topK > 200) throw new ClientException("topK 必须在 1 到 200 之间");
-        if (queryVector == null || queryVector.length != vectorProperties.getDimension()) {
-            throw new ClientException("查询向量维度不匹配");
-        }
-        // 节点 2: 序列化为 PostgreSQL vector 文本格式 "[0.123, -0.456, ...]"
-        StringJoiner literal = new StringJoiner(",", "[", "]");
-        boolean nonzero = false;
-        for (float value : queryVector) {
-            if (!Float.isFinite(value)) throw new ClientException("查询向量包含非有限数值");
-            nonzero |= value != 0;
-            literal.add(Float.toString(value));
-        }
-        if (!nonzero) throw new ClientException("余弦检索不接受零向量");
-
-        String vectorLiteral = literal.toString();
+        String vectorLiteral = toVectorLiteral(queryVector);
         List<KnowledgeChunkMapper.VectorHit> rows =
                 readTransaction != null
                         ? readTransaction.execute(
@@ -666,6 +653,100 @@ public class PgKnowledgeVectorSearchService implements KnowledgeVectorSearchServ
             return List.of();
         }
         return rows.stream().map(this::toVectorHit).toList();
+    }
+
+    @Override
+    public List<List<Hit>> searchBatch(
+            String collectionName, List<float[]> queryVectors, int topK, OffsetDateTime asOf) {
+        if (queryVectors == null || queryVectors.isEmpty()) {
+            return List.of();
+        }
+        if (queryVectors.size() == 1) {
+            return List.of(search(collectionName, queryVectors.get(0), topK, asOf));
+        }
+        if (collectionName == null || collectionName.isBlank()) {
+            throw new ClientException("向量空间不能为空");
+        }
+        if (topK < 1 || topK > 200) {
+            throw new ClientException("topK 必须在 1 到 200 之间");
+        }
+        List<String> literals = new ArrayList<>(queryVectors.size());
+        for (float[] vector : queryVectors) {
+            literals.add(toVectorLiteral(vector));
+        }
+        List<List<KnowledgeChunkMapper.VectorHit>> grouped =
+                readTransaction != null
+                        ? readTransaction.execute(
+                                status -> executeVectorSearchBatch(collectionName, literals, topK, asOf))
+                        : executeVectorSearchBatch(collectionName, literals, topK, asOf);
+        List<List<Hit>> results = new ArrayList<>(literals.size());
+        for (List<KnowledgeChunkMapper.VectorHit> rows : grouped) {
+            results.add(rows.isEmpty() ? List.of() : rows.stream().map(this::toVectorHit).toList());
+        }
+        return results;
+    }
+
+    private String toVectorLiteral(float[] queryVector) {
+        if (queryVector == null || queryVector.length != vectorProperties.getDimension()) {
+            throw new ClientException("查询向量维度不匹配");
+        }
+        StringJoiner literal = new StringJoiner(",", "[", "]");
+        boolean nonzero = false;
+        for (float value : queryVector) {
+            if (!Float.isFinite(value)) throw new ClientException("查询向量包含非有限数值");
+            nonzero |= value != 0;
+            literal.add(Float.toString(value));
+        }
+        if (!nonzero) throw new ClientException("余弦检索不接受零向量");
+        return literal.toString();
+    }
+
+    private List<List<KnowledgeChunkMapper.VectorHit>> executeVectorSearchBatch(
+            String collectionName, List<String> literals, int topK, OffsetDateTime asOf) {
+        boolean useAnn = chunks.hasAtLeastCollectionVectors(collectionName, EXACT_WINDOW_THRESHOLD, asOf);
+        boolean iterativeScan = useAnn && readTransaction != null && supportsHnswIterativeScan();
+        if (iterativeScan) {
+            chunks.enableHnswIterativeScan();
+        }
+        List<KnowledgeChunkMapper.IndexedVectorHit> flat =
+                useAnn
+                        ? chunks.searchVectorsBatch(collectionName, literals, topK, asOf)
+                        : chunks.searchVectorsExactInWindowBatch(collectionName, literals, topK, asOf);
+        List<List<KnowledgeChunkMapper.VectorHit>> grouped = new ArrayList<>(literals.size());
+        for (int i = 0; i < literals.size(); i++) {
+            grouped.add(new ArrayList<>());
+        }
+        if (flat != null) {
+            for (var item : flat) {
+                if (item != null && item.hit() != null
+                        && item.queryIndex() >= 0 && item.queryIndex() < literals.size()) {
+                    grouped.get(item.queryIndex()).add(item.hit());
+                }
+            }
+        }
+        boolean anyShort = grouped.stream().anyMatch(rows -> rows.size() < topK);
+        if (!anyShort) {
+            return grouped;
+        }
+        int candidateLimit = annCandidateLimit(topK);
+        if (useAnn && !iterativeScan) {
+            Integer budget = chunks.hnswSearchBudget();
+            if (budget != null && budget > 0) candidateLimit = Math.min(candidateLimit, budget);
+        }
+        boolean needsExactFallback =
+                chunks.hasAtLeastCollectionVectors(collectionName, candidateLimit, asOf)
+                        || chunks.hasStagedCollectionVectors(collectionName);
+        if (!needsExactFallback) {
+            return grouped;
+        }
+        for (int i = 0; i < literals.size(); i++) {
+            if (grouped.get(i).size() < topK) {
+                List<KnowledgeChunkMapper.VectorHit> exact =
+                        chunks.searchVectorsExact(collectionName, literals.get(i), topK, asOf);
+                grouped.set(i, exact == null ? List.of() : exact);
+            }
+        }
+        return grouped;
     }
 
     private List<KnowledgeChunkMapper.VectorHit> executeVectorSearch(

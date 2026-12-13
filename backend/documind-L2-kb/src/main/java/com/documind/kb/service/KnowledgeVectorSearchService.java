@@ -22,6 +22,18 @@ public interface KnowledgeVectorSearchService {
     }
     List<Hit> search(String collectionName, float[] queryVector, int topK, OffsetDateTime asOf);
 
+    /**
+     * 批量向量检索：输入多个查询向量，按输入顺序独立返回各自 Top-K 命中列表。
+     * 默认逐条回退到 {@link #search(String, float[], int, OffsetDateTime)}。
+     */
+    default List<List<Hit>> searchBatch(
+            String collectionName, List<float[]> queryVectors, int topK, OffsetDateTime asOf) {
+        if (queryVectors == null || queryVectors.isEmpty()) {
+            return List.of();
+        }
+        return queryVectors.stream().map(v -> search(collectionName, v, topK, asOf)).toList();
+    }
+
     /** Sparse rank is independent of cosine distance. */
     default List<Hit> searchKeywords(String collectionName, String question, int topK) {
         return searchKeywords(collectionName, question, topK, OffsetDateTime.now(ZoneOffset.UTC));

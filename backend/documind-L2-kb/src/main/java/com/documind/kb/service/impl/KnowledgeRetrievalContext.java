@@ -52,6 +52,22 @@ final class KnowledgeRetrievalContext {
                             .filter(Objects::nonNull)
                             .toList(),
                     cache);
+        // Batch-prefetch first-hop neighbors, evidence chunks, and relation chunks across all ranked seeds
+        // to avoid per-hit DB round-trips inside the loop below.
+        var prefetch = new LinkedHashSet<String>();
+        for (var hit : ranked) {
+            var seed = cache.get(hit.chunkId());
+            if (seed == null || !same(seed, hit.docId(), hit.kbId(), hit.publishedParseVersion())) continue;
+            if ("text".equals(seed.getChunkType())) {
+                if (seed.getPreChunkId() != null) prefetch.add(seed.getPreChunkId());
+                if (seed.getNextChunkId() != null) prefetch.add(seed.getNextChunkId());
+            }
+            prefetch.addAll(ids(seed.getEvidenceChunkIds()));
+            ids(seed.getRelationChunks()).stream().limit(8).forEach(prefetch::add);
+        }
+        if (!prefetch.isEmpty()) {
+            load(collection, List.copyOf(prefetch), cache);
+        }
         var results = new LinkedHashMap<String, Hit>();
         for (var hit : ranked) {
             var seed = cache.get(hit.chunkId());

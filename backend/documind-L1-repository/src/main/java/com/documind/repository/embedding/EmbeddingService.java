@@ -17,6 +17,13 @@ public interface EmbeddingService {
      */
     List<List<Float>> embedBatch(List<String> texts, String modelId);
 
+    /**
+     * 在线查询批量向量化：默认回退到 {@link #embedBatch(List, String)}，动态批处理实现可跨请求合批。
+     */
+    default List<List<Float>> embedQueries(List<String> texts, String modelId) {
+        return embedBatch(texts, modelId);
+    }
+
     /** 向量所属的模型空间；无法提供模型配置时返回 null。 */
     default String modelSignature(String modelId) {
         return null;
