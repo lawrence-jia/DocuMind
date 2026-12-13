@@ -85,6 +85,10 @@ final class DynamicEmbeddingBatcher implements AutoCloseable {
         return delegate.targetWaitMs(queued);
     }
 
+    int activeQueueCount() {
+        return delegate.activeQueueCount();
+    }
+
     @Override
     public void close() {
         delegate.close();

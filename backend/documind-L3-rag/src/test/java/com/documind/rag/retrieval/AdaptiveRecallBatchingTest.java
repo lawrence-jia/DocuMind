@@ -90,4 +90,36 @@ class AdaptiveRecallBatchingTest {
             executor.shutdownNow();
         }
     }
+
+    @Test
+    void preservesVectorDistanceWhenBm25AndVectorMatchSameChunk() {
+        var catalog = mock(KnowledgeBaseCatalog.class);
+        var search = mock(KnowledgeVectorSearchService.class);
+        var embeddings = mock(EmbeddingService.class);
+        var retrieval = mock(RagRetrievalService.class);
+        var limits = new ResourceLimiter(6, 4, 4, 4, 8, 1500, false);
+        var config = new RagChatProperties();
+        var executor = Executors.newFixedThreadPool(4);
+        try {
+            var scope = new KnowledgeBaseCatalog.Scope("kb-1", "KB 1", "col-1", "emb-1", true, true);
+            when(catalog.requireReady("kb-1")).thenReturn(scope);
+            when(embeddings.embed(eq("q1"), eq("emb-1"))).thenReturn(List.of(1f, 0f));
+
+            var bm25Hit = new Hit("c1", "d1", "kb-1", "shared chunk", null, "doc1", "md",
+                    List.of(), "keyword", 12.3, List.of("c1"), List.of("c1"));
+            var vectorHit = new Hit("c1", "d1", "kb-1", "shared chunk", 0.1, "doc1", "md");
+            when(search.searchKeywords(eq("col-1"), eq("q1"), eq(10), any(OffsetDateTime.class)))
+                    .thenReturn(List.of(bm25Hit));
+            when(search.search(eq("col-1"), any(float[].class), eq(10), any(OffsetDateTime.class)))
+                    .thenReturn(List.of(vectorHit));
+
+            var recall = new AdaptiveRecall(catalog, search, embeddings, limits, config, retrieval, executor);
+            var batch = recall.new Session(List.of("kb-1"), () -> false).recall(List.of("q1"), 10, false);
+
+            assertEquals(1, batch.hits().size());
+            assertEquals(0.1, batch.hits().get(0).distance());
+        } finally {
+            executor.shutdownNow();
+        }
+    }
 }

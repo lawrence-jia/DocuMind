@@ -6,12 +6,12 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Semaphore;
-import java.util.concurrent.SynchronousQueue;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
@@ -90,12 +90,16 @@ public final class DynamicMicroBatcher<K, I, O> implements AutoCloseable {
                         this.maxConcurrent,
                         0L,
                         TimeUnit.MILLISECONDS,
-                        new SynchronousQueue<>(),
+                        new ArrayBlockingQueue<>(this.maxConcurrent),
                         r -> {
                             Thread t = new Thread(r, this.namePrefix + "-worker-" + workerSeq.incrementAndGet());
                             t.setDaemon(true);
                             return t;
                         });
+    }
+
+    public int activeQueueCount() {
+        return queues.size();
     }
 
     public O submit(K key, I item) {
@@ -115,59 +119,64 @@ public final class DynamicMicroBatcher<K, I, O> implements AutoCloseable {
             throw new ServiceException(namePrefix + " 服务正在关闭");
         }
         long deadlineNanos = System.nanoTime() + timeoutNanos;
-        KeyQueue kq = queues.computeIfAbsent(key, KeyQueue::new);
         List<PendingItem> submitted = new ArrayList<>(items.size());
         try {
             for (I item : items) {
                 int weight = Math.max(0, weightFn == null ? 1 : weightFn.applyAsInt(item));
-                submitted.add(enqueue(kq, item, weight, deadlineNanos));
+                submitted.add(enqueue(key, item, weight, deadlineNanos));
             }
             List<O> results = new ArrayList<>(submitted.size());
             for (int i = 0; i < submitted.size(); i++) {
                 PendingItem pending = submitted.get(i);
-                results.add(await(kq, pending, deadlineNanos, submitted, i));
+                results.add(await(pending, deadlineNanos, submitted, i));
             }
             return results;
         } catch (RuntimeException ex) {
-            cancelAndRemove(kq, submitted, 0);
+            cancelAndRemove(submitted, 0);
             throw ex;
         }
     }
 
-    private PendingItem enqueue(KeyQueue kq, I item, int weight, long deadlineNanos) {
-        PendingItem pending = new PendingItem(item, weight, deadlineNanos, new CompletableFuture<>());
-        kq.lock.lock();
-        try {
-            if (closed.get()) {
-                throw new ServiceException(namePrefix + " 服务正在关闭");
+    private PendingItem enqueue(K key, I item, int weight, long deadlineNanos) {
+        while (true) {
+            KeyQueue kq = queues.computeIfAbsent(key, KeyQueue::new);
+            PendingItem pending = new PendingItem(kq, item, weight, deadlineNanos, new CompletableFuture<>());
+            kq.lock.lock();
+            try {
+                if (closed.get()) {
+                    throw new ServiceException(namePrefix + " 服务正在关闭");
+                }
+                if (kq.retired) {
+                    continue;
+                }
+                pruneLocked(kq, System.nanoTime());
+                if (kq.items.size() >= queueCapacity) {
+                    throw new ServiceException(namePrefix + " 排队已满，请稍后重试");
+                }
+                kq.items.add(pending);
+                kq.startDispatcherIfNeeded();
+                kq.notEmpty.signalAll();
+                return pending;
+            } finally {
+                kq.lock.unlock();
             }
-            pruneLocked(kq, System.nanoTime());
-            if (kq.items.size() >= queueCapacity) {
-                throw new ServiceException(namePrefix + " 排队已满，请稍后重试");
-            }
-            kq.items.add(pending);
-            kq.startDispatcherIfNeeded();
-            kq.notEmpty.signalAll();
-        } finally {
-            kq.lock.unlock();
         }
-        return pending;
     }
 
-    private O await(KeyQueue kq, PendingItem pending, long deadlineNanos, List<PendingItem> all, int fromIndex) {
+    private O await(PendingItem pending, long deadlineNanos, List<PendingItem> all, int fromIndex) {
         long remainingNanos = deadlineNanos - System.nanoTime();
         if (remainingNanos <= 0L) {
-            cancelAndRemove(kq, all, fromIndex);
+            cancelAndRemove(all, fromIndex);
             throw new ServiceException(namePrefix + " 批量等待超时");
         }
         try {
             return pending.future.get(remainingNanos, TimeUnit.NANOSECONDS);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-            cancelAndRemove(kq, all, fromIndex);
+            cancelAndRemove(all, fromIndex);
             throw new ServiceException(namePrefix + " 请求已取消");
         } catch (TimeoutException e) {
-            cancelAndRemove(kq, all, fromIndex);
+            cancelAndRemove(all, fromIndex);
             throw new ServiceException(namePrefix + " 批量等待超时");
         } catch (ExecutionException e) {
             Throwable cause = e.getCause();
@@ -178,15 +187,17 @@ public final class DynamicMicroBatcher<K, I, O> implements AutoCloseable {
         }
     }
 
-    private void cancelAndRemove(KeyQueue kq, List<PendingItem> items, int fromIndex) {
+    private void cancelAndRemove(List<PendingItem> items, int fromIndex) {
         for (int i = fromIndex; i < items.size(); i++) {
-            items.get(i).cancelled.set(true);
-        }
-        kq.lock.lock();
-        try {
-            kq.items.removeIf(p -> p.cancelled.get());
-        } finally {
-            kq.lock.unlock();
+            PendingItem p = items.get(i);
+            p.cancelled.set(true);
+            KeyQueue kq = p.queue;
+            kq.lock.lock();
+            try {
+                kq.items.removeIf(item -> item.cancelled.get());
+            } finally {
+                kq.lock.unlock();
+            }
         }
     }
 
@@ -237,39 +248,59 @@ public final class DynamicMicroBatcher<K, I, O> implements AutoCloseable {
         return Math.max(0.0, Math.min(1.0, raw));
     }
 
+    private void retireLocked(KeyQueue kq) {
+        kq.dispatcherRunning = false;
+        kq.retired = true;
+        queues.remove(kq.key, kq);
+    }
+
     private void dispatchLoop(KeyQueue kq) {
-        while (true) {
-            if (!waitUntilWorkOrIdleExit(kq)) {
-                return;
-            }
-            // Acquire an execution permit BEFORE draining from the bounded queue so no unbounded
-            // backlog can accumulate in the worker executor.
-            if (!acquirePermit(kq)) {
-                return;
-            }
-            List<PendingItem> batch = null;
-            boolean handedOff = false;
-            try {
-                batch = takeBatch(kq);
-                if (batch == null) {
+        try {
+            while (true) {
+                if (!waitUntilWorkOrIdleExit(kq)) {
                     return;
                 }
-                if (batch.isEmpty()) {
-                    continue;
+                // Acquire an execution permit BEFORE draining from the bounded queue so no unbounded
+                // backlog can accumulate in the worker executor.
+                if (!acquirePermit(kq)) {
+                    return;
                 }
-                List<PendingItem> toRun = batch;
-                inFlight.incrementAndGet();
+                List<PendingItem> batch = null;
+                boolean handedOff = false;
                 try {
-                    workers.execute(() -> runBatch(kq.key, toRun));
-                    handedOff = true;
-                } catch (RuntimeException rejected) {
-                    inFlight.decrementAndGet();
-                    toRun.forEach(item -> item.future.completeExceptionally(rejected));
+                    batch = takeBatch(kq);
+                    if (batch == null) {
+                        return;
+                    }
+                    if (batch.isEmpty()) {
+                        continue;
+                    }
+                    List<PendingItem> toRun = batch;
+                    inFlight.incrementAndGet();
+                    try {
+                        workers.execute(() -> runBatch(kq.key, toRun));
+                        handedOff = true;
+                    } catch (RuntimeException rejected) {
+                        inFlight.decrementAndGet();
+                        toRun.forEach(item -> item.future.completeExceptionally(rejected));
+                    }
+                } finally {
+                    if (!handedOff) {
+                        executionPermits.release();
+                    }
+                }
+            }
+        } finally {
+            kq.lock.lock();
+            try {
+                if (!closed.get() && !kq.items.isEmpty()) {
+                    kq.dispatcherRunning = false;
+                    kq.startDispatcherIfNeeded();
+                } else {
+                    retireLocked(kq);
                 }
             } finally {
-                if (!handedOff) {
-                    executionPermits.release();
-                }
+                kq.lock.unlock();
             }
         }
     }
@@ -283,20 +314,20 @@ public final class DynamicMicroBatcher<K, I, O> implements AutoCloseable {
                     return true;
                 }
                 if (closed.get()) {
-                    kq.dispatcherRunning = false;
+                    retireLocked(kq);
                     return false;
                 }
                 kq.notEmpty.awaitNanos(TimeUnit.MILLISECONDS.toNanos(Math.max(10L, maxWaitMs)));
                 pruneLocked(kq, System.nanoTime());
                 if (kq.items.isEmpty()) {
-                    kq.dispatcherRunning = false;
+                    retireLocked(kq);
                     return false;
                 }
                 return true;
             }
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-            kq.dispatcherRunning = false;
+            retireLocked(kq);
             return false;
         } finally {
             kq.lock.unlock();
@@ -314,6 +345,7 @@ public final class DynamicMicroBatcher<K, I, O> implements AutoCloseable {
                 try {
                     pruneLocked(kq, System.nanoTime());
                     if (kq.items.isEmpty()) {
+                        retireLocked(kq);
                         return false;
                     }
                 } finally {
@@ -323,7 +355,7 @@ public final class DynamicMicroBatcher<K, I, O> implements AutoCloseable {
                 Thread.currentThread().interrupt();
                 kq.lock.lock();
                 try {
-                    kq.dispatcherRunning = false;
+                    retireLocked(kq);
                 } finally {
                     kq.lock.unlock();
                 }
@@ -332,7 +364,7 @@ public final class DynamicMicroBatcher<K, I, O> implements AutoCloseable {
         }
         kq.lock.lock();
         try {
-            kq.dispatcherRunning = false;
+            retireLocked(kq);
         } finally {
             kq.lock.unlock();
         }
@@ -345,7 +377,7 @@ public final class DynamicMicroBatcher<K, I, O> implements AutoCloseable {
             pruneLocked(kq, System.nanoTime());
             if (kq.items.isEmpty()) {
                 if (closed.get()) {
-                    kq.dispatcherRunning = false;
+                    retireLocked(kq);
                     return null;
                 }
                 return List.of();
@@ -383,7 +415,7 @@ public final class DynamicMicroBatcher<K, I, O> implements AutoCloseable {
             return batch;
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-            kq.dispatcherRunning = false;
+            retireLocked(kq);
             return null;
         } finally {
             kq.lock.unlock();
@@ -455,13 +487,15 @@ public final class DynamicMicroBatcher<K, I, O> implements AutoCloseable {
     }
 
     private final class PendingItem {
+        final KeyQueue queue;
         final I value;
         final int weight;
         final long deadlineNanos;
         final AtomicBoolean cancelled = new AtomicBoolean();
         final CompletableFuture<O> future;
 
-        PendingItem(I value, int weight, long deadlineNanos, CompletableFuture<O> future) {
+        PendingItem(KeyQueue queue, I value, int weight, long deadlineNanos, CompletableFuture<O> future) {
+            this.queue = queue;
             this.value = value;
             this.weight = weight;
             this.deadlineNanos = deadlineNanos;
@@ -475,6 +509,7 @@ public final class DynamicMicroBatcher<K, I, O> implements AutoCloseable {
         final Condition notEmpty = lock.newCondition();
         final List<PendingItem> items = new ArrayList<>();
         boolean dispatcherRunning;
+        boolean retired;
 
         KeyQueue(K key) {
             this.key = key;

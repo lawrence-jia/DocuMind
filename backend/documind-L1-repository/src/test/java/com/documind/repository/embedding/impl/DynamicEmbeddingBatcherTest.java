@@ -153,12 +153,41 @@ class DynamicEmbeddingBatcherTest {
                 for (Future<?> f : futures) {
                     f.get(5, TimeUnit.SECONDS);
                 }
+                // After downstream recovers, a fresh request MUST still be dispatched and succeed!
+                assertEquals(List.of(1.0f), batcher.submit("after-recovery", "m1"));
             } finally {
                 pool.shutdownNow();
             }
         }
         assertTrue(rejected.get() >= 9, "expected most excess requests rejected immediately, got rejected=" + rejected.get());
-        assertEquals(1, executed.get(), "timed-out requests must NOT execute after downstream unblocks");
+        assertEquals(2, executed.get(), "only first + post-recovery requests should execute (timed-out requests skipped)");
         assertTrue(timedOut.get() <= 1, "expected at most 1 queued item to time out, got=" + timedOut.get());
+    }
+
+    @Test
+    void handlesTenThousandRapidHandoffsWithoutUnexpectedRejection() {
+        try (var batcher = new DynamicEmbeddingBatcher(
+                (texts, modelId) -> texts.stream().map(t -> List.of(1.0f)).toList(),
+                1, 1, 4096, 0, 1, 2, 64, 5L)) {
+            for (int i = 0; i < 10_000; i++) {
+                assertEquals(List.of(1.0f), batcher.submit("fast-" + i, "m1"));
+            }
+        }
+    }
+
+    @Test
+    void evictsIdleUserQueuesAfterCompletion() throws Exception {
+        try (var batcher = new DynamicEmbeddingBatcher(
+                (texts, modelId) -> texts.stream().map(t -> List.of(1.0f)).toList(),
+                2, 4, 4096, 2, 5, 2, 16, 5L)) {
+            for (int i = 0; i < 20; i++) {
+                assertEquals(List.of(1.0f), batcher.submit("user:" + i, "q-" + i, "m1"));
+            }
+            long deadline = System.currentTimeMillis() + 2000L;
+            while (batcher.activeQueueCount() > 0 && System.currentTimeMillis() < deadline) {
+                Thread.sleep(20L);
+            }
+            assertEquals(0, batcher.activeQueueCount(), "idle per-user queues should be evicted");
+        }
     }
 }

@@ -75,7 +75,8 @@ public class AdaptiveRecall {
         }
 
         Batch recall(List<String> queries, int depth, boolean expand) {
-            var tasks = new ArrayList<CompletableFuture<Channel>>();
+            var lexicalTasks = new ArrayList<CompletableFuture<Channel>>();
+            var vectorTasks = new ArrayList<CompletableFuture<Channel>>();
             // 1. Start embedding prefetch asynchronously so BM25 and entity channels run in parallel.
             boolean hasMissingVectors = scopes.values().stream()
                     .filter(Scope::vectorEnabled)
@@ -92,12 +93,12 @@ public class AdaptiveRecall {
             for (var scope : scopes.values()) {
                 String collection = scope.collectionName();
                 for (var query : queries) {
-                    if (scope.keywordEnabled()) tasks.add(submit("bm25", () -> limits.database.call(() -> {
+                    if (scope.keywordEnabled()) lexicalTasks.add(submit("bm25", () -> limits.database.call(() -> {
                         var weights = expand ? retrieval.collectLexicalExpansions(scope, query) : Map.<String,Double>of();
                         return weights.isEmpty() ? search.searchKeywords(collection, query, depth, asOf)
                                 : search.searchKeywordsExpanded(collection, query, weights, depth, asOf);
                     })));
-                    if (expand) tasks.add(submit("entity", () -> limits.database.call(
+                    if (expand) lexicalTasks.add(submit("entity", () -> limits.database.call(
                             () -> search.searchEntities(collection, query, depth, asOf))));
                 }
             }
@@ -164,11 +165,14 @@ public class AdaptiveRecall {
                 }, executor);
                 for (int i = 0; i < queries.size(); i++) {
                     final int idx = i;
-                    tasks.add(scopeVectorFuture.thenApply(list -> list.get(idx)));
+                    vectorTasks.add(scopeVectorFuture.thenApply(list -> list.get(idx)));
                 }
             }
 
-            var channels = tasks.stream().map(CompletableFuture::join).toList();
+            // Preserve original fusion order (vector -> lexical) and retain non-null vector distance.
+            var channels = new ArrayList<Channel>(vectorTasks.size() + lexicalTasks.size());
+            vectorTasks.stream().map(CompletableFuture::join).forEach(channels::add);
+            lexicalTasks.stream().map(CompletableFuture::join).forEach(channels::add);
             check();
             if (!channels.isEmpty() && channels.stream().allMatch(Channel::failed))
                 throw new com.documind.foundation.exceptions.ClientException("检索服务暂时不可用");
@@ -180,7 +184,8 @@ public class AdaptiveRecall {
                 for (var hit : channel.hits()) {
                     String id = key(hit);
                     if (hit.content().isBlank() || !seen.add(id)) continue;
-                    unique.putIfAbsent(id, hit);
+                    unique.merge(id, hit, (existing, incoming) ->
+                            existing.distance() == null && incoming.distance() != null ? incoming : existing);
                     scores.merge(id, 1.0 / (config.getRrfK() + ++rank), Double::sum);
                 }
             }

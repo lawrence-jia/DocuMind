@@ -1,11 +1,42 @@
 package com.documind.rag.config;
 
+import com.documind.foundation.context.LoginUser;
+import com.documind.foundation.context.UserContext;
 import org.springframework.context.annotation.*;
+import org.springframework.core.task.TaskDecorator;
 import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
 import java.util.concurrent.*;
 
 @Configuration(proxyBeanMethods = false)
 public class RagExecutionConfiguration {
+
+    /**
+     * Propagates {@link UserContext} from the submitting thread into pooled worker threads and
+     * restores the previous thread-local value afterwards so reused threads never leak old users.
+     */
+    private static TaskDecorator userContextDecorator() {
+        return runnable -> {
+            LoginUser captured = UserContext.get();
+            return () -> {
+                LoginUser previous = UserContext.get();
+                if (captured == null) {
+                    UserContext.clear();
+                } else {
+                    UserContext.set(captured);
+                }
+                try {
+                    runnable.run();
+                } finally {
+                    if (previous == null) {
+                        UserContext.clear();
+                    } else {
+                        UserContext.set(previous);
+                    }
+                }
+            };
+        };
+    }
+
     @Bean("ragChatExecutor")
     public ThreadPoolTaskExecutor chatExecutor(RagChatProperties properties) {
         var executor = new ThreadPoolTaskExecutor();
@@ -13,6 +44,7 @@ public class RagExecutionConfiguration {
         executor.setMaxPoolSize(properties.getMaxConcurrentTasks());
         executor.setQueueCapacity(properties.getMaxQueuedTasks());
         executor.setThreadNamePrefix("rag-chat-");
+        executor.setTaskDecorator(userContextDecorator());
         executor.setRejectedExecutionHandler(new ThreadPoolExecutor.AbortPolicy());
         executor.setWaitForTasksToCompleteOnShutdown(false);
         return executor;
@@ -36,6 +68,7 @@ public class RagExecutionConfiguration {
         executor.setMaxPoolSize(8);
         executor.setQueueCapacity(32);
         executor.setThreadNamePrefix("rag-recall-");
+        executor.setTaskDecorator(userContextDecorator());
         executor.setRejectedExecutionHandler(new ThreadPoolExecutor.CallerRunsPolicy());
         return executor;
     }
@@ -47,6 +80,7 @@ public class RagExecutionConfiguration {
         executor.setMaxPoolSize(4);
         executor.setQueueCapacity(64);
         executor.setThreadNamePrefix("rag-summary-");
+        executor.setTaskDecorator(userContextDecorator());
         executor.setRejectedExecutionHandler(new ThreadPoolExecutor.AbortPolicy());
         executor.setWaitForTasksToCompleteOnShutdown(false);
         return executor;
