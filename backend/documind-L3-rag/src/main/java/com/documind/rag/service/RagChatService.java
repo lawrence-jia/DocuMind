@@ -3,6 +3,7 @@ package com.documind.rag.service;
 import com.documind.foundation.exceptions.ClientException;
 import com.documind.rag.attachment.ChatAttachmentService;
 import com.documind.rag.config.RagChatProperties;
+import com.documind.rag.config.RagExecutionConfiguration;
 import com.documind.rag.controller.dto.RagChatRequest;
 import com.documind.rag.history.RagHistoryStore;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -255,7 +256,7 @@ public class RagChatService {
             synchronized (workLock) {
                 if (workState != 0) return;
                 workState = 2;
-                if (executor instanceof ThreadPoolTaskExecutor spring) spring.getThreadPoolExecutor().remove(work);
+                if (executor instanceof ThreadPoolTaskExecutor spring) RagExecutionConfiguration.removeQueuedTask(spring, work);
                 else if (executor instanceof ThreadPoolExecutor pool) pool.remove(work);
             }
             releaseSlot();

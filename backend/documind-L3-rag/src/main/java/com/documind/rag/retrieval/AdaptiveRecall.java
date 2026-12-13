@@ -169,10 +169,17 @@ public class AdaptiveRecall {
                 }
             }
 
-            // Preserve original fusion order (vector -> lexical) and retain non-null vector distance.
+            // RRF ties follow first encounter order, independent of which channel finished first.
             var channels = new ArrayList<Channel>(vectorTasks.size() + lexicalTasks.size());
-            vectorTasks.stream().map(CompletableFuture::join).forEach(channels::add);
-            lexicalTasks.stream().map(CompletableFuture::join).forEach(channels::add);
+            var vector = vectorTasks.iterator();
+            var lexical = lexicalTasks.iterator();
+            for (var scope : scopes.values()) {
+                for (int i = 0; i < queries.size(); i++) {
+                    if (scope.vectorEnabled()) channels.add(vector.next().join());
+                    if (scope.keywordEnabled()) channels.add(lexical.next().join());
+                    if (expand) channels.add(lexical.next().join());
+                }
+            }
             check();
             if (!channels.isEmpty() && channels.stream().allMatch(Channel::failed))
                 throw new com.documind.foundation.exceptions.ClientException("检索服务暂时不可用");

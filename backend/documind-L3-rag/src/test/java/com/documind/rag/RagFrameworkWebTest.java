@@ -168,4 +168,46 @@ class RagFrameworkWebTest {
         }
     }
 
+    @Test
+    void cancellingQueuedChatImmediatelyFreesDecoratedQueueSlot() throws Exception {
+        var properties = new com.documind.rag.config.RagChatProperties();
+        properties.setMaxConcurrentTasks(1);
+        properties.setMaxQueuedTasks(1);
+        var config = new com.documind.rag.config.RagExecutionConfiguration();
+        var executor = config.chatExecutor(properties);
+        executor.initialize();
+        var scheduler = config.chatDeadlines();
+        var gate = new java.util.concurrent.CountDownLatch(1);
+        try {
+            executor.execute(() -> {
+                try { gate.await(); }
+                catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+            });
+            var tasks = mock(ChatTaskService.class);
+            var request = new RagChatRequest("Explain this", List.of("kb1"), "conv", "queued");
+            when(tasks.begin("user1", request)).thenReturn(new ChatTaskService.Registration(
+                    "conv", "task", "question", "answer", "RUNNING", true));
+            when(tasks.state("user1", "task")).thenReturn(new ChatTaskService.State(
+                    "conv", "task", "answer", "RUNNING", System.currentTimeMillis() + 30000));
+            when(tasks.cancel(eq("user1"), eq("task"), any(), anyList())).thenReturn(true);
+            var json = new ObjectMapper();
+            var service = new RagChatService(tasks, mock(RagRetrievalService.class),
+                    new com.documind.rag.prompt.RagPromptBuilder(properties, json),
+                    mock(com.documind.rag.history.RagHistoryStore.class), mock(QueryTermNormalizer.class),
+                    mock(QueryRewriteService.class), json, mock(com.documind.repository.chat.ChatClient.class),
+                    new com.documind.repository.embedding.config.AiModelProperties(), properties, executor,
+                    scheduler, mock(ChatAttachmentService.class), new RagTraceRecorder(mock(RagTraceMapper.class), json));
+            service.start("user1", request);
+            assertEquals(1, executor.getQueueSize());
+            service.stop("user1", "task");
+            assertEquals(0, executor.getQueueSize());
+            var next = executor.submit(UserContext::getUserId);
+            gate.countDown();
+            assertEquals("user1", next.get(5, java.util.concurrent.TimeUnit.SECONDS));
+        } finally {
+            gate.countDown();
+            executor.shutdown();
+            scheduler.shutdownNow();
+        }
+    }
 }

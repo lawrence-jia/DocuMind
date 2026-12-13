@@ -14,27 +14,35 @@ public class RagExecutionConfiguration {
      * Propagates {@link UserContext} from the submitting thread into pooled worker threads and
      * restores the previous thread-local value afterwards so reused threads never leak old users.
      */
+    private record UserTask(Runnable delegate, LoginUser user) implements Runnable {
+        // RejectedExecutionException includes the task description. Keep login data out of logs.
+        @Override
+        public String toString() {
+            return delegate.toString();
+        }
+
+        @Override
+        public void run() {
+            LoginUser previous = UserContext.get();
+            if (user == null) UserContext.clear();
+            else UserContext.set(user);
+            try {
+                delegate.run();
+            } finally {
+                if (previous == null) UserContext.clear();
+                else UserContext.set(previous);
+            }
+        }
+    }
+
     private static TaskDecorator userContextDecorator() {
-        return runnable -> {
-            LoginUser captured = UserContext.get();
-            return () -> {
-                LoginUser previous = UserContext.get();
-                if (captured == null) {
-                    UserContext.clear();
-                } else {
-                    UserContext.set(captured);
-                }
-                try {
-                    runnable.run();
-                } finally {
-                    if (previous == null) {
-                        UserContext.clear();
-                    } else {
-                        UserContext.set(previous);
-                    }
-                }
-            };
-        };
+        return task -> new UserTask(task, UserContext.get());
+    }
+
+    public static void removeQueuedTask(ThreadPoolTaskExecutor executor, Runnable work) {
+        // Spring enqueues the decorated task. Match the original by identity.
+        executor.getThreadPoolExecutor().getQueue().removeIf(task ->
+                task == work || (task instanceof UserTask wrapped && wrapped.delegate() == work));
     }
 
     @Bean("ragChatExecutor")

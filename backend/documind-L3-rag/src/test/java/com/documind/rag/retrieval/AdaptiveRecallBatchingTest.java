@@ -122,4 +122,31 @@ class AdaptiveRecallBatchingTest {
             executor.shutdownNow();
         }
     }
+
+    @Test
+    void preservesScopeThenQueryThenChannelOrderForTiedRrfScores() {
+        var catalog = mock(KnowledgeBaseCatalog.class);
+        var search = mock(KnowledgeVectorSearchService.class);
+        var embeddings = mock(EmbeddingService.class);
+        var queries = List.of("q1", "q2");
+        var scopes = List.of("A", "B");
+        when(embeddings.embedQueries(queries, "model")).thenReturn(List.of(List.of(1f), List.of(2f)));
+        for (var kb : scopes) {
+            when(catalog.requireReady(kb)).thenReturn(new KnowledgeBaseCatalog.Scope(kb, kb, kb, "model", true, true));
+            var vectors = queries.stream().map(q -> List.of(
+                    new Hit(kb + q + "V", "doc", kb, "vector", 0.1, "doc", "md"))).toList();
+            when(search.searchBatch(eq(kb), anyList(), eq(10), any())).thenReturn(vectors);
+            for (var q : queries) {
+                String id = kb + q + "L";
+                when(search.searchKeywords(eq(kb), eq(q), eq(10), any())).thenReturn(List.of(
+                        new Hit(id, "doc", kb, "lexical", null, "doc", "md",
+                                List.of(), "keyword", 1.0, List.of(id), List.of(id))));
+            }
+        }
+        var recall = new AdaptiveRecall(catalog, search, embeddings, new ResourceLimiter(6, 4, 4, 4, 8, 1500, false),
+                new RagChatProperties(), mock(RagRetrievalService.class), Runnable::run);
+        var batch = recall.new Session(scopes, () -> false).recall(queries, 10, false);
+        assertEquals(List.of("Aq1V", "Aq1L", "Aq2V", "Aq2L", "Bq1V", "Bq1L", "Bq2V", "Bq2L"),
+                batch.hits().stream().map(Hit::chunkId).toList());
+    }
 }

@@ -161,4 +161,23 @@ class KnowledgeRetrievalContextTest {
                 "description:\n\nIssue summary:",
                 KnowledgeRetrievalContext.join("description:\n\n", "Issue summary:"));
     }
+
+    @Test
+    void prefetchesNeighborsForTwoSeedsInOneRead() {
+        var mapper = mock(KnowledgeChunkMapper.class);
+        var a = chunk("a", 0, "Alpha", "## A", null, "a1");
+        var b = chunk("b", 4, "Beta", "## B", null, "b1");
+        var a1 = chunk("a1", 1, "First neighbor", "## A", "a", null);
+        var b1 = chunk("b1", 5, "Second neighbor", "## B", "b", null);
+        when(mapper.eligibleChunks(eq("col"), eq(List.of("a", "b")), any())).thenReturn(List.of(a, b));
+        when(mapper.eligibleChunks(eq("col"), eq(List.of("a1", "b1")), any())).thenReturn(List.of(a1, b1));
+
+        var result = new KnowledgeRetrievalContext(mapper, OffsetDateTime.now(ZoneOffset.UTC))
+                .expand("col", List.of(hit("a", "Alpha"), hit("b", "Beta")));
+
+        assertEquals(2, result.size());
+        assertTrue(result.get(0).content().contains("First neighbor"));
+        assertTrue(result.get(1).content().contains("Second neighbor"));
+        org.mockito.Mockito.verify(mapper, org.mockito.Mockito.times(2)).eligibleChunks(eq("col"), anyList(), any());
+    }
 }

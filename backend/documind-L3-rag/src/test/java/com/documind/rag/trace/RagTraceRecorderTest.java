@@ -120,6 +120,8 @@ class RagTraceRecorderTest {
         ArgumentCaptor<List<RagTraceMapper.TraceOp>> captor = ArgumentCaptor.forClass(List.class);
         verify(asyncMapper, atLeastOnce()).executeBatch(captor.capture());
         List<RagTraceMapper.TraceOp> allOps = captor.getAllValues().stream().flatMap(List::stream).toList();
+        assertEquals(7, allOps.size(), "all run, node and first-token events must be delivered");
+        assertTrue(captor.getAllValues().size() < allOps.size(), "batching should reduce mapper calls");
         assertTrue(allOps.stream().anyMatch(op -> op instanceof RagTraceMapper.RunInsert));
         assertTrue(allOps.stream().anyMatch(op -> op instanceof RagTraceMapper.NodeInsert));
         assertTrue(allOps.stream().anyMatch(op -> op instanceof RagTraceMapper.NodeFinish));
