@@ -105,6 +105,9 @@ public class RagChatProperties {
     @Min(1) @Max(20) private int preRerankTermLimit = 6;
     @Min(1) @Max(50) private int preRerankCandidateLimit = 12;
     @Min(1) @Max(3600) private int taskTimeoutSeconds = 300;
+    @Min(1) @Max(600) private int disconnectGraceSeconds = 60;
+    @Min(1) @Max(64) private int sseWriterThreads = 4;
+    @Min(16) @Max(1024) private int sseWriterQueueCapacity = 128;
     @Min(1000) @Max(3_600_000) private long recoveryIntervalMs = 60_000;
     @Min(1) @Max(32) private int maxConcurrentTasks = 4;
     @Min(0) @Max(1000) private int maxQueuedTasks = 16;

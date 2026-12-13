@@ -139,6 +139,30 @@ public class ChatTaskService {
                 task.getStatus(), task.getDeadlineAt().getTime());
     }
 
+    public SnapshotView snapshot(String userId, String taskId) {
+        var task = tasks.findOwned(userId, taskId);
+        if (task == null) throw new ClientException("任务不存在或无权访问");
+        if (conversations.findOwned(userId, task.getConversationId()) == null)
+            throw new ClientException("会话不存在或无权访问");
+        var message = messages.selectById(task.getAssistantMessageId());
+        if (message == null || !userId.equals(message.getUserId())
+                || !task.getConversationId().equals(message.getConversationId()) || !"assistant".equals(message.getRole()))
+            throw new ClientException("回答不存在或无权访问");
+        String content = message.getContent() == null ? "" : message.getContent();
+        List<RagCitation> sources = decodeSources(message.getSources());
+        return new SnapshotView(task.getConversationId(), task.getId(), task.getAssistantMessageId(),
+                task.getStatus(), content, sources, task.getErrorMessage());
+    }
+
+    private List<RagCitation> decodeSources(String raw) {
+        if (raw == null || raw.isBlank()) return List.of();
+        try {
+            return json.readValue(raw, json.getTypeFactory().constructCollectionType(List.class, RagCitation.class));
+        } catch (JsonProcessingException ignored) {
+            return List.of();
+        }
+    }
+
     public boolean complete(String userId, String taskId, String content, List<RagCitation> sources) {
         return Boolean.TRUE.equals(transactions.execute(tx -> {
             var task = lockRunning(userId, taskId);
@@ -249,6 +273,9 @@ public class ChatTaskService {
     }
 
     public record State(String conversationId, String taskId, String messageId, String status, long deadlineMillis) { }
+
+    public record SnapshotView(String conversationId, String taskId, String messageId, String status,
+                               String content, List<RagCitation> sources, String errorMessage) { }
 
     public record Registration(String conversationId, String taskId, String userMessageId, String messageId,
                                String status, boolean created) { }

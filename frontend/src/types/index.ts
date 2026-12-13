@@ -91,9 +91,16 @@ export interface StreamMetaPayload {
   messageId: string | number;
 }
 
+export interface StreamSnapshotPayload {
+  taskId: string;
+  content: string;
+  sequence: number;
+}
+
 export interface MessageDeltaPayload {
   type: string;
   delta: string;
+  sequence?: number;
 }
 
 export interface CompletionPayload {

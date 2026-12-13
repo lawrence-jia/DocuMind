@@ -67,6 +67,21 @@ class RagFrameworkWebTest {
                 .andExpect(status().isOk()).andExpect(jsonPath("$.code").value("0"));
         verify(chat).stop("user1", "task");
     }
+    @Test void resumeUsesLoggedInIdentityAndStartsSseStream() throws Exception {
+        when(chat.resume("user1", "task1")).thenAnswer(call -> {
+            var emitter = new SseEmitter();
+            emitter.complete();
+            return emitter;
+        });
+        var result = mvc.perform(get("/rag/v3/resume").param("taskId", "task1"))
+                .andExpect(request().asyncStarted()).andReturn();
+        mvc.perform(asyncDispatch(result)).andExpect(status().isOk());
+        verify(chat).resume("user1", "task1");
+    }
+    @Test void resumeRejectsInvalidTaskId() throws Exception {
+        assertThrows(Exception.class, () -> mvc.perform(get("/rag/v3/resume").param("taskId", " ")));
+        verify(chat, never()).resume(anyString(), anyString());
+    }
     @Test void invalidOrOversizedScopeIsRejectedBeforeExecution() throws Exception {
         for (String body : List.of("{}", "{\"question\":\"q\",\"kbIds\":[\"a\",\"b\",\"c\",\"d\",\"e\",\"f\",\"g\"],\"requestId\":\"id\"}"))
             mvc.perform(post("/rag/v3/chat").contentType(MediaType.APPLICATION_JSON).content(body)).andExpect(status().isBadRequest());

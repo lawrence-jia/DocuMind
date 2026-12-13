@@ -36,6 +36,16 @@ public class RagChatController {
         return started.emitter();
     }
 
+    @GetMapping(value = "/rag/v3/resume", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
+    public SseEmitter resume(@RequestParam String taskId, HttpServletResponse response) {
+        if (taskId.isBlank() || taskId.length() > 20)
+            throw new com.documind.foundation.exceptions.ClientException("任务 ID 无效");
+        var emitter = chat.resume(UserContext.requireUser().getUserId(), taskId);
+        response.setHeader(HttpHeaders.CACHE_CONTROL, "no-cache, no-store, no-transform");
+        response.setHeader("X-Accel-Buffering", "no");
+        return emitter;
+    }
+
     @PostMapping("/rag/v3/stop")
     public Result<Void> stop(@RequestParam String taskId) {
         if (taskId.isBlank() || taskId.length() > 20)

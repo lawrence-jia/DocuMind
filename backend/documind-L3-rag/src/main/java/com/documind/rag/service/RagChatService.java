@@ -29,7 +29,6 @@ import java.io.IOException;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.*;
-import java.util.concurrent.locks.ReentrantLock;
 
 @Service
 @Slf4j
@@ -55,6 +54,7 @@ public class RagChatService {
     private final AiModelProperties models;
     private final RagChatProperties properties;
     private final Executor executor;
+    private final Executor sseExecutor;
     private final ScheduledExecutorService deadlines;
     private final Semaphore slots;
     private final ConcurrentMap<String, Running> running = new ConcurrentHashMap<>();
@@ -99,11 +99,25 @@ public class RagChatService {
                 executor, deadlines, attachments, traceRecorder, summaryDispatcher, agenticRetrieval, Optional.empty());
     }
 
+    public RagChatService(ChatTaskService tasks, RagRetrievalService retrieval, RagPromptBuilder prompts,
+                          RagHistoryStore history, QueryTermNormalizer terms, QueryRewriteService rewrite, ObjectMapper json,
+                          ChatClient client, AiModelProperties models, RagChatProperties properties,
+                          @Qualifier("ragChatExecutor") Executor executor,
+                          @Qualifier("ragChatDeadlines") ScheduledExecutorService deadlines, ChatAttachmentService attachments,
+                          RagTraceRecorder traceRecorder, ConversationSummaryDispatcher summaryDispatcher,
+                          Optional<AgenticRetrievalOrchestrator> agenticRetrieval,
+                          Optional<MinimalAgentOrchestrator> minimalAgent) {
+        this(tasks, retrieval, prompts, history, terms, rewrite, json, client, models, properties,
+                executor, Runnable::run, deadlines, attachments, traceRecorder, summaryDispatcher,
+                agenticRetrieval, minimalAgent);
+    }
+
     @Autowired
     public RagChatService(ChatTaskService tasks, RagRetrievalService retrieval, RagPromptBuilder prompts,
                           RagHistoryStore history, QueryTermNormalizer terms, QueryRewriteService rewrite, ObjectMapper json,
                           ChatClient client, AiModelProperties models, RagChatProperties properties,
                           @Qualifier("ragChatExecutor") Executor executor,
+                          @Qualifier("ragSseExecutor") Executor sseExecutor,
                           @Qualifier("ragChatDeadlines") ScheduledExecutorService deadlines, ChatAttachmentService attachments,
                           RagTraceRecorder traceRecorder, ConversationSummaryDispatcher summaryDispatcher,
                           Optional<AgenticRetrievalOrchestrator> agenticRetrieval,
@@ -124,6 +138,7 @@ public class RagChatService {
         this.models = models;
         this.properties = properties;
         this.executor = executor;
+        this.sseExecutor = sseExecutor == null ? Runnable::run : sseExecutor;
         this.deadlines = deadlines;
         slots = new Semaphore(properties.getMaxConcurrentTasks() + properties.getMaxQueuedTasks());
     }
@@ -152,11 +167,11 @@ public class RagChatService {
             } catch (RejectedExecutionException busy) {
                 task.requestEnd(new Ending("FAILED", ChatTaskService.Failure.GENERATION_FAILED, "问答执行队列已满，请稍后重试"));
             }
-            return new Start(registration, task.emitter);
+            return new Start(registration, task.initialEmitter);
         } catch (RuntimeException failure) {
             if (task != null) {
                 task.requestEnd(new Ending("FAILED", ChatTaskService.Failure.GENERATION_FAILED, "问答任务启动失败"));
-                return new Start(registration, task.emitter);
+                return new Start(registration, task.initialEmitter);
             }
             if (registration != null && registration.created()) {
                 try { tasks.fail(userId, registration.taskId(), null, List.of(), ChatTaskService.Failure.GENERATION_FAILED); }
@@ -166,6 +181,63 @@ public class RagChatService {
         } finally {
             if (task == null) slots.release();
         }
+    }
+
+    public SseEmitter resume(String userId, String taskId) {
+        var snapshot = tasks.snapshot(userId, taskId);
+        if (!"RUNNING".equals(snapshot.status())) return replaySnapshot(snapshot);
+        var task = running.get(taskId);
+        if (task != null && task.userId.equals(userId)) {
+            long remaining = Math.max(1L, task.deadlineMillis - System.currentTimeMillis()) + 5000L;
+            var emitter = new SseEmitter(remaining);
+            var sub = task.newSubscriber(emitter, true);
+            if (task.attachSubscriber(sub)) {
+                return emitter;
+            }
+        }
+        return replaySnapshot(tasks.snapshot(userId, taskId));
+    }
+
+    private SseEmitter replaySnapshot(ChatTaskService.SnapshotView snap) {
+        var emitter = new SseEmitter(10_000L);
+        try {
+            emitter.send(SseEmitter.event().name(RagEvents.META)
+                    .data(new RagEvents.Meta(snap.conversationId(), snap.taskId(), snap.messageId())));
+            String status = snap.status();
+            String content = snap.content() == null ? "" : snap.content();
+            List<RagCitation> src = snap.sources() == null ? List.of() : snap.sources();
+            if ("SUCCESS".equals(status)) {
+                emitter.send(SseEmitter.event().name(RagEvents.SNAPSHOT)
+                        .data(new RagEvents.Snapshot(snap.taskId(), content, 1L)));
+                emitter.send(SseEmitter.event().name(RagEvents.SOURCES).data(new RagEvents.Sources(src)));
+                emitter.send(SseEmitter.event().name(RagEvents.FINISH)
+                        .data(new RagEvents.Finish(snap.conversationId(), snap.taskId(), snap.messageId(), "SUCCESS")));
+            } else if ("CANCELLED".equals(status)) {
+                if (!content.isEmpty()) {
+                    emitter.send(SseEmitter.event().name(RagEvents.SNAPSHOT)
+                            .data(new RagEvents.Snapshot(snap.taskId(), content, 1L)));
+                }
+                emitter.send(SseEmitter.event().name(RagEvents.SOURCES).data(new RagEvents.Sources(src)));
+                emitter.send(SseEmitter.event().name(RagEvents.CANCEL)
+                        .data(new RagEvents.Finish(snap.conversationId(), snap.taskId(), snap.messageId(), "CANCELLED")));
+            } else if ("RUNNING".equals(status)) {
+                emitter.send(SseEmitter.event().name(RagEvents.ERROR)
+                        .data(new RagEvents.Failure("后台生成任务已中断，请重新提问")));
+            } else {
+                if (!content.isEmpty()) {
+                    emitter.send(SseEmitter.event().name(RagEvents.SNAPSHOT)
+                            .data(new RagEvents.Snapshot(snap.taskId(), content, 1L)));
+                }
+                String msg = snap.errorMessage() == null || snap.errorMessage().isBlank()
+                        ? "本轮问答已失败，请重试" : snap.errorMessage();
+                emitter.send(SseEmitter.event().name(RagEvents.ERROR).data(new RagEvents.Failure(msg)));
+            }
+        } catch (IOException | IllegalStateException ignored) {
+            // Client already disconnected while replaying snapshot.
+        } finally {
+            emitter.complete();
+        }
+        return emitter;
     }
 
     public void stop(String userId, String taskId) {
@@ -199,17 +271,35 @@ public class RagChatService {
     public record Start(ChatTaskService.Registration registration, SseEmitter emitter) { }
     private record Ending(String status, ChatTaskService.Failure failure, String error) { }
 
+    private static final class Subscriber {
+        final SseEmitter emitter;
+        final boolean needsSnapshot;
+        final AtomicBoolean closed = new AtomicBoolean();
+        boolean scheduled; // guarded by stateLock
+        boolean heartbeatPending;
+        boolean metaSent;
+        boolean snapshotSent;
+        int sentOffset;
+        String sentStage;
+
+        Subscriber(SseEmitter emitter, boolean needsSnapshot) {
+            this.emitter = emitter;
+            this.needsSnapshot = needsSnapshot;
+        }
+    }
+
     private final class Running {
         final String userId;
         final RagChatRequest request;
         final ChatTaskService.Registration registration;
-        final SseEmitter emitter;
+        final SseEmitter initialEmitter;
         final long deadlineMillis;
         final AtomicBoolean ended = new AtomicBoolean();
         final AtomicReference<Ending> requested = new AtomicReference<>();
         final AtomicReference<ChatClient.Call> modelCall = new AtomicReference<>();
+        final Object stateLock = new Object();
         final StringBuilder answer = new StringBuilder();
-        final ReentrantLock output = new ReentrantLock();
+        final AtomicReference<Subscriber> activeSubscriber = new AtomicReference<>();
         final Object workLock = new Object();
         final Runnable work = this::runWork;
         final AtomicBoolean slotReleased = new AtomicBoolean();
@@ -217,7 +307,14 @@ public class RagChatService {
         volatile List<RagCitation> sources = List.of();
         volatile ScheduledFuture<?> deadline;
         volatile ScheduledFuture<?> heartbeat;
-        volatile boolean connected = true;
+        volatile ScheduledFuture<?> graceFuture;
+        long disconnectGen;
+        long sequence;
+        String currentStage;
+        boolean terminalReady;
+        String terminalStatus;
+        String terminalError;
+        List<RagCitation> terminalSources = List.of();
         final RagTraceRecorder.TraceSession trace;
         String phase = "retrieval";
         int answerChars;
@@ -228,7 +325,16 @@ public class RagChatService {
             this.registration = registration;
             this.deadlineMillis = deadlineMillis;
             trace = traceRecorder.session(registration.conversationId(), registration.taskId(), userId, request.question());
-            emitter = new SseEmitter(Math.max(1L, deadlineMillis - System.currentTimeMillis()) + 5000L);
+            initialEmitter = new SseEmitter(Math.max(1L, deadlineMillis - System.currentTimeMillis()) + 5000L);
+            activeSubscriber.set(newSubscriber(initialEmitter, false));
+        }
+
+        Subscriber newSubscriber(SseEmitter emitter, boolean needsSnapshot) {
+            Subscriber sub = new Subscriber(emitter, needsSnapshot);
+            emitter.onCompletion(() -> detachSubscriber(sub, false));
+            emitter.onError(error -> detachSubscriber(sub, false));
+            emitter.onTimeout(() -> detachSubscriber(sub, false));
+            return sub;
         }
 
         void submit() {
@@ -267,16 +373,8 @@ public class RagChatService {
         }
 
         void initialize() {
-            emitter.onCompletion(this::disconnected);
-            emitter.onError(error -> disconnected());
-            emitter.onTimeout(() -> {
-                connected = false;
-                requestEnd(new Ending("FAILED", ChatTaskService.Failure.TIMEOUT, "问答超时，请稍后重试"));
-            });
             if (ended.get()) return;
-            try { send(RagEvents.META, new RagEvents.Meta(registration.conversationId(), registration.taskId(), registration.messageId())); }
-            catch (IOException | IllegalStateException failure) { disconnected(); }
-            if (ended.get()) return;
+            scheduleFlush();
             var timeout = deadlines.schedule(() -> CompletableFuture.runAsync(() ->
                     requestEnd(new Ending("FAILED", ChatTaskService.Failure.TIMEOUT, "问答超时，请稍后重试"))),
                     Math.max(0L, deadlineMillis - System.currentTimeMillis()), TimeUnit.MILLISECONDS);
@@ -285,6 +383,147 @@ public class RagChatService {
             var keepalive = deadlines.scheduleWithFixedDelay(this::heartbeat, 10, 10, TimeUnit.SECONDS);
             heartbeat = keepalive;
             if (ended.get()) keepalive.cancel(false);
+        }
+
+        boolean attachSubscriber(Subscriber next) {
+            Subscriber previous;
+            ScheduledFuture<?> oldGrace;
+            synchronized (stateLock) {
+                if (terminalReady) {
+                    return false;
+                }
+                previous = activeSubscriber.getAndSet(next);
+                disconnectGen++;
+                oldGrace = graceFuture;
+                graceFuture = null;
+            }
+            if (oldGrace != null) oldGrace.cancel(false);
+            scheduleFlush();
+            if (previous != null && previous != next) scheduleFlush(previous);
+            return true;
+        }
+
+        void detachSubscriber(Subscriber sub, boolean completeEmitter) {
+            sub.closed.set(true);
+            if (completeEmitter) {
+                try { sub.emitter.complete(); } catch (IllegalStateException ignored) {}
+            }
+            long expectedGen;
+            ScheduledFuture<?> oldGrace;
+            boolean scheduleGrace = false;
+            synchronized (stateLock) {
+                if (activeSubscriber.get() != sub) return;
+                activeSubscriber.set(null);
+                expectedGen = ++disconnectGen;
+                oldGrace = graceFuture;
+                graceFuture = null;
+                if (!ended.get() && requested.get() == null) {
+                    scheduleGrace = true;
+                }
+            }
+            if (oldGrace != null) oldGrace.cancel(false);
+            if (scheduleGrace) {
+                long graceSeconds = Math.max(1L, properties.getDisconnectGraceSeconds());
+                ScheduledFuture<?> future = deadlines.schedule(() -> onGraceExpired(expectedGen),
+                        graceSeconds, TimeUnit.SECONDS);
+                boolean cancelImmediately;
+                synchronized (stateLock) {
+                    if (disconnectGen == expectedGen && activeSubscriber.get() == null && !ended.get()) {
+                        graceFuture = future;
+                        cancelImmediately = false;
+                    } else {
+                        cancelImmediately = true;
+                    }
+                }
+                if (cancelImmediately) future.cancel(false);
+            }
+        }
+
+        private void onGraceExpired(long expectedGen) {
+            var failure = new Ending("FAILED", ChatTaskService.Failure.DISCONNECTED, "客户端连接已断开");
+            synchronized (stateLock) {
+                if (ended.get() || activeSubscriber.get() != null || disconnectGen != expectedGen) return;
+                // Claim cancellation before releasing the lock. A resumed connection wins if it attached first.
+                if (!requested.compareAndSet(null, failure)) return;
+                graceFuture = null;
+            }
+            CompletableFuture.runAsync(() -> requestEnd(failure));
+        }
+
+        void scheduleFlush() {
+            scheduleFlush(activeSubscriber.get());
+        }
+
+        private void scheduleFlush(Subscriber sub) {
+            synchronized (stateLock) {
+                if (sub == null || sub.closed.get() || sub.scheduled) return;
+                sub.scheduled = true;
+            }
+            try {
+                sseExecutor.execute(() -> drainSubscriber(sub));
+            } catch (RejectedExecutionException full) {
+                detachSubscriber(sub, true);
+            }
+        }
+
+        // One writer per subscriber. Decide what to send and advance its cursor atomically;
+        // never perform socket I/O under stateLock or on the deadline scheduler.
+        private void drainSubscriber(Subscriber sub) {
+            try {
+                while (!sub.closed.get()) {
+                    SseEmitter.SseEventBuilder event;
+                    SseEmitter.SseEventBuilder sourcesEvent = null;
+                    boolean last = false;
+                    synchronized (stateLock) {
+                        if (activeSubscriber.get() != sub) {
+                            event = SseEmitter.event().name(RagEvents.REPLACED).data(Map.of("taskId", registration.taskId()));
+                            last = true;
+                        } else if (!sub.metaSent) {
+                            event = SseEmitter.event().name(RagEvents.META).data(new RagEvents.Meta(
+                                    registration.conversationId(), registration.taskId(), registration.messageId()));
+                            sub.metaSent = true;
+                        } else if (sub.needsSnapshot && !sub.snapshotSent) {
+                            event = SseEmitter.event().name(RagEvents.SNAPSHOT)
+                                    .data(new RagEvents.Snapshot(registration.taskId(), answer.toString(), sequence));
+                            sub.sentOffset = answer.length();
+                            sub.snapshotSent = true;
+                        } else if (!terminalReady && currentStage != null && !currentStage.equals(sub.sentStage)) {
+                            event = SseEmitter.event().name(RagEvents.PROGRESS).data(new RagEvents.Progress(currentStage));
+                            sub.sentStage = currentStage;
+                        } else if (answer.length() > sub.sentOffset) {
+                            event = SseEmitter.event().name(RagEvents.MESSAGE)
+                                    .data(RagEvents.Delta.response(answer.substring(sub.sentOffset), sequence));
+                            sub.sentOffset = answer.length();
+                        } else if (terminalReady) {
+                            last = true;
+                            if ("SUCCESS".equals(terminalStatus) || "CANCELLED".equals(terminalStatus)) {
+                                String name = "SUCCESS".equals(terminalStatus) ? RagEvents.FINISH : RagEvents.CANCEL;
+                                sourcesEvent = SseEmitter.event().name(RagEvents.SOURCES).data(new RagEvents.Sources(terminalSources));
+                                event = SseEmitter.event().name(name).data(completion(terminalStatus));
+                            } else {
+                                event = SseEmitter.event().name(RagEvents.ERROR).data(new RagEvents.Failure(
+                                        terminalError == null ? "本轮问答已失败，请重试" : terminalError));
+                            }
+                        } else if (sub.heartbeatPending) {
+                            sub.heartbeatPending = false;
+                            event = SseEmitter.event().comment("keepalive");
+                        } else {
+                            sub.scheduled = false;
+                            return;
+                        }
+                    }
+                    if (sourcesEvent != null) sub.emitter.send(sourcesEvent);
+                    sub.emitter.send(event);
+                    if (last) {
+                        sub.closed.set(true);
+                        activeSubscriber.compareAndSet(sub, null);
+                        sub.emitter.complete();
+                        return;
+                    }
+                }
+            } catch (IOException | IllegalStateException failure) {
+                detachSubscriber(sub, true);
+            }
         }
 
         // ==================== RAG 问答执行主流程 ====================
@@ -676,20 +915,16 @@ public class RagChatService {
         }
 
         void delta(String text) {
-            synchronized (answer) {
+            synchronized (stateLock) {
                 if (ended.get() || requested.get() != null) throw new CancellationException("任务已结束");
                 int length = text.codePointCount(0, text.length());
                 if (length > properties.getMaxAnswerChars() - answerChars) throw new ClientException("回答超过长度上限");
                 answer.append(text);
                 answerChars += length;
+                sequence++;
+                if (!text.isEmpty()) trace.markFirstToken();
             }
-            if (ended.get() || requested.get() != null) throw new CancellationException("任务已结束");
-            try { send(RagEvents.MESSAGE, RagEvents.Delta.response(text)); }
-            catch (IOException | IllegalStateException failure) {
-                connected = false;
-                requestEnd(new Ending("FAILED", ChatTaskService.Failure.DISCONNECTED, "客户端连接已断开"));
-                throw new CancellationException("客户端连接已断开");
-            }
+            scheduleFlush();
         }
 
         void succeed() {
@@ -706,28 +941,22 @@ public class RagChatService {
         }
 
         void heartbeat() {
-            if (ended.get() || !connected || !output.tryLock()) return;
-            try {
-                // 首 Token 等待期间也探测断连，避免仅依赖下一段模型正文。
-                emitter.send(SseEmitter.event().comment("keepalive"));
-            } catch (IOException | IllegalStateException disconnected) {
-                disconnected();
-            } finally { output.unlock(); }
-        }
-
-        void disconnected() {
-            if (ended.get()) return;
-            connected = false;
-            requestEnd(new Ending("FAILED", ChatTaskService.Failure.DISCONNECTED, "客户端连接已断开"));
+            Subscriber sub = activeSubscriber.get();
+            synchronized (stateLock) {
+                if (ended.get() || sub == null || sub.closed.get() || sub.scheduled) return;
+                sub.heartbeatPending = true;
+            }
+            scheduleFlush(sub);
         }
 
         private void finish(Ending ending) {
             if (!ended.compareAndSet(false, true)) return;
             String text;
-            synchronized (answer) { text = answer.toString(); }
+            synchronized (stateLock) { text = answer.toString(); }
             var savedSources = sources;
             String status = null;
             String error = ending.error();
+            ScheduledFuture<?> oldGrace;
             try {
                 phase = "persist";
                 try {
@@ -747,20 +976,19 @@ public class RagChatService {
                     status = recoverPersistenceFailure();
                     error = "回答保存失败，请刷新会话历史确认";
                 }
-                if (connected) {
-                    if ("SUCCESS".equals(status)) {
-                        send(RagEvents.SOURCES, new RagEvents.Sources(savedSources));
-                        send(RagEvents.FINISH, completion("SUCCESS"));
-                        summaryDispatcher.dispatchPostTurn(userId, registration.conversationId(), registration.taskId());
-                    } else if ("CANCELLED".equals(status)) {
-                        send(RagEvents.SOURCES, new RagEvents.Sources(savedSources));
-                        send(RagEvents.CANCEL, completion("CANCELLED"));
-                    } else {
-                        send(RagEvents.ERROR, new RagEvents.Failure(error == null ? "本轮问答已失败，请重试" : error));
-                    }
+                synchronized (stateLock) {
+                    terminalStatus = status;
+                    terminalError = error;
+                    terminalSources = savedSources;
+                    terminalReady = true;
+                    oldGrace = graceFuture;
+                    graceFuture = null;
                 }
-            } catch (IOException | IllegalStateException transportFailure) {
-                connected = false;
+                if (oldGrace != null) oldGrace.cancel(false);
+                scheduleFlush();
+                if ("SUCCESS".equals(status)) {
+                    summaryDispatcher.dispatchPostTurn(userId, registration.conversationId(), registration.taskId());
+                }
             } finally {
                 trace.finish(status, error, answerChars);
                 var call = modelCall.get();
@@ -770,7 +998,6 @@ public class RagChatService {
                 running.remove(registration.taskId(), this);
                 // 正在检索的工作仍占用线程，须等退出后再归还容量。
                 discardQueuedWork();
-                emitter.complete();
             }
         }
 
@@ -794,25 +1021,11 @@ public class RagChatService {
         }
 
         private void progress(String stage) {
-            if (ended.get() || requested.get() != null) return;
-            try { send(RagEvents.PROGRESS, new RagEvents.Progress(stage)); }
-            catch (IOException | IllegalStateException failure) { disconnected(); }
-        }
-
-        private void send(String name, Object data) throws IOException {
-            boolean acquired = false;
-            try {
-                acquired = output.tryLock(100, TimeUnit.MILLISECONDS);
-                if (!acquired || !connected) throw new IOException("流连接不可写");
-                if ((RagEvents.MESSAGE.equals(name) || RagEvents.PROGRESS.equals(name)) && (ended.get() || requested.get() != null)) return;
-                emitter.send(SseEmitter.event().name(name).data(data));
-                if (data instanceof RagEvents.Delta delta && !delta.delta().isEmpty()) trace.markFirstToken();
-            } catch (InterruptedException interrupted) {
-                Thread.currentThread().interrupt();
-                throw new IOException("流输出已中断");
-            } finally {
-                if (acquired) output.unlock();
+            synchronized (stateLock) {
+                if (ended.get() || requested.get() != null) return;
+                currentStage = stage;
             }
+            scheduleFlush();
         }
     }
 }

@@ -55,7 +55,7 @@ async function reset() {
   mock.listKnowledgeBases = async () => [{ id: 42, name: "知识" }];
   mock.stopTask = async () => {};
   await get().fetchKnowledgeBases();
-  get().selectKnowledgeBase("42");
+  get().toggleKnowledgeBase("42");
 }
 
 test("source documents retain citation numbers and legacy fallbacks", () => {
@@ -92,7 +92,7 @@ test("only known citation text outside links and code becomes interactive", () =
 
 test("sending requires an explicitly selected available knowledge base", async () => {
   await reset();
-  get().selectKnowledgeBase("");
+  get().clearKnowledgeBases();
   let calls = 0;
   globalThis.fetch = async () => { calls++; throw new Error("unexpected"); };
   await get().sendMessage("问题");
@@ -110,7 +110,7 @@ test("POST sends one request with JSON body and does not retry", async () => {
     assert.equal(init.headers.Authorization, "token");
     const body = JSON.parse(init.body);
     assert.equal(body.question, "问题 & ?");
-    assert.deepEqual(body.kbIds, [42]);
+    assert.deepEqual(body.kbIds, ["42"]);
     assert.match(body.requestId, /^[\da-f-]{36}$/);
     throw new Error("network");
   };
@@ -268,11 +268,12 @@ test("transport EOF after acceptance reconciles a committed success from history
   mock.listMessages = async () => [{ id: "committed", role: "assistant", content: "完整的已保存回答", status: "SUCCESS", sources: [] }];
   globalThis.fetch = async () => {
     requests++;
+    if (requests === 2) return Response.json({ message: "已结束" }, { status: 404 });
     return new Response('event: meta\ndata: {"conversationId":"saved","taskId":"t","messageId":"committed"}\n\nevent: message\ndata: {"type":"response","delta":"部分"}\n\n', { headers: { "Content-Type": "text/event-stream" } });
   };
   await get().sendMessage("问题");
   await tick();
-  assert.equal(requests, 1);
+  assert.equal(requests, 2);
   assert.equal(get().messages.at(-1).content, "完整的已保存回答");
   assert.equal(get().messages.at(-1).status, "done");
 });
@@ -283,6 +284,7 @@ test("running historical work cannot start another generation", async () => {
   let requests = 0;
   globalThis.fetch = async () => { requests++; throw new Error("unexpected generation"); };
   await get().selectSession("background-session");
+  get().toggleKnowledgeBase("42");
   await get().sendMessage("不应开始的新任务");
   assert.equal(requests, 0);
   assert.match(errors.at(-1), /后台任务/);
@@ -316,4 +318,56 @@ test("running history is refreshed to its durable terminal state without reconne
     globalThis.setTimeout = realSetTimeout;
     globalThis.clearTimeout = realClearTimeout;
   }
+});
+
+test("reconnect uses GET and accepts a persisted snapshot after higher live sequence numbers", async () => {
+  await reset();
+  const calls = [];
+  const meta = { conversationId: "conv", taskId: "task", messageId: "m" };
+  globalThis.fetch = async (url, init) => {
+    calls.push([url, init.method, init.headers.Authorization]);
+    const stream = sse();
+    stream.send("meta", meta);
+    if (calls.length === 1) {
+      stream.send("message", { type: "response", delta: "部分", sequence: 8 });
+    } else {
+      stream.send("snapshot", { taskId: "task", content: "完整答案", sequence: 1 });
+      stream.send("sources", { sources: [{ index: 1, snippet: "证据" }] });
+      stream.send("finish", { ...meta, status: "SUCCESS" });
+    }
+    stream.close();
+    return stream.response;
+  };
+  await get().sendMessage("问题");
+  assert.deepEqual(calls, [
+    ["/api/documind/rag/v3/chat", "POST", "token"],
+    ["/api/documind/rag/v3/resume?taskId=task", "GET", "token"]
+  ]);
+  const message = get().messages.at(-1);
+  assert.equal(message.content, "完整答案");
+  assert.equal(message.sources[0].snippet, "证据");
+  assert.equal(message.status, "done");
+});
+
+test("history resumes a running task, ignores duplicate deltas and yields to a newer subscription", async () => {
+  await reset();
+  const input = sse();
+  const calls = [];
+  mock.listMessages = async () => [{ id: "m", taskId: "t", role: "assistant", content: "旧", status: "RUNNING" }];
+  globalThis.fetch = async (url, init) => {
+    calls.push([url, init.method]);
+    return input.response;
+  };
+  await get().selectSession("conv");
+  input.send("meta", { conversationId: "conv", taskId: "t", messageId: "m" });
+  input.send("snapshot", { taskId: "t", content: "新", sequence: 3 });
+  input.send("message", { type: "response", delta: "新", sequence: 3 });
+  input.send("message", { type: "response", delta: "答案", sequence: 5 });
+  input.send("replaced", { taskId: "t" });
+  await tick();
+  assert.deepEqual(calls, [["/api/documind/rag/v3/resume?taskId=t", "GET"]]);
+  assert.equal(get().messages[0].content, "新答案");
+  assert.equal(get().isStreaming, false);
+  assert.equal(get().messages[0].status, "streaming");
+  assert.deepEqual(errors, []);
 });

@@ -93,4 +93,16 @@ public class RagExecutionConfiguration {
         executor.setWaitForTasksToCompleteOnShutdown(false);
         return executor;
     }
+
+    @Bean("ragSseExecutor")
+    public ThreadPoolTaskExecutor sseExecutor(RagChatProperties properties) {
+        var executor = new ThreadPoolTaskExecutor();
+        executor.setCorePoolSize(properties.getSseWriterThreads());
+        executor.setMaxPoolSize(properties.getSseWriterThreads());
+        executor.setQueueCapacity(properties.getSseWriterQueueCapacity());
+        executor.setThreadNamePrefix("rag-sse-");
+        executor.setRejectedExecutionHandler(new ThreadPoolExecutor.AbortPolicy());
+        executor.setWaitForTasksToCompleteOnShutdown(false);
+        return executor;
+    }
 }

@@ -87,7 +87,15 @@ export const useChatStore = create<ChatState>((set, get) => {
     try {
       const data = await listMessages(sessionId);
       if (historyVersion === version && get().currentSessionId === sessionId && !get().isStreaming) {
-        set({ messages: data.map(mapHistoryMessage) });
+        const mapped = data.map(mapHistoryMessage);
+        set({ messages: mapped });
+        const runningMessage = data.find(
+          (message) => message.role === "assistant" && message.status === "RUNNING" && Boolean(message.taskId)
+        );
+        if (pollsRemaining > 0 && runningMessage?.taskId) {
+          void resumeStreamingMessage(sessionId, String(runningMessage.id), runningMessage.taskId);
+          return;
+        }
         if (pollsRemaining > 0 && data.some((message) => message.status === "RUNNING")) {
           clearTimeout(historyPollTimer);
           historyPollTimer = setTimeout(() => {
@@ -103,6 +111,133 @@ export const useChatStore = create<ChatState>((set, get) => {
       }
     } finally {
       if (historyVersion === version && get().currentSessionId === sessionId) set({ isLoading: false });
+    }
+  };
+
+  const resumeStreamingMessage = async (sessionId: string, messageId: string, taskId: string) => {
+    if (get().isStreaming || get().currentSessionId !== sessionId) return;
+    clearTimeout(historyPollTimer);
+    historyPollTimer = undefined;
+    let currentMessageId = messageId;
+    const updateMessage = (update: (message: Message) => Message) => {
+      set((state) => ({
+        messages: state.messages.map((message) => (message.id === currentMessageId ? update(message) : message))
+      }));
+    };
+    const finish = (status: "done" | "cancelled" | "error", errorMessage?: string) => {
+      updateMessage((message) => ({ ...message, status, errorMessage }));
+      set(clearStream());
+    };
+    const token = storage.getToken();
+    const resumeUrl = `${API_BASE_URL}/rag/v3/resume?taskId=${encodeURIComponent(taskId)}`;
+    const stream = createStreamResponse(
+      {
+        url: resumeUrl,
+        method: "GET",
+        headers: token ? { Authorization: token } : undefined,
+        reconnect: {
+          getResumeUrl: () => resumeUrl
+        }
+      },
+      {
+        onMeta: (payload) => {
+          if (!isCurrent()) return;
+          if (payload.messageId != null) {
+            const nextId = String(payload.messageId);
+            updateMessage((message) => ({ ...message, id: nextId, taskId: payload.taskId }));
+            currentMessageId = nextId;
+          }
+          set({ streamTaskId: payload.taskId, streamingMessageId: currentMessageId });
+          if (get().cancelRequested) requestStop();
+        },
+        onReplaced: () => { if (isCurrent()) set(clearStream()); },
+        onSnapshot: (payload) => {
+          if (!isCurrent() || typeof payload?.content !== "string") return;
+          updateMessage((message) => ({ ...message, content: payload.content, status: "streaming" }));
+        },
+        onProgress: (payload) => {
+          if (!isCurrent() || !["understand", "retrieve", "answer"].includes(payload?.stage)) return;
+          updateMessage((message) => ({ ...message, ragStage: payload.stage }));
+        },
+        onMessage: (payload) => {
+          if (!isCurrent() || payload?.type !== "response" || typeof payload.delta !== "string") return;
+          updateMessage((message) => ({ ...message, content: message.content + payload.delta }));
+        },
+        onSources: (payload) => {
+          if (!isCurrent() || !Array.isArray(payload?.sources)) return;
+          updateMessage((message) => ({ ...message, sources: payload.sources as Source[] }));
+        },
+        onFinish: () => {
+          if (isCurrent()) {
+            finish("done");
+            void get().fetchSessions();
+          }
+        },
+        onCancel: () => {
+          if (isCurrent()) {
+            finish("cancelled");
+            void get().fetchSessions();
+          }
+        },
+        onError: (error) => {
+          if (isCurrent()) {
+            finish("error", error.message);
+            toast.error(error.message);
+            void get().fetchSessions();
+          }
+        }
+      }
+    );
+    const isCurrent = () => get().isStreaming && get().streamAbort === stream.cancel;
+    const timeoutStop = () => {
+      clearTimeout(stopTimer);
+      stopTimer = setTimeout(() => {
+        if (!isCurrent() || !get().cancelRequested) return;
+        const id = get().currentSessionId;
+        finish("error", "停止响应超时，正在刷新消息");
+        stream.cancel();
+        toast.error("停止响应超时，正在刷新消息");
+        if (id) void refreshHistory(id, ++historyVersion);
+      }, 8000);
+    };
+    const requestStop = () => {
+      const currentTaskId = get().streamTaskId;
+      if (!currentTaskId || !isCurrent()) return;
+      void stopTask(currentTaskId)
+        .then(() => {
+          if (isCurrent() && get().cancelRequested) timeoutStop();
+        })
+        .catch((error: Error) => {
+          if (!isCurrent()) return;
+          clearTimeout(stopTimer);
+          set({ cancelRequested: false });
+          toast.error(error.message || "停止生成失败，请重试");
+        });
+    };
+    set({
+      isStreaming: true,
+      streamTaskId: taskId,
+      streamingMessageId: messageId,
+      streamAbort: stream.cancel,
+      cancelRequested: false
+    });
+    activeStop = () => {
+      if (!isCurrent() || get().cancelRequested) return;
+      set({ cancelRequested: true });
+      timeoutStop();
+      if (get().streamTaskId) requestStop();
+    };
+    try {
+      await stream.start();
+    } catch (error) {
+      if (!isCurrent()) return;
+      const msg = (error as Error).message || "恢复生成流失败";
+      finish("error", msg);
+      void refreshHistory(sessionId, ++historyVersion, 0);
+      toast.error(msg);
+      void get().fetchSessions();
+    } finally {
+      if (isCurrent()) finish("error", "连接已结束，但未收到生成终态");
     }
   };
   return {
@@ -237,18 +372,18 @@ export const useChatStore = create<ChatState>((set, get) => {
         set(clearStream());
       };
       const failStream = (message: string) => {
-        const id = get().currentSessionId;
-        const accepted = Boolean(get().streamTaskId);
         finish("error", message);
         toast.error(message);
-        if (accepted && id) void refreshHistory(id, ++historyVersion);
         void get().fetchSessions();
       };
       const token = storage.getToken();
       const stream = createStreamResponse({
         url: `${API_BASE_URL}/rag/v3/chat`,
         body: { question: trimmed, ...(attachments.length ? { attachmentIds: attachments.map(a => a.id) } : {}), kbIds: selectedKnowledgeBaseIds, ...(directChat ? { directChat: true } : {}), requestId, ...(currentSessionId ? { conversationId: currentSessionId } : {}) },
-        headers: token ? { Authorization: token } : undefined
+        headers: token ? { Authorization: token } : undefined,
+        reconnect: {
+          getResumeUrl: () => get().streamTaskId ? `${API_BASE_URL}/rag/v3/resume?taskId=${encodeURIComponent(get().streamTaskId!)}` : null
+        }
       }, {
         onMeta: (payload) => {
           if (!isCurrent()) return;
@@ -267,6 +402,11 @@ export const useChatStore = create<ChatState>((set, get) => {
           }));
           void get().fetchSessions();
           if (get().cancelRequested) requestStop();
+        },
+        onReplaced: () => { if (isCurrent()) set(clearStream()); },
+        onSnapshot: (payload) => {
+          if (!isCurrent() || typeof payload?.content !== "string") return;
+          updateMessage((message) => ({ ...message, content: payload.content, status: "streaming" }));
         },
         onProgress: (payload) => {
           if (!isCurrent() || !["understand", "retrieve", "answer"].includes(payload?.stage)) return;
@@ -333,6 +473,8 @@ export const useChatStore = create<ChatState>((set, get) => {
         } else {
           const message = (error as Error).message || "生成失败";
           failStream(message);
+          const id = get().currentSessionId;
+          if (accepted && id) void refreshHistory(id, ++historyVersion, 0);
         }
       } finally {
         if (isCurrent()) finish("error", "连接已结束，但未收到生成终态");

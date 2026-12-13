@@ -2,6 +2,8 @@ package com.documind.rag;
 
 import com.documind.kb.service.*;
 import com.documind.repository.chat.ChatClient;
+import com.documind.rag.retrieval.AdaptiveRag;
+import com.documind.repository.rerank.ResourceLimiter;
 import com.documind.repository.embedding.EmbeddingService;
 import com.documind.repository.rerank.ConfiguredReranker;
 import com.documind.rag.config.RagChatProperties;
@@ -21,6 +23,8 @@ class RagFrameworkWiringTest {
     @EnableConfigurationProperties(RagChatProperties.class)
     @Import({RagChatController.class, RagRetrievalService.class, RagPromptBuilder.class})
     static class Wiring {
+        @Bean AdaptiveRag adaptive() { return mock(AdaptiveRag.class); }
+        @Bean ResourceLimiter limits() { return mock(ResourceLimiter.class); }
         @Bean com.documind.rag.service.RagChatService chat() { return mock(com.documind.rag.service.RagChatService.class); }
         @Bean KnowledgeBaseCatalog catalog() { return mock(KnowledgeBaseCatalog.class); }
         @Bean EmbeddingService embeddings() { return mock(EmbeddingService.class); }
