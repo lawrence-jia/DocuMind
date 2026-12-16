@@ -1,13 +1,13 @@
 # DocuMind
 
-- 前端开发：`http://localhost:5173`，代理 `/api` 到后端 9090。
-- 前端容器：`http://localhost:3080`。
+DocuMind 是独立的知识库检索与问答系统。Java 后端负责文档入库、混合检索、带引用的流式问答和链路追踪，Python DocReader 提供文档解析。
+
+前端将在本仓库的 `frontend/` 下重建，接入范围和验收标准见[前端生成方案](前端生成方案.md)。当前仓库不提供可启动的前端工程。
+
 - 后端 API：`http://localhost:9090/api/documind`。
 - 存活探针：`http://localhost:9090/api/documind/health/live`。
 
-后端由操作者启动；私密配置不进版本库。部署新代码前按产品交付文档备份和迁移数据库，不以“前端已构建”代替后端/API/真实模型验收。
-
-DocuMind 的 RAG 问答由本仓库的 Java 服务、PostgreSQL 查询和 React 页面实现。WeKnora 是行为参考，本仓库的构建、测试和部署无需其源码仓库或运行服务。用于文档解析的 Python DocReader 也从本仓库构建，其中随仓分发的第三方解析组件见 [DocReader 说明](backend/docreader/README.md)。
+本地配置与密钥不提交到仓库。升级后端前备份数据库并检查迁移脚本。解析服务的构建和第三方组件见 [DocReader 说明](backend/docreader/README.md)。
 
 ## 文档与产物维护
 

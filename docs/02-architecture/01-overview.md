@@ -1,17 +1,16 @@
 # 总体架构
 
-DocuMind 由 React 前端、Java 主服务和 Python 文档解析服务组成，用 PostgreSQL（ParadeDB）同时保存业务数据、向量与全文索引，通过 RocketMQ 与数据库任务表驱动异步入库。Redis、RustFS 对象存储以及外部模型服务按需配合，负责会话锁、并发限流、文件存储与模型推理。
+DocuMind 当前运行 Java 主服务和 Python 文档解析服务，用 PostgreSQL（ParadeDB）同时保存业务数据、向量与全文索引，通过 RocketMQ 与数据库任务表驱动异步入库。Redis、RustFS 对象存储以及外部模型服务按需配合，负责会话锁、并发限流、文件存储与模型推理。
 
 ## 系统组成
 
-DocuMind 采用“前端 + Java 主服务 + Python 解析服务”的三进程核心架构，搭配 PostgreSQL、Redis、RocketMQ 和 RustFS 四个基础设施组件；其余高阶组件（增强解析、多跳判别）按需启用。
+独立前端待重建，见[前端生成方案](../../前端生成方案.md)。后端可以独立构建和验证。
 
 ### 核心服务（默认启动）
 
 | 服务 | 镜像 / 构建 | 端口 | 职责 |
 | --- | --- | --- | --- |
 | `documind-L4-app` | `maven:3.9-eclipse-temurin-17` / `eclipse-temurin:17-jre-jammy` | `9090`（前缀 `/api/documind`） | Java 主后端：REST API、SSE 问答、入库与 RAG 编排、MQ 消费和定时巡检 |
-| `frontend` | `documind-frontend:latest`（NGINX + React 产物） | 开发 `5173` / 生产 `3080:80` | Web 界面；生产环境由 NGINX 托管静态文件，并把 `/api` 代理给主后端 |
 | `docreader` | `documind/docreader:3`（Python 3.12+） | `50051` | 文档解析微服务（gRPC）：负责 PDF、Word、Excel、PPT、HTML、EPUB 与 OCR |
 | `postgres` | `paradedb/paradedb:latest-pg16` | `5432` | 主数据库：自带 `pgvector` 和 `pg_search`（BM25），同时存业务表、向量和全文索引 |
 | `redis` | `redis:7-alpine` | `6379` | Sa-Token 登录态共享、登录防爆破限流、上传并发信号量、S3 建桶锁与仪表盘缓存 |
@@ -49,7 +48,6 @@ DocuMind 采用“前端 + Java 主服务 + Python 解析服务”的三进程�
 | HTTP 客户端与序列化 | OkHttp3 + Gson + Jackson | OkHttp `4.12.0` + Gson `2.10.1` 适配外部模型协议；Jackson 处理 JSONB 与 Trace |
 | 审计与文档 | bizlog-sdk + SpringDoc | `bizlog-sdk` `3.0.6` 记操作审计；`springdoc` `2.5.0` 提供 Swagger UI |
 | 文档解析服务 | Python + grpcio | Python `>=3.12`，集成 `pypdfium2`、`python-docx`、`markitdown`、`openpyxl`、`trafilatura`、`ebooklib` |
-| 前端 | React + TypeScript + Vite | React `18.3.1`、TS `5.5.4`、Vite `5.4.3`、Tailwind CSS `3.4`、Radix UI、Zustand `4.5.5`、`@antv/g6` |
 
 ## 进程间通信方式
 
@@ -172,7 +170,7 @@ sequenceDiagram
 | 目录 | 职责 |
 | --- | --- |
 | `backend/` | Java 17 Maven 多模块主后端（`documind-L0` ~ `L4`）与 Python `docreader/` 服务 |
-| `frontend/` | React 18 + TypeScript + Vite 5 前端工程及浏览器测试脚本 |
+| `frontend/`（规划） | 独立的问答与知识库管理界面 |
 | `docker/` | 各中间件与服务的 `docker-compose.yml` 及 `images.lock.json` |
 | `scripts/` | 辅助脚本，如持久化边界检查（`check-persistence-boundaries.py`）、反馈回放评估、备份等 |
 | `presentation/` | 项目架构演示文稿（`documind-interview-deck.html`） |
