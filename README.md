@@ -2,8 +2,18 @@
 
 DocuMind 是独立的知识库检索与问答系统。Java 后端负责文档入库、混合检索、带引用的流式问答和链路追踪，Python DocReader 提供文档解析。
 
-前端将在本仓库的 `frontend/` 下重建，接入范围和验收标准见[前端生成方案](前端生成方案.md)。当前仓库不提供可启动的前端工程。
+[前端工作区](frontend/README.md)位于 `frontend/`，[问答工作区](http://127.0.0.1:5181/chat)和[管理中心](http://127.0.0.1:5181/admin)共用本地端口 5181。普通用户登录后进入问答工作区，管理员只进入管理中心。管理中心提供运行概览、链路追踪、问答反馈、知识库、术语映射、用户管理、操作审计和系统诊断。
 
+## 本地启动
+
+从项目根目录运行，统一复用 `documind-bench1000` 环境。PostgreSQL 使用 `127.0.0.1:5433/documind_bench1000`。启动器只启动已有容器，缺少数据卷时停止。配置、构建、端口与备份见[部署说明](deploy/README.md)。
+
+```bash
+./deploy/manage.py start
+./deploy/manage.py status
+```
+
+- 文档解析由启动器统一管理，DocReader 监听 `127.0.0.1:50051`。
 - 后端 API：`http://localhost:9090/api/documind`。
 - 存活探针：`http://localhost:9090/api/documind/health/live`。
 

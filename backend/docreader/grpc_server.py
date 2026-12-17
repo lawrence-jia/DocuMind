@@ -131,7 +131,8 @@ async def create_server(address="127.0.0.1:0", reader=None):
 
 async def main():
     reader = Reader()
-    server, _ = await create_server("0.0.0.0:" + os.getenv("DOCREADER_GRPC_PORT", "50051"), reader)
+    host = os.getenv("DOCREADER_GRPC_HOST", "0.0.0.0")
+    server, _ = await create_server(host + ":" + os.getenv("DOCREADER_GRPC_PORT", "50051"), reader)
     asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, lambda: asyncio.create_task(server.stop(5)))
     try:
         await server.wait_for_termination()

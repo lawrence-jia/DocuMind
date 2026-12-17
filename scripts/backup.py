@@ -141,7 +141,7 @@ def schedule(c,path,install):
 def main():
     os.umask(0o077)
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--config",default=str(ROOT/"docker/backup/config.example.json"))
+    parser.add_argument("--config",default=str(ROOT/"deploy/backup.json"))
     commands=parser.add_subparsers(dest="command",required=True)
     create=commands.add_parser("backup");create.add_argument("--full",action="store_true")
     recover=commands.add_parser("restore");recover.add_argument("directory");recover.add_argument("--target-db",required=True);recover.add_argument("--objects-volume");recover.add_argument("--replace-existing",action="store_true");recover.add_argument("--confirm-target")

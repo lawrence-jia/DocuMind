@@ -130,7 +130,8 @@ public class UserMapper {
                 .set(T_USER.PASSWORD, user.getPassword())
                 .set(T_USER.AVATAR, user.getAvatar())
                 .set(T_USER.AVATAR_KEY, user.getAvatarKey())
-                .set(T_USER.PREFERENCES, JooqPgSupport.jsonb(user.getPreferences()))
+                .set(T_USER.PREFERENCES,
+                        JooqPgSupport.insertValueOrDefault(T_USER.PREFERENCES, JooqPgSupport.jsonb(user.getPreferences())))
                 .set(T_USER.ROLE, user.getRole())
                 .set(T_USER.CREATE_TIME, JooqPgSupport.toLocalDateTime(user.getCreateTime()))
                 .set(T_USER.UPDATE_TIME, JooqPgSupport.toLocalDateTime(user.getUpdateTime()))

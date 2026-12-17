@@ -203,3 +203,9 @@ $RECYCLE.BIN/
 backend/docreader/.venv/
 __pycache__/
 .pytest_cache/
+
+# Local DocuMind deployment
+!/deploy/application.yml
+/deploy/.env
+/deploy/run/
+/deploy/private/

@@ -19,6 +19,11 @@ import java.util.Date;
 public final class JooqPgSupport {
     private JooqPgSupport() {}
 
+    /** INSERT 时缺省字段交给数据库处理，显式 NULL 会跳过列的默认值。 */
+    public static <T> Field<T> insertValueOrDefault(Field<T> field, T value) {
+        return value == null ? DSL.defaultValue(field) : DSL.val(value, field);
+    }
+
     public static JSONB jsonb(String raw) {
         return raw == null ? null : JSONB.valueOf(raw);
     }

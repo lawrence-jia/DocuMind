@@ -1,0 +1,265 @@
+import { useRef, useState } from 'react'
+import { Paperclip, ArrowUp, Square, Library, ChevronDown, X } from 'lucide-react'
+import type { Attachment, Draft, Scope } from '../../api/types'
+import { api, enc, message, useData } from '../../api/http'
+import { State, Dialog, ErrorText } from '../../ui/Common'
+import { problem } from './request'
+function Extraction({ file, close }: { file: Attachment; close: () => void }) {
+  const q = useData<{ markdown: string }>('/chat/attachments/' + enc(file.id) + '/extraction')
+  return (
+    <Dialog title={file.name} close={close}>
+      <State q={q} />
+      {q.data && <pre>{q.data.markdown || '未提供提取文本'}</pre>}
+    </Dialog>
+  )
+}
+interface Props {
+  draft: Draft
+  edit: (d: Draft) => void
+  busy: boolean
+  stop?: () => void
+  submit: () => void
+}
+export default function Composer({ draft, edit, busy, stop, submit }: Props) {
+  const q = useData<Scope[]>('/rag/knowledge-bases'),
+    [select, show] = useState(false),
+    [filter, find] = useState(''),
+    [file, preview] = useState<Attachment>(),
+    [uploading, wait] = useState(false),
+    [error, fail] = useState('')
+  const picker = useRef<HTMLInputElement>(null),
+    input = useRef<HTMLTextAreaElement>(null),
+    composing = useRef(false)
+  const { ids, question, direct, attachments } = draft
+  async function upload(files: File[]) {
+    if (!files.length) return
+    if (files.length + attachments.length > 5) {
+      fail('每轮最多添加 5 个附件')
+      return
+    }
+    wait(true)
+    fail('')
+    const next = [...attachments],
+      errors = []
+    for (const file of files) {
+      const data = new FormData()
+      data.append('file', file)
+      try {
+        const a = await api<Attachment>('/chat/attachments', 'POST', data)
+        next.push(a)
+      } catch (e) {
+        errors.push(file.name + ' · ' + message(e))
+      }
+    }
+    edit({ ...draft, direct: next.length ? false : direct, attachments: next })
+    fail(errors.join('，'))
+    wait(false)
+  }
+  async function remove(a: Attachment) {
+    wait(true)
+    fail('')
+    try {
+      await api('/chat/attachments/' + enc(a.id), 'DELETE')
+      edit({ ...draft, attachments: attachments.filter((i) => i.id !== a.id) })
+    } catch (e) {
+      fail(message(e))
+    } finally {
+      wait(false)
+    }
+  }
+  const scopes = q.data?.filter((k) => k.name.toLowerCase().includes(filter.trim().toLowerCase()))
+  const missing = ids.some((id) => q.data && !q.data.some((x) => x.id === id))
+  const issue = missing ? '知识库已不可用，请重新选择资料' : problem(draft),
+    locked = busy || uploading
+  return (
+    <div className="compose">
+      <div className="paper">
+        {attachments.length > 0 && (
+          <div className="row">
+            {attachments.map((a) => (
+              <div className="chip" key={a.id}>
+                <button disabled={a.status !== 'ready'} onClick={() => preview(a)}>
+                  {a.name} {a.status !== 'ready' && (a.errorMessage || a.status)}
+                </button>
+                <button
+                  className="icon"
+                  disabled={locked}
+                  aria-label={'移除 ' + a.name}
+                  onClick={() => remove(a)}
+                >
+                  <X />
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+        <textarea
+          aria-label="问题"
+          ref={input}
+          rows={2}
+          placeholder={direct ? '输入问题…' : '输入问题，或添加附件进行提问…'}
+          value={question}
+          disabled={locked}
+          onChange={(e) => edit({ ...draft, question: e.target.value })}
+          onCompositionStart={() => (composing.current = true)}
+          onCompositionEnd={() => (composing.current = false)}
+          onKeyDown={(e) => {
+            if (
+              e.key === 'Enter' &&
+              !e.shiftKey &&
+              !composing.current &&
+              !e.nativeEvent.isComposing &&
+              e.keyCode !== 229
+            ) {
+              e.preventDefault()
+              if (!issue) submit()
+            }
+          }}
+        />
+        <div className="controls row">
+          <button
+            disabled={locked}
+            className="scope"
+            onClick={() => {
+              find('')
+              show(true)
+              q.refetch()
+            }}
+          >
+            <Library />
+            <span>
+              {direct
+                ? '知识库'
+                : ids.length
+                  ? ids.map((id) => q.data?.find((x) => x.id === id)?.name || id).join('、')
+                  : attachments.length
+                    ? '仅使用附件'
+                    : '选择知识库'}
+            </span>
+            <ChevronDown />
+          </button>
+          {!ids.length && !attachments.length && (
+            <button
+              className="direct"
+              aria-pressed={direct}
+              title="直接向模型提问，不使用资料"
+              disabled={locked}
+              onClick={() => {
+                edit({ ...draft, direct: !direct })
+                input.current?.focus()
+              }}
+            >
+              直接对话
+            </button>
+          )}
+          <input
+            hidden
+            multiple
+            type="file"
+            ref={picker}
+            onChange={(e) => {
+              upload(Array.from(e.target.files || []))
+              e.target.value = ''
+            }}
+          />
+          <button
+            className="icon"
+            disabled={locked || attachments.length >= 5}
+            title="添加附件"
+            aria-label="添加附件"
+            onClick={() => picker.current?.click()}
+          >
+            <Paperclip />
+          </button>
+          {busy ? (
+            <button className="send" aria-label="停止" title="停止生成" disabled={!stop} onClick={stop}>
+              <Square />
+            </button>
+          ) : (
+            <button
+              className="send"
+              aria-label="发送"
+              title={issue || '发送'}
+              disabled={!!issue || uploading}
+              onClick={submit}
+            >
+              <ArrowUp />
+            </button>
+          )}
+        </div>
+      </div>
+      <ErrorText value={error} />
+      <small>
+        {uploading
+          ? '附件上传中…'
+          : question && issue
+            ? issue
+            : direct
+              ? '直接对话不检索资料 · Enter 发送'
+              : 'Enter 发送 · Shift + Enter 换行'}
+      </small>
+      {file && <Extraction file={file} close={() => preview(undefined)} />}
+      {select && (
+        <Dialog title="本轮资料" close={() => show(false)}>
+          <p>最多选择 6 个知识库，也可仅使用附件。</p>
+          <State q={q} />
+          {q.data && q.data.length > 6 && (
+            <input
+              className="scope-filter"
+              type="search"
+              value={filter}
+              placeholder="按名称筛选知识库"
+              aria-label="按名称筛选知识库"
+              onChange={(e) => find(e.target.value)}
+            />
+          )}
+          {!!ids.length && (
+            <div className="row split">
+              <small>已选 {ids.length} / 6</small>
+              <button onClick={() => edit({ ...draft, ids: [] })}>清除已选范围</button>
+            </div>
+          )}
+          {!!q.data?.length && scopes?.length === 0 && <p>没有匹配的知识库。</p>}
+          {scopes?.map((k) => (
+            <label className="check" key={k.id}>
+              <input
+                type="checkbox"
+                disabled={ids.length === 6 && !ids.includes(k.id)}
+                checked={ids.includes(k.id)}
+                onChange={() =>
+                  edit({
+                    ...draft,
+                    direct: false,
+                    ids: ids.includes(k.id) ? ids.filter((x) => x !== k.id) : [...ids, k.id],
+                  })
+                }
+              />
+              {k.name}
+            </label>
+          ))}
+          {q.data && !q.data.length && <p>暂无可访问的知识库，可添加附件或直接对话。</p>}
+          <label className="check">
+            <input
+              type="checkbox"
+              disabled={!!attachments.length}
+              checked={direct}
+              onChange={() => edit({ ...draft, ids: [], direct: !direct })}
+            />
+            直接对话，不检索资料
+          </label>
+          <div className="row end">
+            <button
+              className="primary"
+              onClick={() => {
+                show(false)
+                setTimeout(() => input.current?.focus(), 0)
+              }}
+            >
+              完成
+            </button>
+          </div>
+        </Dialog>
+      )}
+    </div>
+  )
+}

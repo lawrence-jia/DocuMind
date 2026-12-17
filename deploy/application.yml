@@ -1,0 +1,156 @@
+server:
+  address: 127.0.0.1
+  port: 9090
+  servlet:
+    context-path: /api/documind
+  shutdown: graceful
+
+spring:
+  config:
+    import: "file:../deploy/.env[.properties]"
+  application:
+    name: DocuMind
+  datasource:
+    url: jdbc:postgresql://127.0.0.1:5433/documind_bench1000
+    username: postgres
+    password: "${DB_PASSWORD}"
+    driver-class-name: org.postgresql.Driver
+    hikari:
+      maximum-pool-size: 10
+      minimum-idle: 5
+      connection-timeout: 5000
+  data:
+    redis:
+      host: 127.0.0.1
+      port: 6380
+      password: "${REDIS_PASSWORD}"
+      database: 0
+      timeout: 2s
+      connect-timeout: 2s
+  flyway:
+    enabled: true
+    baseline-on-migrate: false
+    clean-disabled: true
+  servlet:
+    multipart:
+      max-file-size: 50MB
+      max-request-size: 100MB
+
+rocketmq:
+  name-server: 127.0.0.1:9876
+  producer:
+    group: documind-producer-bench1000
+    send-message-timeout: 10000
+
+unique-name: -bench1000
+
+sa-token:
+  token-name: Authorization
+  timeout: 86400
+  is-concurrent: true
+  is-share: false
+  is-read-cookie: false
+  is-log: false
+
+rag:
+  adaptive:
+    enabled: true
+  jev:
+    enabled: true
+    protocol: systemone
+    url: https://ai-gateway.edgeone.link/v1/systemone
+    api-key: "${JEV_API_KEY}"
+    model: "@makers/jev"
+    timeout-seconds: 60
+    batch-size: 20
+  limits:
+    wait-ms: 15000
+  document:
+    enrichment:
+      summary: false
+      questions: false
+      auto-tag: false
+      finalization-timeout-seconds: 21600
+      model-id: ""
+      questions-per-chunk: 3
+      max-input-chars: 24000
+      lease-seconds: 600
+      max-attempts: 3
+    multimodal:
+      enabled: false
+      model-id: ""
+      max-retries: 3
+      timeout-seconds: 600
+      ocr-language: chi_sim+eng
+    parsing:
+      address: 127.0.0.1:50051
+      tls: false
+      api-key: "${DOCREADER_API_KEY}"
+      builtin-revision: 3
+      service-timeout-seconds: 300
+  graph:
+    type: none
+    retrieval-enabled: false
+  vector:
+    type: pg
+    dimension: 768
+  storage:
+    type: s3
+    kb-bucket: documind-sources
+    asset-bucket: documind-assets
+    resource-bucket: documind-resources
+    s3:
+      endpoint: http://127.0.0.1:9010
+      public-url: http://127.0.0.1:9010
+      access-key: "${RUSTFS_ACCESS_KEY}"
+      secret-key: "${RUSTFS_SECRET_KEY}"
+      region: us-east-1
+      path-style: true
+
+ai:
+  embedding:
+    default-model: embeddinggemma-300m-768
+    candidates:
+      - id: embeddinggemma-300m-768
+        provider: ollama
+        model: embeddinggemma:300m-bf16
+        url: http://127.0.0.1:11434
+        dimension: 768
+        priority: 1
+        enabled: true
+  rerank:
+    default-model: bge-reranker-v2-m3
+    candidates:
+      - id: bge-reranker-v2-m3
+        provider: generic
+        model: BAAI/bge-reranker-v2-m3
+        url: http://127.0.0.1:18088/v1/rerank
+        api-key: "${RERANK_API_KEY}"
+        enabled: false
+  chat:
+    default-model: deepseek-v4.1-flash
+    vision-model: ""
+    candidates:
+      - id: deepseek-v4.1-flash
+        protocol: openai-compatible
+        model: workbuddy/deepseek-v4.1-flash
+        url: http://127.0.0.1:3425/v1
+        api-key: "${CHAT_API_KEY}"
+        enabled: true
+        supports-images: false
+        connect-timeout-seconds: 10
+        read-timeout-seconds: 60
+        call-timeout-seconds: 240
+        max-tokens-field: max_tokens
+
+documind:
+  settings-dir: ../deploy/private
+  settings-allowed-origins: "${SETTINGS_ALLOWED_ORIGINS:}"
+  bootstrap:
+    admin-password: "${APP_ADMIN_PASSWORD}"
+
+logging:
+  level:
+    org.apache.rocketmq: WARN
+  file:
+    name: ../deploy/run/documind.log

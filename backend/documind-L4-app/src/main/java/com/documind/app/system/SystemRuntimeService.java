@@ -1,5 +1,7 @@
 package com.documind.app.system;
 
+import com.documind.doc.parser.BuiltinParserEngine;
+import com.documind.doc.parser.DocumentParsingProperties;
 import com.documind.foundation.http.SafeEndpoint;
 import com.documind.repository.storage.config.RagStorageProperties;
 import jakarta.annotation.PreDestroy;
@@ -31,11 +33,15 @@ public class SystemRuntimeService {
     private final ObjectProvider<S3Client> s3;
     private final RagStorageProperties storage;
     private final ObjectProvider<BuildProperties> builds;
-    private final ThreadPoolExecutor workers=new ThreadPoolExecutor(4,4,0,TimeUnit.SECONDS,new ArrayBlockingQueue<>(4),r->{var t=new Thread(r,"system-health");t.setDaemon(true);return t;},new ThreadPoolExecutor.AbortPolicy());
+    private final BuiltinParserEngine reader;
+    private final DocumentParsingProperties parsing;
+    private final ThreadPoolExecutor workers=new ThreadPoolExecutor(5,5,0,TimeUnit.SECONDS,new ArrayBlockingQueue<>(5),r->{var t=new Thread(r,"system-health");t.setDaemon(true);return t;},new ThreadPoolExecutor.AbortPolicy());
     private final AtomicBoolean checking=new AtomicBoolean();
     private volatile Health snapshot;
     public SystemRuntimeService(Environment env,DataSourceProperties database,RedisProperties redis,RedisConnectionFactory redisFactory,
-                                ObjectProvider<S3Client> s3,RagStorageProperties storage,ObjectProvider<BuildProperties> builds) {
+                                ObjectProvider<S3Client> s3,RagStorageProperties storage,ObjectProvider<BuildProperties> builds,
+                                BuiltinParserEngine reader, DocumentParsingProperties parsing) {
+        this.reader=reader;this.parsing=parsing;
         this.env=env;this.database=database;this.redis=redis;this.redisFactory=redisFactory;this.s3=s3;this.storage=storage;this.builds=builds;
     }
     public Map<String,Object> overview() {
@@ -51,6 +57,7 @@ public class SystemRuntimeService {
         result.put("build",version);result.put("targetSchemaVersion","6");
         result.put("database",nullableMap("type","PostgreSQL","origin",SafeEndpoint.origin(database.getUrl()),"credentialsConfigured",has(database.getUsername())&&has(database.getPassword())));
         result.put("redis",nullableMap("type","Redis","host",redis.getHost(),"port",redis.getPort(),"authenticationConfigured",has(redis.getPassword())));
+        result.put("docreader", nullableMap("type", "DocReader", "address", parsing.getAddress()));
         String nameserver=env.getProperty("rocketmq.name-server","");
         result.put("messageQueue",nullableMap("type","RocketMQ","origins",Arrays.stream(nameserver.split(";")).map(String::strip).filter(SystemRuntimeService::has).map(v->SafeEndpoint.origin(v.contains("://")?v:"tcp://"+v)).filter(Objects::nonNull).toList()));
         var source="s3".equalsIgnoreCase(storage.getType())?storage.getS3().getEndpoint():storage.getOss().getEndpoint();
@@ -66,6 +73,7 @@ public class SystemRuntimeService {
             var actions=new LinkedHashMap<String,Callable<Check>>();
             actions.put("database",()->probe("database",this::database));actions.put("redis",()->probe("redis",this::redis));
             actions.put("messageQueue",()->probe("messageQueue",this::messageQueue));actions.put("storage",()->probe("storage",this::storage));
+            actions.put("docreader",()->probe("docreader",this::docreader));
             var futures=new LinkedHashMap<String,Future<Check>>();var results=new ArrayList<Check>();
             long start=System.nanoTime(),deadline=start+Duration.ofSeconds(4).toNanos();
             for(var action:actions.entrySet()) {
@@ -86,6 +94,7 @@ public class SystemRuntimeService {
         long start=System.nanoTime();
         try {var details=check.run();return new Check(name,"UP",System.currentTimeMillis(),elapsed(start),null,details);}
         catch(NotConfigured e) {return new Check(name,"NOT_CONFIGURED",System.currentTimeMillis(),elapsed(start),e.getMessage(),Map.of());}
+        catch(ReaderUnavailable e) {return new Check(name,"DOWN",System.currentTimeMillis(),elapsed(start),e.getMessage(),Map.of());}
         catch(Exception unavailable) {return new Check(name,"DOWN",System.currentTimeMillis(),elapsed(start),unavailable.getClass().getSimpleName(),Map.of());}
     }
     private long elapsed(long start) {return TimeUnit.NANOSECONDS.toMillis(System.nanoTime()-start);}
@@ -122,6 +131,20 @@ public class SystemRuntimeService {
             return Map.of("registeredBrokers",cluster.getBrokerAddrTable().size(),"check","NAME_SERVER_AND_BROKER_READ");
         } finally {admin.shutdown();}
     }
+    private static class ReaderUnavailable extends RuntimeException {
+        ReaderUnavailable(String message) { super(message); }
+    }
+
+    private Map<String,Object> docreader() {
+        if (!has(parsing.getAddress())) throw new NotConfigured("未配置 DocReader 地址");
+        var info = reader.capability();
+        if (!Boolean.TRUE.equals(info.get("available"))) throw new ReaderUnavailable("服务不可达或认证失败");
+        if (!(info.get("file_types") instanceof Collection<?> types) || !types.containsAll(List.of("pdf","doc","docx")))
+            throw new ReaderUnavailable("PDF 或 Word 解析依赖不完整，请检查 LibreOffice");
+        return Map.of("formats", types, "ocr", Boolean.TRUE.equals(info.get("ocr")),
+                "languages", info.getOrDefault("ocr_languages", List.of()));
+    }
+
     private Map<String,Object> storage() {
         var client=s3.getIfAvailable();if(client==null) throw new NotConfigured("STORAGE_PROBE_UNAVAILABLE");
         for(String bucket:List.of(storage.getKbBucket(),storage.getAssetBucket())) client.headBucket(HeadBucketRequest.builder().bucket(bucket)

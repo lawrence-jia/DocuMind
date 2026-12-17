@@ -292,8 +292,10 @@ public class KnowledgeDocumentMapper {
                 .set(T_KNOWLEDGE_DOCUMENT.CHUNK_CONFIG, JooqPgSupport.jsonb(d.getChunkConfig()))
                 .set(T_KNOWLEDGE_DOCUMENT.STATUS, d.getStatus())
                 .set(T_KNOWLEDGE_DOCUMENT.CHUNK_TASK_ID, d.getChunkTaskId())
-                .set(T_KNOWLEDGE_DOCUMENT.CHUNK_VERSION, d.getChunkVersion())
-                .set(T_KNOWLEDGE_DOCUMENT.PUBLISHED_PARSE_VERSION, d.getPublishedParseVersion())
+                .set(T_KNOWLEDGE_DOCUMENT.CHUNK_VERSION,
+                        JooqPgSupport.insertValueOrDefault(T_KNOWLEDGE_DOCUMENT.CHUNK_VERSION, d.getChunkVersion()))
+                .set(T_KNOWLEDGE_DOCUMENT.PUBLISHED_PARSE_VERSION,
+                        JooqPgSupport.insertValueOrDefault(T_KNOWLEDGE_DOCUMENT.PUBLISHED_PARSE_VERSION, d.getPublishedParseVersion()))
                 .set(T_KNOWLEDGE_DOCUMENT.PARSE_FINGERPRINT, d.getParseFingerprint())
                 .set(T_KNOWLEDGE_DOCUMENT.CHUNK_FINGERPRINT, d.getChunkFingerprint())
                 .set(T_KNOWLEDGE_DOCUMENT.INDEX_FINGERPRINT, d.getIndexFingerprint())
@@ -313,9 +315,11 @@ public class KnowledgeDocumentMapper {
                 .set(T_KNOWLEDGE_DOCUMENT.DELETED, d.getDeleted().shortValue())
                 .set(T_KNOWLEDGE_DOCUMENT.CHUNKING_DIAGNOSTICS, JooqPgSupport.jsonb(d.getChunkingDiagnostics()))
                 .set(T_KNOWLEDGE_DOCUMENT.PROCESSING_STAGE, d.getProcessingStage())
-                .set(T_KNOWLEDGE_DOCUMENT.PENDING_SUBTASKS_COUNT, d.getPendingSubtasksCount())
+                .set(T_KNOWLEDGE_DOCUMENT.PENDING_SUBTASKS_COUNT,
+                        JooqPgSupport.insertValueOrDefault(T_KNOWLEDGE_DOCUMENT.PENDING_SUBTASKS_COUNT, d.getPendingSubtasksCount()))
                 .set(T_KNOWLEDGE_DOCUMENT.SUMMARY, d.getSummary())
-                .set(T_KNOWLEDGE_DOCUMENT.PROCESSING_ERRORS, JooqPgSupport.jsonb(d.getProcessingErrors()))
+                .set(T_KNOWLEDGE_DOCUMENT.PROCESSING_ERRORS,
+                        JooqPgSupport.insertValueOrDefault(T_KNOWLEDGE_DOCUMENT.PROCESSING_ERRORS, JooqPgSupport.jsonb(d.getProcessingErrors())))
                 .set(T_KNOWLEDGE_DOCUMENT.SUMMARY_PROFILE, JooqPgSupport.jsonb(d.getSummaryProfile()))
                 .set(T_KNOWLEDGE_DOCUMENT.PROCESSING_CONFIG, JooqPgSupport.jsonb(d.getProcessingConfig()))
                 .execute();

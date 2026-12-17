@@ -142,10 +142,12 @@ class DashboardServicePostgresTest {
     }
 
     @Test
-    @EnabledIfEnvironmentVariable(named = "DOCUMIND_TEST_REDIS", matches = "true")
+    @EnabledIfEnvironmentVariable(named = "DOCUMIND_TEST_REDIS_URL", matches = ".+")
     void realRedisStoresAndReusesSnapshotWithTtl() {
         Config config = new Config();
-        config.useSingleServer().setAddress("redis://localhost:6379").setPassword("123456");
+        var server = config.useSingleServer().setAddress(System.getenv("DOCUMIND_TEST_REDIS_URL"));
+        String password = System.getenv("DOCUMIND_TEST_REDIS_PASSWORD");
+        if (password != null && !password.isBlank()) server.setPassword(password);
         RedissonClient real = Redisson.create(config);
         String key = "documind:dashboard:test:" + UUID.randomUUID();
         RBucket<String> realBucket = real.getBucket(key, StringCodec.INSTANCE);

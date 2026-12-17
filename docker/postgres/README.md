@@ -1,6 +1,8 @@
-# DocuMind PostgreSQL
+# 独立 PostgreSQL 测试实例
 
-本地开发数据库使用 PostgreSQL 16 + pgvector，Compose 为 [docker-compose.yml](docker-compose.yml)。以下命令均在仓库根目录执行。
+日常部署使用 [deploy](../../deploy/README.md) 下的配置，已有数据在 `5433/documind_bench1000`。本目录用于单独创建隔离实例，端口为 5432。
+
+独立实例使用 PostgreSQL 16 + pgvector，Compose 为 [docker-compose.yml](docker-compose.yml)。以下命令均在仓库根目录执行。
 
 ## 启动与连接
 
@@ -34,10 +36,10 @@ docker compose -f docker/postgres/docker-compose.yml stop
 
 ## 备份与恢复
 
-统一使用 `scripts/backup.py`，备份输出到私有 `.backups/`，不在本目录堆积 `backup.sql`、`before-*.backup` 或临时迁移副本：
+备份此独立实例时显式指定配置。省略 `--config` 时默认备份 `deploy/backup.json` 中的测评库。
 
 ```bash
-python3 -I scripts/backup.py backup
+python3 -I scripts/backup.py --config docker/backup/config.example.json backup
 ```
 
 工具校验 pg_dump 归档并记录 manifest；在线备份只包含数据库，不包含对象文件。恢复默认写入新的隔离目标，拒绝静默覆盖业务库。全量 DDL 结构见 [schema_pg.sql](../../docs/database/schema_pg.sql)。

@@ -6,7 +6,11 @@ import static org.mockito.Mockito.*;
 import com.documind.app.audit.service.AuditRetentionJob;
 import com.documind.app.profile.AvatarAssetMapper;
 import com.documind.app.profile.AvatarCleanupJob;
+import com.documind.identity.dao.entity.UserDO;
+import com.documind.identity.dao.mapper.UserMapper;
 import com.documind.kb.config.KnowledgeScheduleProperties;
+import com.documind.kb.dao.entity.KnowledgeBaseDO;
+import com.documind.kb.dao.entity.KnowledgeDocumentDO;
 import com.documind.kb.dao.mapper.KnowledgeBaseMapper;
 import com.documind.kb.dao.mapper.KnowledgeChunkMapper;
 import com.documind.kb.dao.mapper.KnowledgeDataSourceMapper;
@@ -114,6 +118,46 @@ class MapperMigrationPostgresTest {
     @AfterEach
     void cleanup() {
         if (admin != null) admin.execute("DROP SCHEMA IF EXISTS " + schema + " CASCADE");
+    }
+
+    @Test
+    void userInsertUsesDatabasePreferencesUnlessSupplied() throws Exception {
+        var users = mapper(UserMapper.class);
+        var json = new ObjectMapper();
+        var admin = UserDO.builder().username("admin").password("test").role("admin").build();
+        users.insert(admin);
+        assertEquals(json.readTree("""
+                {"theme":"system","pageSize":10}
+                """), json.readTree(users.selectById(admin.getId()).getPreferences()));
+
+        var preferences = """
+                {"theme":"dark","pageSize":20}
+                """;
+        var reader = UserDO.builder().username("reader").password("test").role("user")
+                .preferences(preferences).build();
+        users.insert(reader);
+        assertEquals(json.readTree(preferences), json.readTree(users.selectById(reader.getId()).getPreferences()));
+    }
+
+    @Test
+    void knowledgeBaseAndFirstUploadUseDatabaseDefaults() {
+        var bases = mapper(KnowledgeBaseMapper.class);
+        var kb = KnowledgeBaseDO.builder().name("workshop").collectionName("workshop")
+                .embeddingModel("embedding").createdBy("admin").build();
+        bases.insert(kb);
+        assertEquals("default", bases.selectById(kb.getId()).getStorageScopeId());
+
+        var docs = mapper(KnowledgeDocumentMapper.class);
+        var doc = KnowledgeDocumentDO.builder().kbId(kb.getId()).docName("guide.txt")
+                .fileUrl("guide.txt").fileType("txt").createdBy("admin").sourceType("file")
+                .enabled(1).status("pending").lifecycleStatus("active").authorityTier(2)
+                .parserEngine("simple").parserConfig("{}").build();
+        docs.insert(doc);
+        var stored = docs.selectById(doc.getId());
+        assertEquals(0L, stored.getChunkVersion());
+        assertEquals(0L, stored.getPublishedParseVersion());
+        assertEquals(0, stored.getPendingSubtasksCount());
+        assertEquals("[]", stored.getProcessingErrors());
     }
 
     @Test
@@ -484,6 +528,7 @@ VALUES ('a','k','d',0,'📦cache','u',0,6,NULL,1), ('b','k','d',1,'che72','u',3,
         }
         var properties = new com.documind.doc.parser.DocumentParsingProperties();
         properties.setAddress(System.getenv("DOCUMIND_DOCREADER_TEST_ADDR"));
+        properties.setApiKey(System.getenv().getOrDefault("DOCUMIND_DOCREADER_TEST_API_KEY", ""));
         var json = new com.fasterxml.jackson.databind.ObjectMapper();
         var builtin = new com.documind.doc.parser.BuiltinParserEngine(properties, json);
         var parser =

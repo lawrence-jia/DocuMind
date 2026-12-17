@@ -1,0 +1,23 @@
+import type { Draft } from '../../api/types'
+export function problem(d: Draft) {
+  if (!d.question.trim()) return '输入你的问题'
+  if (Array.from(d.question).length > 2000) return '问题不能超过 2000 个字符'
+  if (d.ids.length > 6) return '最多选择 6 个知识库'
+  if (d.attachments.length > 5) return '最多添加 5 个附件'
+  if (d.attachments.some((a) => a.status !== 'ready')) return '请先移除不可用的附件'
+  if (d.direct && (d.ids.length || d.attachments.length)) return '直接对话不使用资料'
+  if (!d.ids.length && !d.direct && !d.attachments.length) return '请选择知识库、添加附件或开启直接对话'
+  return ''
+}
+export function request(d: Draft, conversationId?: string) {
+  const error = problem(d)
+  if (error) throw Error(error)
+  return {
+    question: d.question,
+    kbIds: d.ids,
+    attachmentIds: d.attachments.map((a) => a.id),
+    directChat: d.direct || undefined,
+    conversationId: conversationId || undefined,
+    requestId: crypto.randomUUID(),
+  }
+}

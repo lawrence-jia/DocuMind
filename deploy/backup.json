@@ -1,0 +1,10 @@
+{
+  "postgres_container": "documind-bench-postgres",
+  "database": "documind_bench1000",
+  "database_user": "postgres",
+  "rustfs_container": "documind-bench-rustfs",
+  "backend_host": "127.0.0.1",
+  "backend_port": 9090,
+  "output_dir": ".backups/bench1000",
+  "retention_days": 14
+}

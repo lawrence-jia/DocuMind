@@ -1,0 +1,399 @@
+.system-page {
+  container-type: inline-size;
+}
+.system-page .admin-title {
+  margin-bottom: 20px;
+}
+.system-page .admin-title button[aria-expanded='true'] svg {
+  transform: rotate(180deg);
+}
+.service-strip,
+.deployment {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+}
+.ocr-status {
+  display: block;
+}
+.service-strip > div {
+  padding: 14px 15px;
+}
+.service-strip > div + div {
+  border-left: 1px solid var(--line);
+}
+.service-strip span.row {
+  font-weight: 570;
+  gap: 8px;
+}
+.service-strip span.row svg {
+  color: var(--brand);
+  width: 17px;
+}
+.service-strip small {
+  display: block;
+  margin-top: 8px;
+}
+.health-caption {
+  margin: 8px 1px 0;
+  gap: 4px;
+}
+.deployment {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  padding: 18px 20px;
+  gap: 14px;
+  background: var(--rail);
+  margin-top: 12px;
+  font-size: 14px;
+}
+.settings-editor {
+  margin-top: 18px;
+}
+.settings-heading {
+  padding: 8px 0;
+  position: sticky;
+  top: 0;
+  background: var(--canvas);
+  z-index: 2;
+}
+.origin-note {
+  display: block;
+  font-size: 12px;
+  margin-top: 4px;
+}
+.settings-heading h2 {
+  font-size: 22px;
+}
+.config-status {
+  display: inline-flex;
+  gap: 4px;
+  color: var(--brand);
+  background: var(--accent);
+  border-radius: 30px;
+  padding: 2px 9px;
+  align-items: center;
+}
+.config-status svg,
+.config-card small svg,
+.setting-field svg {
+  width: 14px;
+  height: 14px;
+}
+.config-nav {
+  margin: 6px 0 18px;
+  border-bottom: 1px solid var(--line);
+  gap: 8px;
+}
+.config-nav .tabs {
+  border: 0;
+  gap: 2px;
+}
+.config-nav .tabs button {
+  padding: 12px 14px;
+}
+.config-nav .tabs button[aria-pressed='true'] {
+  font-weight: 600;
+}
+.config-nav .input {
+  width: 255px;
+  margin: 0 0 6px;
+  gap: 5px;
+  padding: 0 9px;
+}
+.config-nav .input input {
+  font-size: 14px;
+  padding: 7px 4px;
+}
+.config-nav .input svg {
+  height: 16px;
+  width: 16px;
+}
+.config-body {
+  display: grid;
+  grid-template-columns: minmax(185px, 22%) minmax(0, 1fr);
+  gap: 22px;
+  align-items: start;
+}
+.config-body nav {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.config-body nav button {
+  justify-content: space-between;
+  text-align: left;
+  border: 0;
+  background: none;
+  color: var(--muted);
+  padding: 10px 12px;
+}
+.config-body nav button:hover {
+  background: var(--rail);
+}
+.config-body nav button[aria-pressed='true'] {
+  background: var(--accent);
+  color: var(--brand);
+  font-weight: 600;
+}
+.config-body nav button span {
+  flex: 1;
+}
+.config-body nav button svg {
+  width: 15px;
+  opacity: 0;
+}
+.config-body nav button[aria-pressed='true'] svg {
+  opacity: 1;
+}
+.config-body nav button i {
+  height: 7px;
+  width: 7px;
+  border-radius: 50%;
+  background: var(--brand);
+}
+.config-card {
+  border: 1px solid var(--line);
+  background: var(--paper);
+  border-radius: 15px;
+  padding: 22px 24px;
+}
+.config-card h3 {
+  font-size: 18px;
+  font-weight: 580;
+}
+.config-card small.row {
+  gap: 5px;
+}
+.config-card p {
+  font-size: 13px;
+  margin: 5px 0 0;
+}
+.setting-fields {
+  margin: 18px 0 0;
+  padding: 18px 0 0;
+  min-width: 0;
+  border: 0;
+  border-top: 1px solid var(--line);
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 18px 24px;
+}
+.setting-field.wide {
+  grid-column: 1/-1;
+}
+.setting-label {
+  min-height: 24px;
+  margin: 0 0 6px;
+  gap: 4px;
+}
+.setting-label label {
+  margin: 0;
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+.setting-label svg {
+  color: var(--muted);
+}
+.setting-field input,
+.setting-field select,
+.setting-field output,
+.setting-field button.toggle-line {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  padding: 8px 11px;
+  font-size: 14px;
+  min-height: 41px;
+  border-radius: 8px;
+}
+.setting-field output {
+  background: var(--rail);
+  color: var(--muted);
+}
+.setting-field .text-control {
+  font-size: 12px;
+  min-height: 20px;
+  padding: 1px 4px;
+  color: var(--brand);
+  border: 0;
+  gap: 3px;
+}
+.setting-field .toggle-line {
+  justify-content: flex-start;
+  gap: 9px;
+  padding-left: 0 !important;
+  border: none;
+  background: none;
+}
+.toggle-line span {
+  display: block;
+  width: 33px;
+  height: 20px;
+  padding: 3px;
+  border-radius: 30px;
+  background: #899690;
+}
+.toggle-line span:before {
+  content: '';
+  display: block;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: white;
+  box-shadow: 0 1px 3px #0002;
+}
+.toggle-line[aria-checked='true'] span {
+  background: #146653;
+}
+.toggle-line[aria-checked='true'] span:before {
+  transform: translateX(13px);
+}
+.secret-input input {
+  min-width: 140px;
+  flex: 1;
+}
+.field-hint {
+  margin-top: 4px;
+  gap: 2px 8px;
+}
+.field-hint small {
+  font-size: 11px;
+  opacity: 0.9;
+}
+.setting-field.modified :is(input, select),
+.setting-field.modified .toggle-line {
+  border-color: var(--brand);
+  background-color: var(--accent);
+}
+.setting-note {
+  color: var(--brand);
+}
+.change-review {
+  max-height: 48vh;
+  overflow: auto;
+}
+.change-review > div {
+  padding: 8px 0;
+  border-top: 1px solid var(--line);
+  font-size: 14px;
+}
+@container (max-width:1020px) {
+  .service-strip span.row svg {
+    display: none;
+  }
+  .service-strip .row {
+    gap: 4px;
+  }
+}
+@container (max-width:920px) {
+  .service-strip > div {
+    padding: 12px;
+  }
+  .config-card {
+    padding: 17px;
+  }
+  .config-body {
+    gap: 14px;
+  }
+  .setting-fields {
+    gap: 18px;
+  }
+  .config-nav .tabs button {
+    padding: 10px 8px;
+  }
+  .config-nav .input {
+    width: 215px;
+  }
+}
+@container (max-width:760px) {
+  .service-strip {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .service-strip > div:last-child {
+    grid-column: 1/-1;
+    border-left: 0;
+  }
+  .ocr-status {
+    display: inline;
+    margin-left: 10px;
+  }
+  .service-strip > div:nth-child(3) {
+    border-left: 0;
+  }
+  .service-strip > div:nth-child(n + 3) {
+    border-top: 1px solid var(--line);
+  }
+  .config-body {
+    display: block;
+  }
+  .config-body nav,
+  .config-nav .tabs {
+    flex-flow: row nowrap;
+    overflow-x: auto;
+    scrollbar-width: thin;
+    margin-bottom: 12px;
+  }
+  .config-body nav button,
+  .config-nav .tabs button {
+    white-space: nowrap;
+    flex: none;
+  }
+  .config-body nav button {
+    border: 1px solid var(--line);
+    padding: 6px 10px;
+  }
+  .config-body nav button svg {
+    display: none;
+  }
+  .config-nav .input {
+    order: -1;
+    width: 100%;
+    margin: 0;
+  }
+  .config-nav .tabs {
+    margin: 0;
+    width: 100%;
+  }
+  .config-nav {
+    margin-bottom: 12px;
+  }
+  .deployment {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@container (max-width:485px) {
+  .setting-fields {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 14px;
+  }
+  .settings-heading > .row:last-child {
+    gap: 6px;
+  }
+  .settings-heading button {
+    padding: 6px 10px;
+  }
+  .service-strip span.row {
+    font-size: 14px;
+    gap: 4px;
+  }
+  .service-strip .row {
+    gap: 3px;
+  }
+  .service-strip > div {
+    padding: 10px;
+  }
+  .service-strip small,
+  .health-caption small {
+    font-size: 12px;
+  }
+  .service-strip span.row svg {
+    display: none;
+  }
+  .config-card {
+    padding: 14px;
+  }
+}
