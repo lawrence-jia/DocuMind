@@ -1,6 +1,5 @@
 package com.documind.rag.dao.mapper;
 
-import com.documind.foundation.database.IdGenerator;
 import com.documind.foundation.database.JooqPgSupport;
 import com.documind.jooq.tables.records.TChatTaskRecord;
 import com.documind.rag.dao.entity.ChatTaskDO;
@@ -21,9 +20,7 @@ public class ChatTaskMapper {
     private final DSLContext dsl;
 
     public int insert(ChatTaskDO t) {
-        if (t.getId() == null) {
-            t.setId(IdGenerator.nextIdStr());
-        }
+        java.util.Objects.requireNonNull(t.getId(), "ID must be assigned before insert");
         LocalDateTime now = LocalDateTime.now();
         if (t.getCreateTime() == null) {
             t.setCreateTime(JooqPgSupport.toDate(now));
@@ -46,7 +43,7 @@ public class ChatTaskMapper {
                 .set(T_CHAT_TASK.DEADLINE_AT, JooqPgSupport.toLocalDateTime(t.getDeadlineAt()))
                 .set(T_CHAT_TASK.FINISHED_AT, JooqPgSupport.toLocalDateTime(t.getFinishedAt()))
                 .set(T_CHAT_TASK.CREATE_TIME, JooqPgSupport.toLocalDateTime(t.getCreateTime()))
-                .set(T_CHAT_TASK.UPDATE_TIME, JooqPgSupport.toLocalDateTime(t.getUpdateTime()))
+                .set(T_CHAT_TASK.UPDATE_TIME, DSL.currentLocalDateTime())
                 .execute();
     }
 
@@ -80,7 +77,35 @@ public class ChatTaskMapper {
                 .fetch(this::toDO);
     }
 
+    // Only the JVM that inserted the task renews it. Tasks never migrate or restart generation.
+    private static final org.jooq.Condition STALE =
+            DSL.condition("{0} <= localtimestamp - interval '15 seconds'", T_CHAT_TASK.UPDATE_TIME);
+
+    public java.util.Set<String> renew(java.util.Set<String> ids) {
+        if (ids.isEmpty()) return java.util.Set.of();
+        return dsl.update(T_CHAT_TASK)
+                .set(T_CHAT_TASK.UPDATE_TIME, DSL.currentLocalDateTime())
+                .where(T_CHAT_TASK.ID.in(ids)).and(T_CHAT_TASK.STATUS.eq("RUNNING"))
+                .and(STALE.not())
+                .returningResult(T_CHAT_TASK.ID).fetchSet(T_CHAT_TASK.ID);
+    }
+
+    public List<ChatTaskDO> abandoned() {
+        return dsl.selectFrom(T_CHAT_TASK).where(T_CHAT_TASK.STATUS.eq("RUNNING")).and(STALE)
+                .orderBy(T_CHAT_TASK.UPDATE_TIME).limit(200).fetch(this::toDO);
+    }
+
+    public boolean lockAbandoned(String id) {
+        return dsl.select(T_CHAT_TASK.ID).from(T_CHAT_TASK)
+                .where(T_CHAT_TASK.ID.eq(id)).and(T_CHAT_TASK.STATUS.eq("RUNNING")).and(STALE)
+                .forUpdate().fetchOne() != null;
+    }
+
     public int finish(ChatTaskDO task) {
+        return finish(task, false);
+    }
+
+    public int finish(ChatTaskDO task, boolean requireLiveLease) {
         var clockNow = DSL.field("clock_timestamp()", LocalDateTime.class);
         return dsl.update(T_CHAT_TASK)
                 .set(T_CHAT_TASK.STATUS, task.getStatus())
@@ -91,6 +116,7 @@ public class ChatTaskMapper {
                 .where(T_CHAT_TASK.ID.eq(task.getId()))
                 .and(T_CHAT_TASK.USER_ID.eq(task.getUserId()))
                 .and(T_CHAT_TASK.STATUS.eq("RUNNING"))
+                .and(requireLiveLease ? STALE.not() : DSL.noCondition())
                 .and(DSL.val(task.getStatus()).ne("SUCCESS")
                         .or(DSL.condition("{0} > clock_timestamp()", T_CHAT_TASK.DEADLINE_AT)))
                 .execute();

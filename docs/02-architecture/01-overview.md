@@ -76,7 +76,7 @@ graph LR
     subgraph App["主后端: documind-L4-app (:9090)"]
         direction TB
         L4["L4-app: 启动入口 / 仪表盘 / 审计 / 探活"]
-        L3["L3-rag: 改写 / 混合检索 / 多跳 Agent / Trace / 术语"]
+        L3["L3-rag: 改写 / 混合检索 / 证据补查 / Trace / 术语"]
         L2["L2-kb: 知识库 / 入库状态机 / 图片与后处理 / 检索 SQL"]
         L1["L1-doc / L1-identity / L1-repository"]
         L0["L0-foundation: 异常 / 上下文 / MQ 封装"]
@@ -152,16 +152,14 @@ sequenceDiagram
     Note over W,PG: 图片任务全部结束后，自动扇出摘要 / 标签 / 问题生成任务
 ```
 
-### 多跳 RAG 检索与流式问答
+### 检索与流式问答
 
-问答请求进入 `RagChatService` 后，先过 `Semaphore` 并发准入与全局超时定时器，再按 6 步推进：
+1. `ChatTaskService` 在同一事务里创建消息和任务。数据库按用户与请求 ID 去重，每个会话只允许一条运行中任务。
+2. `RetrievalPipeline` 统一术语归一化、改写和证据判定。向量与关键词并行检索，按固定顺序融合，重排后检查发布版本。证据不足时最多补查一轮。
+3. `RagPromptBuilder` 按预算组装上下文。问答和回放从实际进入提示词的片段生成引用。
+4. `RagChatService` 管理原始生成请求及 SSE 连接。`ChatTaskCluster` 同步进度、处理跨节点接管和取消，回收失去租约的任务。
 
-1. **加载历史**：读取近期对话与摘要；如果历史太长，异步触发增量摘要压缩。
-2. **归一化与改写**：先替换口语/专有术语；再调一次大模型做**意图分流**（闲聊/总结/纯附件直接回答，只有 `kb_search` 才查库）和**问题结构分类**（单跳 `single`、并列拆分子问题 `parallel`、链式第一跳 `bridge`）。
-3. **混合检索与精排**：对目标知识库并发跑 **pgvector 向量**、**BM25/FTS（大语料做高 IDF 词裁剪，低召回做扩展）**、**实体**和**反馈补丁**召回；用加权 RRF 融合后送入 **JEV** 或 **Cross-Encoder** 重排，再做阶梯阈值/悬崖裁剪、父切片折叠和 **DPP/MMR** 去冗余。
-4. **多跳 Agent 补查（可选）**：非高置信单跳时，由 `MinimalAgentOrchestrator`（`search` 摘要 + `read` 并行精读 + 早停熔断）或 `AgenticRetrievalOrchestrator`（Gate 评估补查）补齐缺失跳数。
-5. **上下文防注入组装**：按预算二分裁剪证据并转义放入 `<contexts>` XML 标签，支持按生效时间重排，按 `STRICT` / `HYBRID_LABELED` / `OPEN` 规则约束回答。
-6. **流式输出与追踪**：通过 `SseEmitter` 实时推 `meta`、`progress`、`message`、`sources`（带原文定位 `sourceLocators`）和 `finish`；全过程指标由 `RagTraceRecorder` 落库。
+见[检索问答全流程](04-rag-pipeline.md)。
 
 ## 代码仓库与 L0–L4 分层导览
 
@@ -170,7 +168,7 @@ sequenceDiagram
 | 目录 | 职责 |
 | --- | --- |
 | `backend/` | Java 17 Maven 多模块主后端（`documind-L0` ~ `L4`）与 Python `docreader/` 服务 |
-| `frontend/`（规划） | 独立的问答与知识库管理界面 |
+| `frontend/` | 独立的问答与知识库管理界面 |
 | `docker/` | 各中间件与服务的 `docker-compose.yml` 及 `images.lock.json` |
 | `scripts/` | 辅助脚本，如持久化边界检查（`check-persistence-boundaries.py`）、反馈回放评估、备份等 |
 | `presentation/` | 项目架构演示文稿（`documind-interview-deck.html`） |
@@ -187,7 +185,7 @@ flowchart BT
     L1D["documind-L1-doc<br/>文档解析路由 / 自适应分块 / 溯源对齐"]
     L1I["documind-L1-identity<br/>Sa-Token 认证 / 用户与权限"]
     L2["documind-L2-kb<br/>知识库 / 入库状态机 / 图片与后处理 / 混合检索"]
-    L3["documind-L3-rag<br/>改写 / RRF+Rerank / 多跳 Agent / Trace / 术语"]
+    L3["documind-L3-rag<br/>改写 / RRF+Rerank / 证据补查 / Trace / 术语"]
     L4["documind-L4-app<br/>启动入口 / Flyway V1–V22 / 仪表盘 / 审计 / 探活"]
 
     L1R --> L0

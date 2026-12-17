@@ -1,7 +1,6 @@
 package com.documind.rag.attachment;
 
-import cn.hutool.core.util.IdUtil;
-
+import com.documind.rag.dao.RagIds;
 import com.documind.doc.parser.*;
 import com.documind.foundation.exceptions.*;
 import com.documind.foundation.file.FileFormats;
@@ -22,6 +21,7 @@ import java.util.*;
 
 @Service
 public class ChatAttachmentService {
+    private final RagIds ragIds;
     private final ChatAttachmentMapper attachments;
     private final ResourceCatalog resources;
     private final ResourceExtractionProcessor images;
@@ -41,7 +41,8 @@ public class ChatAttachmentService {
             ObjectMapper json,
             AiModelProperties models,
             PlatformTransactionManager transactions,
-            com.documind.rag.config.RagChatProperties chatProperties) {
+            com.documind.rag.config.RagChatProperties chatProperties, RagIds ragIds) {
+        this.ragIds = ragIds;
         this.attachments = attachments;
         this.resources = resources;
         this.images = images;
@@ -96,7 +97,7 @@ public class ChatAttachmentService {
                             }
                         });
         var row = new ChatAttachmentDO();
-        row.setId(IdUtil.getSnowflakeNextIdStr());
+        row.setId(ragIds.nextId());
         row.setUserId(userId);
         row.setName(source.getOriginalName());
         row.setFileType(format.extension());

@@ -1,6 +1,5 @@
 package com.documind.rag.dao.mapper;
 
-import com.documind.foundation.database.IdGenerator;
 import com.documind.foundation.database.JooqPgSupport;
 import com.documind.jooq.tables.records.TConversationRecord;
 import com.documind.rag.dao.entity.ConversationDO;
@@ -26,9 +25,7 @@ public class ConversationMapper {
     private final DSLContext dsl;
 
     public int insert(ConversationDO c) {
-        if (c.getId() == null) {
-            c.setId(IdGenerator.nextIdStr());
-        }
+        java.util.Objects.requireNonNull(c.getId(), "ID must be assigned before insert");
         LocalDateTime now = LocalDateTime.now();
         if (c.getCreateTime() == null) {
             c.setCreateTime(JooqPgSupport.toDate(now));

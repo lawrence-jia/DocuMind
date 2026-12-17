@@ -2,8 +2,7 @@ package com.documind.rag;
 
 import com.documind.kb.service.KnowledgeBaseCatalog;
 import com.documind.kb.service.KnowledgeVectorSearchService;
-import com.documind.rag.retrieval.AdaptiveRecall;
-import com.documind.rag.retrieval.AdaptiveRag;
+import com.documind.rag.retrieval.RetrievalPipeline;
 import com.documind.repository.embedding.EmbeddingService;
 import com.documind.repository.rerank.*;
 import com.documind.rag.attachment.ChatAttachmentService;
@@ -88,14 +87,35 @@ class RagIntentRoutingAndFallbackTest {
         });
 
         var scheduler = Executors.newSingleThreadScheduledExecutor();
-        var service = new RagChatService(tasks, retrieval, prompts, history, terms, rewrite,
-                json, client, models, properties, Runnable::run, scheduler, attachments,
-                new RagTraceRecorder(traceMapper, json));
+        var service = chat(tasks, retrieval, prompts, history, terms, rewrite, client, models, properties, scheduler,
+                attachments, traceMapper, mock(JevDecisionClient.class));
         return new Harness(service, tasks, retrieval, history, terms, rewrite, attachments, client, traceMapper, properties, scheduler);
     }
 
+    private RagChatService chat(ChatTaskService tasks, RagRetrievalService retrieval, RagPromptBuilder prompts,
+                                RagHistoryStore history, QueryTermNormalizer terms, QueryRewriteService rewrite,
+                                ChatClient client, AiModelProperties models, RagChatProperties properties,
+                                java.util.concurrent.ScheduledExecutorService scheduler, ChatAttachmentService attachments,
+                                RagTraceMapper traceMapper, JevDecisionClient judge) {
+        var limits = new ResourceLimiter(4,4,4,4,8,1500,false);
+        var pipeline = new RetrievalPipeline(retrieval, terms, rewrite, prompts, judge, limits, client, models, properties);
+        return new RagChatService(tasks, pipeline, prompts, history, client, models, properties, Runnable::run, Runnable::run,
+                scheduler, attachments, new RagTraceRecorder(traceMapper, new ObjectMapper(), TestIds.create()),
+                mock(com.documind.rag.service.ConversationSummaryDispatcher.class), limits, java.util.Optional.empty());
+    }
+
+    private RagChatService withRetrieval(Harness h, KnowledgeBaseCatalog catalog, KnowledgeVectorSearchService search,
+                                          EmbeddingService embeddings, JevDecisionClient jev) {
+        var models = new AiModelProperties();
+        models.getChat().setDefaultModel("test-model");
+        var service = new RagRetrievalService(catalog, embeddings, search, h.properties(), mock(ConfiguredReranker.class),
+                java.util.Optional.of(jev), null, java.util.Optional.empty());
+        return chat(h.tasks(), service, new RagPromptBuilder(h.properties(), new ObjectMapper()), h.history(), h.terms(),
+                h.rewrite(), h.client(), models, h.properties(), h.scheduler(), h.attachments(), h.traceMapper(), jev);
+    }
+
     @Test
-    void adaptiveChatUsesJevThenAnswersWithCitations() {
+    void unifiedChatUsesJevThenAnswersWithCitations() {
         var req = new RagChatRequest("Redis 的持久化方式？", List.of("kb1"), "conv", "adaptive");
         try (var h = newHarness(req, "", List.of())) {
             var catalog = mock(KnowledgeBaseCatalog.class);
@@ -105,7 +125,6 @@ class RagIntentRoutingAndFallbackTest {
             properties.setEnabled(true);
             properties.setUrl("http://localhost/jev");
             var responses = new java.util.ArrayDeque<>(List.of(
-                    "{\"decision\":{\"noul\":0.05}}",
                     "{\"candidate_0\":{\"noul\":0.85},\"candidate_1\":{\"noul\":0.98}}",
                     "{\"decision\":{\"noul\":0.99}}"));
             var http = new okhttp3.OkHttpClient.Builder().addInterceptor(chain ->
@@ -124,11 +143,8 @@ class RagIntentRoutingAndFallbackTest {
             when(search.retainCurrent(anyString(),anyList(),any())).thenAnswer(c -> c.getArgument(1));
             when(search.expand(anyString(),anyList(),any())).thenAnswer(c -> c.getArgument(1));
             var jev = new JevDecisionClient(properties, new ObjectMapper(), http, limits);
-            h.properties().setAdaptiveEnabled(true);
-            var recall = new AdaptiveRecall(catalog,search,embeddings,limits,h.properties(),h.retrieval(),Runnable::run);
-            h.service().configureAdaptive(new AdaptiveRag(recall,h.rewrite(),jev,null,limits,h.properties()),limits);
             when(h.tasks().complete(anyString(),anyString(),anyString(),anyList())).thenReturn(true);
-            h.service().start("user1", req);
+            withRetrieval(h, catalog, search, embeddings, jev).start("user1", req);
             verify(embeddings).embed(req.question(),"model");
             org.junit.jupiter.api.Assertions.assertTrue(responses.isEmpty());
             verify(h.tasks()).complete(eq("user1"),eq("task"),eq("model-reply"),
@@ -152,14 +168,11 @@ class RagIntentRoutingAndFallbackTest {
                     .thenReturn(partial ? List.of(hit) : List.of());
             when(search.retainCurrent(anyString(),anyList(),any())).thenAnswer(c -> c.getArgument(1));
             when(search.expand(anyString(),anyList(),any())).thenAnswer(c -> c.getArgument(1));
-            h.properties().setAdaptiveEnabled(true);
-            h.properties().setMinimalAgentEnabled(false);
-            var recall = new AdaptiveRecall(catalog,search,null,limits,h.properties(),h.retrieval(),Runnable::run);
-            h.service().configureAdaptive(new AdaptiveRag(recall,h.rewrite(),jev,null,limits,h.properties()),limits);
+            h.properties().setGroundingMode(RagChatProperties.GroundingMode.HYBRID_LABELED);
             when(h.tasks().complete(anyString(),anyString(),anyString(),anyList())).thenReturn(true);
-            h.service().start("user1", req);
+            withRetrieval(h, catalog, search, null, jev).start("user1", req);
             verify(h.client()).newCall(argThat(call -> call.messages().get(0).content()
-                    .contains(partial ? "模型补充" : "模型知识")));
+                    .contains(partial ? "模型补充" : "通用知识")));
             verify(h.tasks()).complete(eq("user1"),eq("task"),eq("model-reply"),
                     argThat(sources -> sources.size() == (partial ? 1 : 0)));
         }
@@ -201,10 +214,10 @@ class RagIntentRoutingAndFallbackTest {
         try (var h = newHarness(reqNoHistory, "", List.of())) {
             when(h.rewrite().understand(eq("总结一下"), anyList(), eq(false), eq("test-model"), any()))
                     .thenReturn(new QueryRewriteService.RewriteResult(QueryRewriteService.QueryIntent.SUMMARIZE, List.of("总结一下")));
-            when(h.retrieval().retrieveRouted(anyList(), any())).thenReturn(List.of());
+            when(h.retrieval().retrieveRouted(anyList(), any(), anyList(), isNull(), any(), any())).thenReturn(List.of());
             h.service().start("user1", reqNoHistory);
 
-            verify(h.retrieval()).retrieveRouted(anyList(), any());
+            verify(h.retrieval()).retrieveRouted(anyList(), any(), anyList(), isNull(), any(), any());
             verifyNoInteractions(h.client());
         }
     }
@@ -226,10 +239,10 @@ class RagIntentRoutingAndFallbackTest {
         try (var h = newHarness(reqNoAtt, "", List.of())) {
             when(h.rewrite().understand(eq("总结附件"), anyList(), eq(false), eq("test-model"), any()))
                     .thenReturn(new QueryRewriteService.RewriteResult(QueryRewriteService.QueryIntent.ATTACHMENT_ONLY, List.of("总结附件")));
-            when(h.retrieval().retrieveRouted(anyList(), any())).thenReturn(List.of());
+            when(h.retrieval().retrieveRouted(anyList(), any(), anyList(), isNull(), any(), any())).thenReturn(List.of());
             h.service().start("user1", reqNoAtt);
 
-            verify(h.retrieval()).retrieveRouted(anyList(), any());
+            verify(h.retrieval()).retrieveRouted(anyList(), any(), anyList(), isNull(), any(), any());
         }
     }
 
@@ -240,10 +253,10 @@ class RagIntentRoutingAndFallbackTest {
             h.properties().setIntentRoutingEnabled(false);
             when(h.rewrite().understand(eq("你好"), anyList(), eq(false), eq("test-model"), any()))
                     .thenReturn(new QueryRewriteService.RewriteResult(QueryRewriteService.QueryIntent.CHITCHAT, List.of("你好")));
-            when(h.retrieval().retrieveRouted(anyList(), any())).thenReturn(List.of());
+            when(h.retrieval().retrieveRouted(anyList(), any(), anyList(), isNull(), any(), any())).thenReturn(List.of());
             h.service().start("user1", req);
 
-            verify(h.retrieval()).retrieveRouted(anyList(), any());
+            verify(h.retrieval()).retrieveRouted(anyList(), any(), anyList(), isNull(), any(), any());
             verifyNoInteractions(h.client());
         }
     }
@@ -255,7 +268,7 @@ class RagIntentRoutingAndFallbackTest {
             h.properties().setFallbackFixedMessage("自定义无依据提示");
             when(h.rewrite().understand(eq("冷门问题"), anyList(), eq(false), eq("test-model"), any()))
                     .thenReturn(new QueryRewriteService.RewriteResult(QueryRewriteService.QueryIntent.KB_SEARCH, List.of("冷门问题")));
-            when(h.retrieval().retrieveRouted(anyList(), any())).thenReturn(List.of());
+            when(h.retrieval().retrieveRouted(anyList(), any(), anyList(), isNull(), any(), any())).thenReturn(List.of());
             h.service().start("user1", reqFixed);
 
             verifyNoInteractions(h.client());
@@ -267,7 +280,7 @@ class RagIntentRoutingAndFallbackTest {
             h.properties().setFallbackStrategy(RagChatProperties.FallbackStrategy.MODEL);
             when(h.rewrite().understand(eq("冷门问题"), anyList(), eq(false), eq("test-model"), any()))
                     .thenReturn(new QueryRewriteService.RewriteResult(QueryRewriteService.QueryIntent.KB_SEARCH, List.of("冷门问题")));
-            when(h.retrieval().retrieveRouted(anyList(), any())).thenReturn(List.of());
+            when(h.retrieval().retrieveRouted(anyList(), any(), anyList(), isNull(), any(), any())).thenReturn(List.of());
             h.service().start("user1", reqModel);
 
             verify(h.client()).newCall(argThat((ChatRequest call) ->

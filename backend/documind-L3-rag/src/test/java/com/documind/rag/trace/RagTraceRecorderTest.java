@@ -1,5 +1,6 @@
 package com.documind.rag.trace;
 
+import com.documind.rag.TestIds;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -16,7 +17,7 @@ class RagTraceRecorderTest {
 
     private final ObjectMapper json = new ObjectMapper();
     private final RagTraceMapper mapper = mock(RagTraceMapper.class);
-    private final RagTraceRecorder recorder = new RagTraceRecorder(mapper, json);
+    private final RagTraceRecorder recorder = new RagTraceRecorder(mapper, json, TestIds.create());
 
     @Test
     void recordsRootAndChildAndFinishesIdempotently() throws Exception {
@@ -103,11 +104,11 @@ class RagTraceRecorderTest {
     @Test
     void asyncBatchModeWritesViaExecuteBatchAndPreservesCausalOrder() {
         RagTraceMapper asyncMapper = mock(RagTraceMapper.class);
-        RagTraceRecorder asyncRecorder = new RagTraceRecorder(asyncMapper, json, true, 64, 5000, 128);
+        RagTraceRecorder asyncRecorder = new RagTraceRecorder(asyncMapper, json, TestIds.create(), true, 64, 5000, 128);
         try {
             var trace = asyncRecorder.session("conv-a", "task-a", "user-a", "异步测试");
             trace.start();
-            trace.startStage("RETRIEVAL", "混合检索", "AdaptiveRecall", "recall", Map.of("k", 10));
+            trace.startStage("RETRIEVAL", "混合检索", "RetrievalPipeline", "search", Map.of("k", 10));
             trace.completeStage(Map.of("hits", 5));
             trace.markFirstToken();
             trace.finish("SUCCESS", null, 88);
@@ -141,7 +142,7 @@ class RagTraceRecorderTest {
             Thread.sleep(200);
             return null;
         }).when(slowMapper).executeBatch(anyList());
-        RagTraceRecorder asyncRecorder = new RagTraceRecorder(slowMapper, json, true, 1, 10, 2);
+        RagTraceRecorder asyncRecorder = new RagTraceRecorder(slowMapper, json, TestIds.create(), true, 1, 10, 2);
         try {
             assertDoesNotThrow(() -> {
                 for (int i = 0; i < 10; i++) {
@@ -164,7 +165,7 @@ class RagTraceRecorderTest {
                 .doNothing()
                 .when(flakyMapper).executeSingle(any());
 
-        RagTraceRecorder asyncRecorder = new RagTraceRecorder(flakyMapper, json, true, 64, 5000, 128);
+        RagTraceRecorder asyncRecorder = new RagTraceRecorder(flakyMapper, json, TestIds.create(), true, 64, 5000, 128);
         try {
             var trace = asyncRecorder.session("conv-f", "task-f", "user-f", "fallback");
             trace.start();

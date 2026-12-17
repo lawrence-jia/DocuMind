@@ -164,7 +164,7 @@ class MapperMigrationPostgresTest {
     void ragTraceCanBeReadWhileRunningAndAfterCancellation() {
         var mapper = mapper(RagTraceMapper.class);
         var json = new ObjectMapper();
-        var trace = new RagTraceRecorder(mapper, json).session("conv", "task", "user", "问题");
+        var trace = new RagTraceRecorder(mapper, json, new com.documind.rag.dao.RagIds(dsl)).session("conv", "task", "user", "问题");
         var queries = new RagTraceQueryService(mapper, json);
         trace.start();
         trace.startStage("RETRIEVAL", "混合检索与重排", "RagRetrievalService", "retrieveRouted", Map.of());
@@ -185,6 +185,22 @@ class MapperMigrationPostgresTest {
         assertEquals("任务已取消", finished.nodes().get(1).errorMessage());
         assertEquals(1, queries.pageRuns(1, 10, running.traceId(), null, null, "failed").getTotal());
         assertTrue(queries.pageRuns(Integer.MAX_VALUE, 10, null, null, null, null).getRecords().isEmpty());
+    }
+
+    @Test
+    void ragIdBlocksAreDisjointAcrossInstancesAndTransactionRollback() {
+        var first = new com.documind.rag.dao.RagIds(dsl);
+        var second = new com.documind.rag.dao.RagIds(dsl);
+        var values = new java.util.HashSet<String>();
+        new TransactionTemplate(transactions).executeWithoutResult(tx -> {
+            values.add(first.nextId());
+            tx.setRollbackOnly();
+        });
+        for (int i = 0; i < 2050; i++) {
+            assertTrue(values.add(first.nextId()));
+            assertTrue(values.add(second.nextId()));
+        }
+        assertTrue(values.stream().allMatch(id -> id.length() == 19 && Long.parseLong(id) > 0));
     }
 
     @Test
@@ -660,7 +676,7 @@ VALUES (?, 'u', 'chat', ?, 'fingerprint', ?, ?, ?, CURRENT_TIMESTAMP + INTERVAL 
                     turn,
                     turn);
         }
-        var store = new RagHistoryStore(mapper(RagHistoryMapper.class), transactions);
+        var store = new RagHistoryStore(mapper(RagHistoryMapper.class), transactions, new com.documind.rag.dao.RagIds(dsl));
         var history = store.load("u", "chat", "t3", 1);
         assertEquals("t2", history.turns().get(0).taskId());
         assertEquals("t1", history.olderTurns().get(0).taskId());
@@ -908,7 +924,7 @@ VALUES ('doc','kb','doc','current','txt','u')
                         json,
                         models,
                         transactions,
-                        new com.documind.rag.config.RagChatProperties());
+                        new com.documind.rag.config.RagChatProperties(), new com.documind.rag.dao.RagIds(dsl));
         jdbc.update(
                 "INSERT INTO t_user(id,username,password,role) VALUES"
                     + " ('u','owner','unused','user'),('other','other','unused','user'),('admin','admin','unused','admin')");

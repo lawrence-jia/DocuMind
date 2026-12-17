@@ -17,17 +17,13 @@ import java.util.List;
 @Validated
 @ConfigurationProperties(prefix = "rag.chat")
 public class RagChatProperties {
-    @org.springframework.beans.factory.annotation.Value("${rag.adaptive.enabled:${rag.jev.enabled:false}}")
-    private boolean adaptiveEnabled;
     @Min(1) @Max(8192) private int evidenceTokens = 4096;
     // Conservative benchmark defaults. Disable for uncalibrated embedding spaces.
-    private boolean adaptiveAllowKnowledge = true;
+    private boolean followUpEnabled = true;
     private boolean statisticalPassEnabled = true;
     private double fastSimilarity = .65;
     private double fastAgreement = .40;
     private double fastCoverage = .90;
-    private double skipL1Similarity = .45;
-    private double skipL1Coverage = .80;
 
     @Min(1) @Max(200) private int topK = 8;
     /** WeKnora 宽进严出粗召回池深度（默认每路召回 30 条送入 RRF 与 Rerank）。 */
@@ -113,30 +109,9 @@ public class RagChatProperties {
     @Min(0) @Max(1000) private int maxQueuedTasks = 16;
     @Min(1) @Max(1_000_000) private int maxAnswerChars = 100_000;
 
-    /** P0 有界 Agentic / Direct-Plus 检索（Round 0 预取 + 充分性门控 + 有界 1-Hop 补查）配置。 */
-    private boolean agenticRetrievalEnabled = false;
-    @Min(0) @Max(3) private int agenticMaxFollowUpRounds = 1;
-    @Min(1) @Max(4) private int agenticMaxQueriesPerRound = 2;
-    @Min(1) @Max(10) private int agenticMinEvidenceCount = 3;
-    @Min(1) @Max(30) private int agenticMaxEvidenceCount = 8;
-    @Min(64) @Max(8192) private int agenticGateMaxOutputTokens = 192;
-    private String agenticGateModel = "";
-    @DecimalMin("0.0") @DecimalMax("2.0") private double agenticFastPathMaxDistance = 0.0;
-    private boolean agenticSkipPostFollowUpGate = false;
-
     /** BRIDGE 两级上下文渲染（Top-r 原文 + 尾部摘要）与时间序重排配置；8 条以内默认关闭，上下文扩到 15+ 时按需开启。 */
     private boolean twoTierRenderingEnabled = false;
     @Min(1) @Max(20) private int twoTierRawSlots = 5;
     @Min(64) @Max(4000) private int twoTierSummaryMaxChars = 480;
     private boolean chronologicalReorderEnabled = true;
-
-    /** 极简 2 工具 Agent（A-RAG 分层搜索/按需精读 + 去重 Set + 重叠度早停）配置。 */
-    private boolean minimalAgentEnabled = true;
-    @Min(1) @Max(5) private int minimalAgentMaxSteps = 4;
-    @DecimalMin("0.1") @DecimalMax("1.0") private double minimalAgentOverlapStopThreshold = 0.90;
-    @Min(80) @Max(1000) private int minimalAgentSnippetMaxChars = 360;
-    @Min(1) @Max(10) private int minimalAgentMaxReadPerTurn = 3;
-    @Min(128) @Max(2048) private int minimalAgentMaxOutputTokens = 256;
-    private String minimalAgentModel = "";
-    @DecimalMin("0.0") @DecimalMax("2.0") private double minimalAgentFastPathMaxDistance = 0.0;
 }

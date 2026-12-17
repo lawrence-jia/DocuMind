@@ -54,6 +54,15 @@ class RagFrameworkWebTest {
         verify(chat).start(eq("user1"), argThat(request -> request.kbIds().equals(List.of("kb1", "kb2"))));
         verifyNoInteractions(catalog);
     }
+    @Test void saturatedNodeReturnsRetryableStatusBeforeOpeningStream() throws Exception {
+        when(chat.start(anyString(), any())).thenThrow(new RagChatService.Busy());
+        mvc.perform(post("/rag/v3/chat").contentType(MediaType.APPLICATION_JSON)
+                .content("{\"question\":\"问题\",\"kbIds\":[\"kb\"],\"requestId\":\"request1\"}"))
+                .andExpect(status().isTooManyRequests())
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.header().string("Retry-After", "1"))
+                .andExpect(jsonPath("$.code").value("RAG_BUSY"));
+    }
+
     @Test void duplicateRequestReturnsExistingIdsWithoutStartingAnotherStream() throws Exception {
         var existing = new ChatTaskService.Registration("conv", "task", "question", "answer", "SUCCESS", false);
         when(chat.start(anyString(), any())).thenReturn(new RagChatService.Start(existing, null));
@@ -150,17 +159,20 @@ class RagFrameworkWebTest {
         when(rewrite.understand(eq("normalized question"), anyList(), anyBoolean(), eq("test-model"), any()))
                 .thenReturn(new QueryRewriteService.RewriteResult(
                         QueryRewriteService.QueryIntent.KB_SEARCH, List.of("rephrased question")));
-        when(retrieval.retrieveRouted(eq(expectedTargets), any())).thenReturn(List.of());
+        when(retrieval.retrieveRouted(eq(expectedTargets), any(), anyList(), isNull(), any(), any())).thenReturn(List.of());
         var scheduler = java.util.concurrent.Executors.newSingleThreadScheduledExecutor();
         try {
-            var service = new RagChatService(tasks, retrieval, prompts, history, terms, rewrite,
-                    json, client, models, properties, Runnable::run, scheduler, attachments,
-                    new RagTraceRecorder(traceMapper, json));
+            var limits = new com.documind.repository.rerank.ResourceLimiter(4,4,4,4,8,1500,false);
+            var pipeline = new com.documind.rag.retrieval.RetrievalPipeline(retrieval, terms, rewrite, prompts,
+                    mock(com.documind.repository.rerank.JevDecisionClient.class), limits, client, models, properties);
+            var service = new RagChatService(tasks, pipeline, prompts, history, client, models, properties,
+                    Runnable::run, Runnable::run, scheduler, attachments, new RagTraceRecorder(traceMapper, json, TestIds.create()),
+                    mock(com.documind.rag.service.ConversationSummaryDispatcher.class), limits, java.util.Optional.empty());
             service.start("user1", request);
             if (expectedTargets.isEmpty()) {
                 verifyNoInteractions(retrieval, terms, rewrite);
             } else {
-                verify(retrieval).retrieveRouted(eq(expectedTargets), any());
+                verify(retrieval).retrieveRouted(eq(expectedTargets), any(), anyList(), isNull(), any(), any());
                 verifyNoMoreInteractions(retrieval);
                 verify(traceMapper).insertNode(argThat(node -> "RETRIEVAL".equals(node.nodeType())
                         && node.extraData().contains(json.valueToTree(request.kbIds()).toString())));
@@ -206,12 +218,13 @@ class RagFrameworkWebTest {
                     "conv", "task", "answer", "RUNNING", System.currentTimeMillis() + 30000));
             when(tasks.cancel(eq("user1"), eq("task"), any(), anyList())).thenReturn(true);
             var json = new ObjectMapper();
-            var service = new RagChatService(tasks, mock(RagRetrievalService.class),
+            var service = new RagChatService(tasks, mock(com.documind.rag.retrieval.RetrievalPipeline.class),
                     new com.documind.rag.prompt.RagPromptBuilder(properties, json),
-                    mock(com.documind.rag.history.RagHistoryStore.class), mock(QueryTermNormalizer.class),
-                    mock(QueryRewriteService.class), json, mock(com.documind.repository.chat.ChatClient.class),
-                    new com.documind.repository.embedding.config.AiModelProperties(), properties, executor,
-                    scheduler, mock(ChatAttachmentService.class), new RagTraceRecorder(mock(RagTraceMapper.class), json));
+                    mock(com.documind.rag.history.RagHistoryStore.class), mock(com.documind.repository.chat.ChatClient.class),
+                    new com.documind.repository.embedding.config.AiModelProperties(), properties, executor, Runnable::run,
+                    scheduler, mock(ChatAttachmentService.class), new RagTraceRecorder(mock(RagTraceMapper.class), json, TestIds.create()),
+                    mock(com.documind.rag.service.ConversationSummaryDispatcher.class),
+                    new com.documind.repository.rerank.ResourceLimiter(4,4,4,4,8,1500,false), java.util.Optional.empty());
             service.start("user1", request);
             assertEquals(1, executor.getQueueSize());
             service.stop("user1", "task");

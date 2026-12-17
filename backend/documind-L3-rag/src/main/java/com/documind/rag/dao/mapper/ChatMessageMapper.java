@@ -1,6 +1,5 @@
 package com.documind.rag.dao.mapper;
 
-import com.documind.foundation.database.IdGenerator;
 import com.documind.foundation.database.JooqPgSupport;
 import com.documind.jooq.tables.records.TMessageRecord;
 import com.documind.rag.dao.entity.ChatMessageDO;
@@ -36,9 +35,7 @@ public class ChatMessageMapper {
     }
 
     public int insert(ChatMessageDO m) {
-        if (m.getId() == null) {
-            m.setId(IdGenerator.nextIdStr());
-        }
+        java.util.Objects.requireNonNull(m.getId(), "ID must be assigned before insert");
         LocalDateTime now = LocalDateTime.now();
         if (m.getCreateTime() == null) {
             m.setCreateTime(JooqPgSupport.toDate(now));

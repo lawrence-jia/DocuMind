@@ -1,6 +1,6 @@
 package com.documind.rag.service;
 
-import cn.hutool.core.util.IdUtil;
+import com.documind.rag.dao.RagIds;
 import com.documind.foundation.constants.BizChangeLogContext;
 import com.documind.foundation.context.UserContext;
 import com.documind.foundation.exceptions.ClientException;
@@ -19,6 +19,7 @@ import java.util.List;
 @Service
 @RequiredArgsConstructor
 public class QueryTermMappingService {
+    private final RagIds ragIds;
     private final QueryTermMappingMapper mappings;
     private final BizChangeLogContext audit;
 
@@ -41,7 +42,7 @@ public class QueryTermMappingService {
     @Transactional
     public String create(Payload payload) {
         Payload value = validate(payload);
-        String id = IdUtil.getSnowflakeNextIdStr();
+        String id = ragIds.nextId();
         String user = UserContext.requireUser().getUsername();
         mappings.insertGlobal(id, toRuleValues(value), user);
         audit.put(id, null, value);

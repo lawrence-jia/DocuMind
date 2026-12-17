@@ -1,6 +1,6 @@
 package com.documind.rag.service;
 
-import cn.hutool.core.util.IdUtil;
+import com.documind.rag.dao.RagIds;
 import cn.hutool.crypto.digest.DigestUtil;
 import com.documind.foundation.exceptions.ClientException;
 import com.documind.kb.service.KnowledgeBaseCatalog;
@@ -23,6 +23,9 @@ import java.util.*;
 @Service
 @Transactional(propagation = Propagation.NOT_SUPPORTED)
 public class ChatTaskService {
+    @org.springframework.beans.factory.annotation.Value("${rag.cluster.enabled:false}")
+    private boolean clustered;
+    private final RagIds ragIds;
     private final ConversationMapper conversations;
     private final ChatMessageMapper messages;
     private final ChatTaskMapper tasks;
@@ -35,7 +38,9 @@ public class ChatTaskService {
 
     public ChatTaskService(ConversationMapper conversations, ChatMessageMapper messages, ChatTaskMapper tasks,
                            KnowledgeBaseCatalog catalog, RagChatProperties properties, ObjectMapper json,
-                           Validator validator, PlatformTransactionManager transactionManager,com.documind.rag.attachment.ChatAttachmentService attachments) {
+                           Validator validator, PlatformTransactionManager transactionManager,
+                           com.documind.rag.attachment.ChatAttachmentService attachments, RagIds ragIds) {
+        this.ragIds = ragIds;
         this.conversations = conversations;
         this.messages = messages;
         this.tasks = tasks;
@@ -68,7 +73,7 @@ public class ChatTaskService {
                 ConversationDO conversation;
                 if (request.conversationId() == null) {
                     conversation = new ConversationDO();
-                    conversation.setId(IdUtil.getSnowflakeNextIdStr());
+                    conversation.setId(ragIds.nextId());
                     conversation.setConversationId(conversation.getId());
                     conversation.setUserId(userId);
                     String title = request.question().strip();
@@ -92,7 +97,7 @@ public class ChatTaskService {
                 messages.insert(question);
                 messages.insert(answer);
                 var task = new ChatTaskDO();
-                task.setId(IdUtil.getSnowflakeNextIdStr());
+                task.setId(ragIds.nextId());
                 task.setUserId(userId);
                 task.setConversationId(conversation.getConversationId());
                 task.setRequestId(request.requestId());
@@ -189,6 +194,22 @@ public class ChatTaskService {
         }));
     }
 
+    public Set<String> renew(Set<String> ids) {
+        return tasks.renew(ids);
+    }
+
+    public List<ChatTaskDO> abandoned() {
+        return tasks.abandoned();
+    }
+
+    public boolean recoverAbandoned(String userId, String taskId, String partial) {
+        return Boolean.TRUE.equals(transactions.execute(tx -> {
+            var task = lockRunning(userId, taskId);
+            return task != null && tasks.lockAbandoned(taskId)
+                    && finishLocked(task, "FAILED", partial, List.of(), Failure.OWNER_LOST);
+        }));
+    }
+
     public int recoverExpired() {
         int recovered = 0;
         for (var candidate : tasks.expired()) {
@@ -230,7 +251,8 @@ public class ChatTaskService {
         task.setStatus(status);
         task.setErrorCode(failure == null ? null : failure.name());
         task.setErrorMessage(failure == null ? null : failure.message);
-        if (tasks.finish(task) != 1) return false;
+        int updated = clustered && "SUCCESS".equals(status) ? tasks.finish(task, true) : tasks.finish(task);
+        if (updated != 1) return false;
         if (content != null) {
             var answer = messages.selectById(task.getAssistantMessageId());
             answer.setContent(content);
@@ -246,7 +268,7 @@ public class ChatTaskService {
 
     private ChatMessageDO newMessage(String userId, String conversationId, String role, String content, Date now) {
         var message = new ChatMessageDO();
-        message.setId(IdUtil.getSnowflakeNextIdStr());
+        message.setId(ragIds.nextId());
         message.setUserId(userId);
         message.setConversationId(conversationId);
         message.setRole(role);
@@ -281,7 +303,7 @@ public class ChatTaskService {
                                String status, boolean created) { }
 
     public enum Failure {
-        GENERATION_FAILED("模型生成失败"), TIMEOUT("任务超时或执行进程已退出"), DISCONNECTED("客户端已断开连接");
+        OWNER_LOST("执行节点已离线，本轮生成已停止"), GENERATION_FAILED("模型生成失败"), TIMEOUT("任务超时或执行进程已退出"), DISCONNECTED("客户端已断开连接");
         private final String message;
         Failure(String message) { this.message = message; }
     }

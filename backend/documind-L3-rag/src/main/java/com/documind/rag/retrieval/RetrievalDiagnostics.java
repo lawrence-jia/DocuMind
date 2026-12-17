@@ -12,6 +12,31 @@ import java.util.Set;
 /** Per-request ordered snapshots. Bodies are kept only in the final prompt citations. */
 public class RetrievalDiagnostics {
     private final Integer candidateBudget;
+    private boolean capture = true;
+    private String prefix = "";
+    private double agreement;
+    private int samples;
+
+    public static RetrievalDiagnostics online(boolean capture) {
+        var diagnostics = new RetrievalDiagnostics();
+        diagnostics.capture = capture;
+        return diagnostics;
+    }
+
+    void beginFollowUp() {
+        prefix = "followUp/";
+        samples = 0;
+        agreement = 0;
+    }
+
+    void compare(List<RagEvidence> vector, List<RagEvidence> keyword) {
+        var dense = vector.stream().limit(5).map(e -> ((RagEvidence.Vector) e).hit().chunkId()).toList();
+        agreement += keyword.stream().limit(5).filter(e ->
+                dense.contains(((RagEvidence.Vector) e).hit().chunkId())).count() / 5.0;
+        samples++;
+    }
+
+    double agreement() { return samples == 0 ? 0 : agreement / samples; }
 
     public RetrievalDiagnostics() {
         this(null);
@@ -44,6 +69,8 @@ public class RetrievalDiagnostics {
     }
 
     void resolve(RetrievalPatchService feedback) {
+        if (!capture) return;
+        positions.clear();
         var ids = new LinkedHashMap<String, Set<String>>();
         for (var stage : stages.values()) {
             for (var c : stage) {
@@ -63,8 +90,11 @@ public class RetrievalDiagnostics {
     }
 
     void record(String name, List<RagEvidence> items) {
+        if (!capture) return;
+        String key = prefix + name;
+        for (int i = 2; stages.containsKey(key); i++) key = prefix + name + "/" + i;
         stages.put(
-                name,
+                key,
                 items.stream()
                         .map(
                                 e -> {

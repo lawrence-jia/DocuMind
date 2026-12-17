@@ -42,6 +42,28 @@ public class RagTraceMapper {
                 .execute();
     }
 
+    /** The owner died before its asynchronous trace writer could close the active stages. */
+    @org.springframework.transaction.annotation.Transactional
+    public void finishAbandoned(String taskId) {
+        var now = LocalDateTime.now();
+        var traces = dsl.select(T_RAG_TRACE_RUN.TRACE_ID).from(T_RAG_TRACE_RUN)
+                .where(T_RAG_TRACE_RUN.TASK_ID.eq(taskId)).and(T_RAG_TRACE_RUN.STATUS.eq("RUNNING"));
+        dsl.update(T_RAG_TRACE_NODE)
+                .set(T_RAG_TRACE_NODE.STATUS, "FAILED")
+                .set(T_RAG_TRACE_NODE.ERROR_MESSAGE, "执行节点已离线")
+                .set(T_RAG_TRACE_NODE.END_TIME, now)
+                .set(T_RAG_TRACE_NODE.UPDATE_TIME, now)
+                .where(T_RAG_TRACE_NODE.TRACE_ID.in(traces)).and(T_RAG_TRACE_NODE.STATUS.eq("RUNNING"))
+                .execute();
+        dsl.update(T_RAG_TRACE_RUN)
+                .set(T_RAG_TRACE_RUN.STATUS, "FAILED")
+                .set(T_RAG_TRACE_RUN.ERROR_MESSAGE, "执行节点已离线")
+                .set(T_RAG_TRACE_RUN.END_TIME, now)
+                .set(T_RAG_TRACE_RUN.UPDATE_TIME, now)
+                .where(T_RAG_TRACE_RUN.TASK_ID.eq(taskId)).and(T_RAG_TRACE_RUN.STATUS.eq("RUNNING"))
+                .execute();
+    }
+
     public int finishRun(String id, String status, String errorMessage,
                          LocalDateTime endTime, Long durationMs, String extraData) {
         return dsl.update(T_RAG_TRACE_RUN)

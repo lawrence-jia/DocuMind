@@ -26,7 +26,6 @@ class RagMultihopRetrievalTest {
         var reranker = mock(ConfiguredReranker.class);
         var props = new RagChatProperties();
         props.setTopK(2);
-        props.setMinimalAgentEnabled(false);
         props.setMultihopExpansionEnabled(true);
         props.setMultihopMaxHops(1);
 
@@ -79,7 +78,6 @@ class RagMultihopRetrievalTest {
         var jev = mock(JevDecisionClient.class);
         var props = new RagChatProperties();
         props.setTopK(2);
-        props.setMinimalAgentEnabled(false);
 
         when(jev.isEnabled()).thenReturn(true);
         when(catalog.requireReady("kb"))
@@ -107,7 +105,7 @@ class RagMultihopRetrievalTest {
 
         var service =
                 new RagRetrievalService(
-                        catalog, embeddings, search, props, reranker, Optional.of(jev));
+                        catalog, embeddings, search, props, reranker, Optional.of(jev), null, Optional.empty());
 
         var result =
                 service.retrieveRouted(

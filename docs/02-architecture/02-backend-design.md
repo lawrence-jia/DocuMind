@@ -13,7 +13,7 @@ Java 后端按 `L0–L4` 七个 Maven 模块分层，内部遵循 Controller、S
 | `documind-L1-doc` | `com.documind.doc` | 纯无状态文档解析路由（`DocumentExtractor`）、块感知自适应分块（`DocumentChunkingService` / `AdaptiveSplitter`）与源码偏移对齐 |
 | `documind-L1-identity` | `com.documind.identity` | Sa-Token 登录认证、角色权限、`AuthServiceImpl`（含 Redis 登录防爆破限流）与 `UserContextInterceptor` |
 | `documind-L2-kb` | `com.documind.kb` | 知识库与文档生命周期、入库状态机与蓝绿发布（`KnowledgeDocumentIndexWriter`）、图片增强、后处理扇出、数据源同步与 `PgKnowledgeVectorSearchService` |
-| `documind-L3-rag` | `com.documind.rag` | 会话历史与摘要、术语归一化与映射管理、查询改写、混合召回与重排（`RagRetrievalService`）、`MinimalAgentOrchestrator` / `AgenticRetrievalOrchestrator`、Prompt 防注入组装、SSE 输出、检索反馈学习、`RagTraceRecorder` 与 Trace 查询接口 |
+| `documind-L3-rag` | `com.documind.rag` | 会话历史与摘要、术语归一化与映射管理、查询改写、混合召回与重排（`RagRetrievalService`）、统一检索与一次补查（`RetrievalPipeline`）、跨节点续传（`ChatTaskCluster`）、Prompt 防注入组装、SSE 输出、检索反馈学习、`RagTraceRecorder` 与 Trace 查询接口 |
 | `documind-L4-app` | `com.documind.app` | 启动入口 `DocumindApplication`、Flyway 数据库迁移脚本（`V1`–`V22`）、初始管理员引导、全局配置、仪表盘统计（Redis 60s 缓存）、运行态探活（`SystemRuntimeService`）、审计日志查询与头像管理 |
 
 ```mermaid
@@ -81,7 +81,7 @@ HTTP 请求进入业务 Controller 前，依次经过上传限流过滤器与认
 | 处理与配额 | `DocumentProcessingController` | `GET /knowledge-base/docs/{id}/processing`、`GET /knowledge-base/docs/{id}/processing/tasks`、`POST /knowledge-base/docs/{id}/cancel-processing`、`GET/PUT /knowledge-base/storage-quota` | 需登录 |
 | 切片管理 | `KnowledgeChunkController` | `GET/POST /knowledge-base/docs/{doc-id}/chunks`、`PUT/DELETE /knowledge-base/docs/{doc-id}/chunks/{chunk-id}`、`PATCH .../enable` | 需登录 |
 | 数据源同步 | `KnowledgeDataSourceController` | `GET/POST /knowledge-base/{kbId}/data-sources`、`PUT/DELETE .../data-sources/{id}`、`POST .../sync`、`GET .../runs` | 需登录 |
-| RAG 问答 | `RagChatController` | `GET /rag/knowledge-bases`、`POST /rag/v3/chat`（SSE）、`POST /rag/v3/stop` | 需登录；SSE 异步阶段放行 |
+| RAG 问答 | `RagChatController` | `GET /rag/knowledge-bases`、`POST /rag/v3/chat`（SSE）、`GET /rag/v3/resume`、`POST /rag/v3/stop` | 需登录；SSE 异步阶段放行 |
 | 会话与附件 | `ConversationController` | `GET/POST /conversations`、`GET .../messages`、`PUT/DELETE /conversations/{conversationId}` | 需登录 |
 | 会话与附件 | `ChatAttachmentController` | `POST /chat/attachments`、`DELETE /chat/attachments/{id}`、`GET /chat/attachments/{id}/extraction` | 需登录 |
 | 溯源与反馈 | `DocumentSourceController` | `GET /sources/docs/{id}/pages/{page}` | 需登录 |
@@ -164,7 +164,7 @@ erDiagram
 系统记录两类可观测数据：
 
 1. **业务操作审计**：借助 `bizlog-sdk` 与 `BizChangeLogRecordService`，通过注解切面自动捕获知识库、文档、数据源、系统设置等变更操作，持久化到 `t_biz_change_log`，并由 `AuditRetentionJob` 定期归档清理。
-2. **RAG 全链路追踪**：每次问答在 `RagChatService` 内创建一个 `RagTraceRecorder.TraceSession`，按阶段记录 `HISTORY`、`NORMALIZE`、`REWRITE`、`RETRIEVAL`、`MINIMAL_AGENT`/`AGENTIC_RETRIEVAL`、`PROMPT`、`LLM_PROVIDER` 的输入参数、耗时和候选召回诊断（`RetrievalDiagnostics`），落库到 `t_rag_trace_run` 和 `t_rag_trace_node`，供控制台按 Run ID 回放排查。
+2. **RAG 全链路追踪**：每次问答在 `RagChatService` 内创建一个 `RagTraceRecorder.TraceSession`，按阶段记录 `HISTORY`、`REWRITE`、`RETRIEVAL`、`PROMPT`、`LLM_PROVIDER` 的输入参数、耗时和候选召回诊断（`RetrievalDiagnostics`），落库到 `t_rag_trace_run` 和 `t_rag_trace_node`，供控制台按 Run ID 回放排查。
 
 ---
 

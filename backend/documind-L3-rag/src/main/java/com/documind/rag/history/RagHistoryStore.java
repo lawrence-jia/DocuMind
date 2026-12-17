@@ -1,6 +1,6 @@
 package com.documind.rag.history;
 
-import cn.hutool.core.util.IdUtil;
+import com.documind.rag.dao.RagIds;
 import com.documind.foundation.exceptions.ClientException;
 import com.documind.rag.dao.mapper.RagHistoryMapper;
 import com.documind.rag.dao.mapper.RagHistoryMapper.SummaryWrite;
@@ -17,10 +17,12 @@ import java.util.List;
 
 @Service
 public class RagHistoryStore {
+    private final RagIds ragIds;
     private final RagHistoryMapper historyMapper;
     private final TransactionTemplate transactions;
 
-    public RagHistoryStore(RagHistoryMapper historyMapper, PlatformTransactionManager transactionManager) {
+    public RagHistoryStore(RagHistoryMapper historyMapper, PlatformTransactionManager transactionManager, RagIds ragIds) {
+        this.ragIds = ragIds;
         this.historyMapper = historyMapper;
         transactions = new TransactionTemplate(transactionManager);
         transactions.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
@@ -83,7 +85,7 @@ public class RagHistoryStore {
             var old = historyMapper.lockSummary(scope);
             if (old == null) {
                 if (expectedVersion != 0) return false;
-                return historyMapper.insertSummary(new SummaryWrite(scope, IdUtil.getSnowflakeNextIdStr(),
+                return historyMapper.insertSummary(new SummaryWrite(scope, ragIds.nextId(),
                         messageId, throughTaskId, content, expectedVersion)) == 1;
             }
             if (old.version() != expectedVersion) return false;

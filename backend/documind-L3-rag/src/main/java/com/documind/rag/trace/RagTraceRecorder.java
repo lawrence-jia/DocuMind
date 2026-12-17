@@ -1,6 +1,6 @@
 package com.documind.rag.trace;
 
-import cn.hutool.core.util.IdUtil;
+import com.documind.rag.dao.RagIds;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.annotation.PreDestroy;
@@ -27,6 +27,7 @@ public class RagTraceRecorder {
     private static final int MAX_ERROR_CHARS = 1000;
     private static final long DROP_LOG_INTERVAL_MS = 10_000L;
 
+    private final RagIds ragIds;
     private final RagTraceMapper mapper;
     private final ObjectMapper json;
     private final boolean asyncEnabled;
@@ -40,18 +41,20 @@ public class RagTraceRecorder {
     private final AtomicLong lastDropLogMs = new AtomicLong();
 
     /** Synchronous mode constructor kept for backwards compatibility with existing callers/tests. */
-    public RagTraceRecorder(RagTraceMapper mapper, ObjectMapper json) {
-        this(mapper, json, false, 64, 200, 4096);
+    public RagTraceRecorder(RagTraceMapper mapper, ObjectMapper json, RagIds ragIds) {
+        this(mapper, json, ragIds, false, 64, 200, 4096);
     }
 
     @Autowired
     public RagTraceRecorder(
             RagTraceMapper mapper,
             ObjectMapper json,
+            RagIds ragIds,
             @Value("${rag.trace.async-enabled:true}") boolean asyncEnabled,
             @Value("${rag.trace.batch-size:64}") int batchSize,
             @Value("${rag.trace.flush-interval-ms:200}") long flushIntervalMs,
             @Value("${rag.trace.queue-capacity:4096}") int queueCapacity) {
+        this.ragIds = ragIds;
         this.mapper = mapper;
         this.json = json;
         this.asyncEnabled = asyncEnabled;
@@ -178,14 +181,14 @@ public class RagTraceRecorder {
         public synchronized void start() {
             if (finished) return;
             runStart = Timing.now();
-            traceId = IdUtil.getSnowflakeNextIdStr();
+            traceId = ragIds.nextId();
             var runInsert = new RagTraceMapper.RunInsert(
                     traceId, traceId, "rag_chat", "RagChatService.run",
                     conversationId, taskId, userId, "RUNNING", runStart.time(), writeJson(runExtra));
             recording = persist("insert run", runInsert, () -> mapper.insertRun(runInsert));
             if (!recording) return;
 
-            String rootId = IdUtil.getSnowflakeNextIdStr();
+            String rootId = ragIds.nextId();
             var rootInsert = new RagTraceMapper.NodeInsert(
                     rootId, traceId, rootId, null, 0, "ROOT", "RAG Chat Pipeline", "RagChatService", "run",
                     "RUNNING", runStart.time(), null, null, "{}");
@@ -197,7 +200,7 @@ public class RagTraceRecorder {
         public synchronized void startStage(String type, String name, String className, String methodName,
                                             Map<String, Object> extra) {
             if (!recording || finished) return;
-            String nodeId = IdUtil.getSnowflakeNextIdStr();
+            String nodeId = ragIds.nextId();
             Timing start = Timing.now();
             var nodeInsert = new RagTraceMapper.NodeInsert(
                     nodeId, traceId, nodeId, rootNodeId, 1, type, name, className, methodName,
@@ -256,7 +259,7 @@ public class RagTraceRecorder {
 
             if (firstTokenMs != null) {
                 runExtra.put("ttftMs", firstTokenMs);
-                String id = IdUtil.getSnowflakeNextIdStr();
+                String id = ragIds.nextId();
                 LocalDateTime reached = runStart.time().plusNanos(TimeUnit.MILLISECONDS.toNanos(firstTokenMs));
                 var ttftInsert = new RagTraceMapper.NodeInsert(
                         id, traceId, id, rootNodeId, 1, "USER_TTFT", "首字延迟", "RagChatService", "delta",

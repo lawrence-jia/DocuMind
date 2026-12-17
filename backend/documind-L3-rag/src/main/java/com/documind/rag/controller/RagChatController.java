@@ -54,6 +54,13 @@ public class RagChatController {
         return Results.success();
     }
 
+    @ExceptionHandler(RagChatService.Busy.class)
+    public ResponseEntity<Result<Void>> busy(RagChatService.Busy busy) {
+        var result = new Result<Void>().setCode("RAG_BUSY").setMessage(busy.getMessage());
+        return ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS).header(HttpHeaders.RETRY_AFTER, "1")
+                .contentType(MediaType.APPLICATION_JSON).body(result);
+    }
+
     @ExceptionHandler(AlreadyAccepted.class)
     public ResponseEntity<Result<ChatTaskService.Registration>> alreadyAccepted(AlreadyAccepted accepted) {
         var result = new Result<ChatTaskService.Registration>().setCode("RAG_REQUEST_EXISTS")

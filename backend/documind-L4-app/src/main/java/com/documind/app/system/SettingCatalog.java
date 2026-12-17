@@ -120,8 +120,6 @@ final class SettingCatalog {
 
     private void chat() {
         var p = binder.bindOrCreate("rag.chat", RagChatProperties.class);
-        p.setAdaptiveEnabled(env.getProperty("rag.adaptive.enabled", Boolean.class,
-                env.getProperty("rag.jev.enabled", Boolean.class, p.isAdaptiveEnabled())));
         section = "检索";
         group("召回与融合", "rag.chat", p,
                 "topK=最终召回条数 embeddingTopK=向量召回条数 maxDistance=最大向量距离 rrfK=RRF平滑系数 " +
@@ -137,9 +135,8 @@ final class SettingCatalog {
                     p.getFeedbackKinds().contains(kind), null, null, List.of()));
         }
         group("自适应检索", "rag.chat", p,
-                "adaptiveEnabled=启用自适应 adaptiveAllowKnowledge=允许知识补充 statisticalPassEnabled=统计放行 " +
-                "fastSimilarity=快路径相似度 fastAgreement=快路径一致度 fastCoverage=快路径覆盖率 " +
-                "skipL1Similarity=跳过一级判定相似度 skipL1Coverage=跳过一级判定覆盖率");
+                "followUpEnabled=证据不足时补查一次 statisticalPassEnabled=统计放行 " +
+                "fastSimilarity=快路径相似度 fastAgreement=快路径一致度 fastCoverage=快路径覆盖率");
         group("查询改写与扩展", "rag.chat", p,
                 "queryRewriteEnabled=查询改写 intentRoutingEnabled=意图路由 maxSearchQuestions=最多检索问题数 " +
                 "queryExpansionEnabled=查询扩展 synonymExpansionEnabled=同义词扩展 preRerankExpansionEnabled=重排前扩展 " +
@@ -160,14 +157,6 @@ final class SettingCatalog {
                 "historyKeepTurns=保留历史轮数 maxHistoryChars=历史字符上限 summaryEnabled=会话摘要 summaryStartTurns=摘要起始轮数 " +
                 "maxSummaryChars=摘要字符上限 maxContextChars=上下文字符上限 evidenceTokens=证据Token预算 " +
                 "chronologicalReorderEnabled=按时间重排 twoTierRenderingEnabled=双层渲染 twoTierRawSlots=原文槽位 twoTierSummaryMaxChars=分层摘要字符上限");
-        group("多轮检索", "rag.chat", p,
-                "agenticRetrievalEnabled=启用多轮检索 agenticMaxFollowUpRounds=追问轮数上限 agenticMaxQueriesPerRound=每轮查询上限 " +
-                "agenticMinEvidenceCount=最少证据数 agenticMaxEvidenceCount=最多证据数 agenticGateMaxOutputTokens=判定Token上限 " +
-                "agenticGateModel=判定模型 agenticFastPathMaxDistance=快路径最大距离 agenticSkipPostFollowUpGate=跳过追问后判定");
-        group("轻量智能体", "rag.chat", p,
-                "minimalAgentEnabled=启用轻量智能体 minimalAgentMaxSteps=最大步数 minimalAgentOverlapStopThreshold=重叠停止阈值 " +
-                "minimalAgentSnippetMaxChars=片段字符上限 minimalAgentMaxReadPerTurn=每轮读取上限 minimalAgentMaxOutputTokens=输出Token上限 " +
-                "minimalAgentModel=推理模型 minimalAgentFastPathMaxDistance=快路径最大距离");
         section = "并发与超时";
         group("问答任务", "rag.chat", p,
                 "maxConcurrentTasks=并发任务上限 maxQueuedTasks=排队任务上限 taskTimeoutSeconds=任务超时（秒） " +
@@ -261,7 +250,7 @@ final class SettingCatalog {
                     ids.add(0, "");
                     yield ids;
                 }
-                case "visionModel", "minimalAgentModel", "agenticGateModel", "modelId" -> {
+                case "visionModel", "modelId" -> {
                     var ids = new ArrayList<>(chatIds);
                     ids.add(0, "");
                     yield ids;
@@ -327,7 +316,6 @@ final class SettingCatalog {
         order(values, "ai.embeddingDynamicBatchMinSize", "ai.embeddingDynamicBatchMaxSize");
         order(values, "ai.embeddingDynamicBatchMinWaitMs", "ai.embeddingDynamicBatchMaxWaitMs");
         order(values, "rag.trace.batch-size", "rag.trace.queue-capacity");
-        order(values, "rag.chat.agenticMinEvidenceCount", "rag.chat.agenticMaxEvidenceCount");
         if (Boolean.TRUE.equals(values.get("rag.jev.enabled"))) {
             required(values, "rag.jev.url");
             required(values, "rag.jev.model");
@@ -354,8 +342,7 @@ final class SettingCatalog {
                 required(values, prefix + ".model");
             }
         }
-        for (String key : List.of("ai.chat.defaultModel", "ai.chat.visionModel", "rag.chat.minimalAgentModel",
-                "rag.chat.agenticGateModel", "rag.document.enrichment.modelId", "rag.document.multimodal.modelId")) {
+        for (String key : List.of("ai.chat.defaultModel", "ai.chat.visionModel", "rag.document.enrichment.modelId", "rag.document.multimodal.modelId")) {
             String id = values.get(key).toString();
             if (id.isBlank()) continue;
             if (!Boolean.TRUE.equals(values.get("ai.chat." + id + ".enabled")))
@@ -400,7 +387,6 @@ final class SettingCatalog {
             String path = fields.get(key).path();
             if (path.contains(".candidates[")) lists.add(path.substring(0, path.indexOf('[')));
             props.put(path, values.get(key));
-            if ("rag.chat.adaptiveEnabled".equals(key)) props.put("rag.adaptive.enabled", values.get(key));
         }
         for (Field f : fields.values()) {
             if (f.path().contains(".candidates[") && lists.contains(f.path().substring(0, f.path().indexOf('['))))

@@ -16,14 +16,13 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
 
-class AdaptiveRecallBatchingTest {
+class ParallelRecallTest {
 
     @Test
     void batchesQueryEmbeddingsAndVectorSearchesAcrossMultipleQueries() {
         var catalog = mock(KnowledgeBaseCatalog.class);
         var search = mock(KnowledgeVectorSearchService.class);
         var embeddings = mock(EmbeddingService.class);
-        var retrieval = mock(RagRetrievalService.class);
         var limits = new ResourceLimiter(6, 4, 4, 4, 8, 1500, false);
         var config = new RagChatProperties();
         var executor = Executors.newFixedThreadPool(4);
@@ -38,15 +37,14 @@ class AdaptiveRecallBatchingTest {
             when(search.searchBatch(eq("col-1"), argThat(list -> list.size() == 3), eq(10), any(OffsetDateTime.class)))
                     .thenReturn(List.of(List.of(h1), List.of(h2), List.of(h3)));
 
-            var recall = new AdaptiveRecall(catalog, search, embeddings, limits, config, retrieval, executor);
-            var batch = recall.new Session(List.of("kb-1"), () -> false).recall(List.of("q1", "q2", "q3"), 10, false);
+            var recall = new ParallelRecall(embeddings, search, limits, executor, () -> false, OffsetDateTime.now());
+            var batch = recall.fetch(scope, List.of("q1", "q2", "q3"), 10, q -> java.util.Map.of());
 
             verify(embeddings, times(1)).embedQueries(List.of("q1", "q2", "q3"), "emb-1");
             verify(embeddings, never()).embed(anyString(), anyString());
             verify(search, times(1)).searchBatch(eq("col-1"), argThat(list -> list.size() == 3), eq(10), any(OffsetDateTime.class));
             verify(search, never()).search(anyString(), any(float[].class), anyInt(), any(OffsetDateTime.class));
-            assertEquals(3, batch.hits().size());
-            assertEquals(3, batch.channels().size());
+            assertEquals(List.of(h1,h2,h3), batch.stream().flatMap(row -> row.dense().stream()).toList());
         } finally {
             executor.shutdownNow();
         }
@@ -57,7 +55,6 @@ class AdaptiveRecallBatchingTest {
         var catalog = mock(KnowledgeBaseCatalog.class);
         var search = mock(KnowledgeVectorSearchService.class);
         var embeddings = mock(EmbeddingService.class);
-        var retrieval = mock(RagRetrievalService.class);
         var limits = new ResourceLimiter(6, 4, 4, 4, 8, 1500, false);
         var config = new RagChatProperties();
         var executor = Executors.newFixedThreadPool(4);
@@ -81,11 +78,11 @@ class AdaptiveRecallBatchingTest {
             when(search.search(eq("col-1"), any(float[].class), eq(10), any(OffsetDateTime.class)))
                     .thenReturn(List.of(new Hit("v1", "d1", "kb-1", "vec hit", 0.1, "doc1", "md")));
 
-            var recall = new AdaptiveRecall(catalog, search, embeddings, limits, config, retrieval, executor);
-            var batch = recall.new Session(List.of("kb-1"), () -> false).recall(List.of("q1"), 10, false);
+            var recall = new ParallelRecall(embeddings, search, limits, executor, () -> false, OffsetDateTime.now());
+            var batch = recall.fetch(scope, List.of("q1"), 10, q -> java.util.Map.of());
 
-            assertEquals(2, batch.hits().size());
-            assertTrue(batch.channels().stream().allMatch(c -> !c.failed()));
+            assertEquals(1, batch.get(0).dense().size());
+            assertEquals(1, batch.get(0).keyword().size());
         } finally {
             executor.shutdownNow();
         }
@@ -96,7 +93,6 @@ class AdaptiveRecallBatchingTest {
         var catalog = mock(KnowledgeBaseCatalog.class);
         var search = mock(KnowledgeVectorSearchService.class);
         var embeddings = mock(EmbeddingService.class);
-        var retrieval = mock(RagRetrievalService.class);
         var limits = new ResourceLimiter(6, 4, 4, 4, 8, 1500, false);
         var config = new RagChatProperties();
         var executor = Executors.newFixedThreadPool(4);
@@ -113,18 +109,18 @@ class AdaptiveRecallBatchingTest {
             when(search.search(eq("col-1"), any(float[].class), eq(10), any(OffsetDateTime.class)))
                     .thenReturn(List.of(vectorHit));
 
-            var recall = new AdaptiveRecall(catalog, search, embeddings, limits, config, retrieval, executor);
-            var batch = recall.new Session(List.of("kb-1"), () -> false).recall(List.of("q1"), 10, false);
+            var recall = new ParallelRecall(embeddings, search, limits, executor, () -> false, OffsetDateTime.now());
+            var batch = recall.fetch(scope, List.of("q1"), 10, q -> java.util.Map.of());
 
-            assertEquals(1, batch.hits().size());
-            assertEquals(0.1, batch.hits().get(0).distance());
+            assertEquals(1, batch.get(0).keyword().size());
+            assertEquals(0.1, batch.get(0).dense().get(0).distance());
         } finally {
             executor.shutdownNow();
         }
     }
 
     @Test
-    void preservesScopeThenQueryThenChannelOrderForTiedRrfScores() {
+    void preservesOrderAndSharesEmbeddingsAcrossScopes() {
         var catalog = mock(KnowledgeBaseCatalog.class);
         var search = mock(KnowledgeVectorSearchService.class);
         var embeddings = mock(EmbeddingService.class);
@@ -143,10 +139,17 @@ class AdaptiveRecallBatchingTest {
                                 List.of(), "keyword", 1.0, List.of(id), List.of(id))));
             }
         }
-        var recall = new AdaptiveRecall(catalog, search, embeddings, new ResourceLimiter(6, 4, 4, 4, 8, 1500, false),
-                new RagChatProperties(), mock(RagRetrievalService.class), Runnable::run);
-        var batch = recall.new Session(scopes, () -> false).recall(queries, 10, false);
-        assertEquals(List.of("Aq1V", "Aq1L", "Aq2V", "Aq2L", "Bq1V", "Bq1L", "Bq2V", "Bq2L"),
-                batch.hits().stream().map(Hit::chunkId).toList());
+        var recall = new ParallelRecall(embeddings, search, new ResourceLimiter(6,4,4,4,8,1500,false),
+                Runnable::run, () -> false, OffsetDateTime.now());
+        var order = new java.util.ArrayList<String>();
+        for (var kb : scopes) {
+            var batch = recall.fetch(catalog.requireReady(kb), queries, 10, q -> java.util.Map.of());
+            for (var row : batch) {
+                order.add(row.dense().get(0).chunkId());
+                order.add(row.keyword().get(0).chunkId());
+            }
+        }
+        assertEquals(List.of("Aq1V", "Aq1L", "Aq2V", "Aq2L", "Bq1V", "Bq1L", "Bq2V", "Bq2L"), order);
+        verify(embeddings, times(1)).embedQueries(queries, "model");
     }
 }

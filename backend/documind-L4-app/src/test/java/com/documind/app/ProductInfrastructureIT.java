@@ -85,7 +85,7 @@ class ProductInfrastructureIT {
                         """);
             }
             DatabaseMigrations.migrate(flyway, false);
-            assertEquals("22", DatabaseMigrations.current(flyway));
+            assertEquals("23", DatabaseMigrations.current(flyway));
             try (var c = connect(target); var q = c.createStatement(); var rows = q.executeQuery("""
                     SELECT d.chunk_strategy, d.chunk_config->>'chunkSize', d.chunk_config->>'overlapSize',
                            t.chunk_strategy, t.status, t.reprocess_stage

@@ -28,9 +28,9 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CancellationException;
-import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.CompletionException;
-import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Executor;
+import org.springframework.beans.factory.annotation.Qualifier;
+import com.documind.repository.rerank.ResourceLimiter;
 import java.util.function.BooleanSupplier;
 
 /** L3 连接已有能力，不另写一套向量 SQL，也不在模型调用外包数据库事务。 */
@@ -51,88 +51,31 @@ public class RagRetrievalService {
     private final RetrievalPatchService feedback;
     private final Optional<QueryTermNormalizer> termNormalizer;
 
-    public RagRetrievalService(
-            KnowledgeBaseCatalog catalog,
-            EmbeddingService embeddings,
-            KnowledgeVectorSearchService search,
-            RagChatProperties properties,
-            ConfiguredReranker reranker) {
-        this(
-                catalog,
-                embeddings,
-                search,
-                properties,
-                reranker,
-                Optional.empty(),
-                null,
-                Optional.empty());
+    public RagRetrievalService(KnowledgeBaseCatalog catalog, EmbeddingService embeddings,
+            KnowledgeVectorSearchService search, RagChatProperties properties, ConfiguredReranker reranker) {
+        this(catalog, embeddings, search, properties, reranker, Optional.empty(), null, Optional.empty());
     }
 
-    public RagRetrievalService(
-            KnowledgeBaseCatalog catalog,
-            EmbeddingService embeddings,
-            KnowledgeVectorSearchService search,
-            RagChatProperties properties,
-            ConfiguredReranker reranker,
-            Optional<JevDecisionClient> jevClient) {
-        this(
-                catalog,
-                embeddings,
-                search,
-                properties,
-                reranker,
-                jevClient,
-                null,
-                Optional.empty());
-    }
-
-    public RagRetrievalService(
-            KnowledgeBaseCatalog catalog,
-            EmbeddingService embeddings,
-            KnowledgeVectorSearchService search,
-            RagChatProperties properties,
-            ConfiguredReranker reranker,
+    public RagRetrievalService(KnowledgeBaseCatalog catalog, EmbeddingService embeddings,
+            KnowledgeVectorSearchService search, RagChatProperties properties, ConfiguredReranker reranker,
             RetrievalPatchService feedback) {
-        this(
-                catalog,
-                embeddings,
-                search,
-                properties,
-                reranker,
-                Optional.empty(),
-                feedback,
-                Optional.empty());
+        this(catalog, embeddings, search, properties, reranker, Optional.empty(), feedback, Optional.empty());
     }
 
-    public RagRetrievalService(
-            KnowledgeBaseCatalog catalog,
-            EmbeddingService embeddings,
-            KnowledgeVectorSearchService search,
-            RagChatProperties properties,
-            ConfiguredReranker reranker,
-            Optional<JevDecisionClient> jevClient,
-            RetrievalPatchService feedback) {
-        this(
-                catalog,
-                embeddings,
-                search,
-                properties,
-                reranker,
-                jevClient,
-                feedback,
-                Optional.empty());
+    public RagRetrievalService(KnowledgeBaseCatalog catalog, EmbeddingService embeddings,
+            KnowledgeVectorSearchService search, RagChatProperties properties, ConfiguredReranker reranker,
+            Optional<JevDecisionClient> jev, RetrievalPatchService feedback, Optional<QueryTermNormalizer> terms) {
+        this(catalog, embeddings, search, properties, reranker, jev, feedback, terms,
+                new ResourceLimiter(6, 4, 4, 4, 8, 1500, false), Runnable::run);
     }
 
     @Autowired
-    public RagRetrievalService(
-            KnowledgeBaseCatalog catalog,
-            EmbeddingService embeddings,
-            KnowledgeVectorSearchService search,
-            RagChatProperties properties,
-            ConfiguredReranker reranker,
-            Optional<JevDecisionClient> jevClient,
-            RetrievalPatchService feedback,
-            Optional<QueryTermNormalizer> termNormalizer) {
+    public RagRetrievalService(KnowledgeBaseCatalog catalog, EmbeddingService embeddings,
+            KnowledgeVectorSearchService search, RagChatProperties properties, ConfiguredReranker reranker,
+            Optional<JevDecisionClient> jevClient, RetrievalPatchService feedback, Optional<QueryTermNormalizer> termNormalizer,
+            ResourceLimiter limits, @Qualifier("ragRecallExecutor") Executor recallExecutor) {
+        this.limits = limits;
+        this.recallExecutor = recallExecutor;
         this.catalog = catalog;
         this.embeddings = embeddings;
         this.search = search;
@@ -143,7 +86,8 @@ public class RagRetrievalService {
         this.termNormalizer = termNormalizer;
     }
 
-    private record EmbeddingKey(String model, String question) {}
+    private final ResourceLimiter limits;
+    private final Executor recallExecutor;
 
     private record WeightedChannel(List<RagEvidence> items, double weight) {}
 
@@ -162,35 +106,19 @@ public class RagRetrievalService {
             List<String> questions,
             int recallTopK,
             BooleanSupplier cancelled,
-            Map<EmbeddingKey, float[]> queryVectors,
+            ParallelRecall recall,
             List<Kind> kinds,
             String draft,
             RetrievalDiagnostics diagnostics,
             OffsetDateTime asOf) {
-        if (questions.size() <= 1) {
-            return candidatesForQuestions(
-                    scope, questions, recallTopK, cancelled, queryVectors, kinds, draft, diagnostics, asOf);
+        var channels = recall.fetch(scope, questions, recallTopK, q -> collectLexicalExpansions(scope, q));
+        var perQuery = new ArrayList<List<ScoredEvidence>>();
+        for (int i = 0; i < questions.size(); i++) {
+            checkCancelled(cancelled);
+            perQuery.add(fuseQuery(scope, questions.get(i), recallTopK, cancelled, channels.get(i),
+                    kinds, draft, diagnostics, asOf));
         }
-        var futures = new ArrayList<CompletableFuture<List<ScoredEvidence>>>(questions.size());
-        for (String q : questions) {
-            futures.add(CompletableFuture.supplyAsync(() -> candidatesForQuestions(
-                    scope, List.of(q), recallTopK, cancelled, queryVectors, kinds, draft, diagnostics, asOf)));
-        }
-        var perQueryLists = new ArrayList<List<ScoredEvidence>>(questions.size());
-        try {
-            for (var future : futures) {
-                perQueryLists.add(future.join());
-            }
-        } catch (CompletionException error) {
-            for (var future : futures) {
-                future.cancel(true);
-            }
-            if (error.getCause() instanceof RuntimeException runtime) {
-                throw runtime;
-            }
-            throw error;
-        }
-        return interleaveUnique(perQueryLists, 600);
+        return perQuery.size() == 1 ? perQuery.get(0) : interleaveUnique(perQuery, 600);
     }
 
     private List<ScoredEvidence> interleaveUnique(List<List<ScoredEvidence>> lists, int limit) {
@@ -231,73 +159,30 @@ public class RagRetrievalService {
         return false;
     }
 
-    private List<ScoredEvidence> candidatesForQuestions(
-            KnowledgeBaseCatalog.Scope scope,
-            List<String> questions,
-            int recallTopK,
-            BooleanSupplier cancelled,
-            Map<EmbeddingKey, float[]> queryVectors,
-            List<Kind> kinds,
-            String draft,
-            RetrievalDiagnostics diagnostics,
-            OffsetDateTime asOf) {
+    private List<ScoredEvidence> fuseQuery(
+            KnowledgeBaseCatalog.Scope scope, String question, int recallTopK,
+            BooleanSupplier cancelled, ParallelRecall.Channels channelsForQuery, List<Kind> kinds,
+            String draft, RetrievalDiagnostics diagnostics, OffsetDateTime asOf) {
         var bestVector = new HashMap<String, KnowledgeVectorSearchService.Hit>();
         var bestKeyword = new HashMap<String, KnowledgeVectorSearchService.Hit>();
         var bestEntity = new HashMap<String, KnowledgeVectorSearchService.Hit>();
-        for (String question : questions) {
-            checkCancelled(cancelled);
-            if (scope.vectorEnabled()) {
-                var key = new EmbeddingKey(scope.embeddingModel(), question);
-                float[] vector = queryVectors.get(key);
-                if (vector == null) {
-                    var values = embeddings.embed(key.question(), key.model());
-                    float[] result = new float[values.size()];
-                    for (int i = 0; i < values.size(); i++) result[i] = values.get(i);
-                    queryVectors.putIfAbsent(key, result);
-                    vector = result;
-                }
-                checkCancelled(cancelled);
-                for (var hit : search.search(scope.collectionName(), vector, recallTopK, asOf)) {
-                    if (hit.distance() != null
-                            && Double.isFinite(hit.distance())
-                            && hit.distance() <= properties.getMaxDistance())
-                        bestVector.merge(
-                                hit.chunkId(), hit, (a, b) -> a.distance() <= b.distance() ? a : b);
-                }
-            }
-            if (scope.keywordEnabled()) {
-                Map<String, Double> extraTermWeights =
-                        collectLexicalExpansions(scope, question);
-                var keywordHits =
-                        extraTermWeights.isEmpty()
-                                ? search.searchKeywords(scope.collectionName(), question, recallTopK, asOf)
-                                : search.searchKeywordsExpanded(
-                                        scope.collectionName(),
-                                        question,
-                                        extraTermWeights,
-                                        recallTopK, asOf);
-                for (var hit : keywordHits)
-                    bestKeyword.merge(hit.chunkId(), hit, (a, b) -> a.score() >= b.score() ? a : b);
-            }
-            for (var hit : search.searchEntities(scope.collectionName(), question, recallTopK, asOf))
-                bestEntity.merge(hit.chunkId(), hit, (a, b) -> a.score() >= b.score() ? a : b);
+        for (var hit : channelsForQuery.dense()) {
+            if (hit.distance() != null && Double.isFinite(hit.distance()) && hit.distance() <= properties.getMaxDistance())
+                bestVector.merge(hit.chunkId(), hit, (a, b) -> a.distance() <= b.distance() ? a : b);
         }
+        for (var hit : channelsForQuery.keyword())
+            bestKeyword.merge(hit.chunkId(), hit, (a, b) -> score(a) >= score(b) ? a : b);
+        for (var hit : channelsForQuery.entity())
+            bestEntity.merge(hit.chunkId(), hit, (a, b) -> score(a) >= score(b) ? a : b);
 
-        // WeKnora low-recall local keyword query expansion: trigger only when primary keyword channel is sparse
-        if (scope.keywordEnabled() && properties.isQueryExpansionEnabled()) {
-            if (bestKeyword.size() < properties.getTopK()) {
-                int expTopK = Math.min(200, Math.max(recallTopK * 2, properties.getTopK() * 2));
-                var seenVariants = new HashSet<String>();
-                for (String question : questions) {
-                    for (String variant : WeKnoraQueryExpander.expand(question)) {
-                        if (!seenVariants.add(variant.toLowerCase())) continue;
-                        checkCancelled(cancelled);
-                        for (var hit : search.searchKeywords(scope.collectionName(), variant, expTopK, asOf)) {
-                            bestKeyword.merge(
-                                    hit.chunkId(), hit, (a, b) -> a.score() >= b.score() ? a : b);
-                        }
-                    }
-                }
+        if (scope.keywordEnabled() && properties.isQueryExpansionEnabled() && bestKeyword.size() < properties.getTopK()) {
+            int depth = Math.min(200, Math.max(recallTopK, properties.getTopK()) * 2);
+            var variants = new HashSet<String>();
+            for (String variant : WeKnoraQueryExpander.expand(question)) {
+                if (!variants.add(variant.toLowerCase(java.util.Locale.ROOT))) continue;
+                checkCancelled(cancelled);
+                var hits = limits.database.call(() -> search.searchKeywords(scope.collectionName(), variant, depth, asOf));
+                for (var hit : hits) bestKeyword.merge(hit.chunkId(), hit, (a, b) -> score(a) >= score(b) ? a : b);
             }
         }
 
@@ -318,17 +203,16 @@ public class RagRetrievalService {
                                 new WeightedChannel(
                                         byScore(bestEntity), properties.getRrfKeywordWeight())));
         if (diagnostics != null) {
+            diagnostics.compare(vectors, channels.get(1).items());
             diagnostics.record(scope.id() + "/vector", vectors);
             diagnostics.record(scope.id() + "/keyword", channels.get(1).items());
             diagnostics.record(scope.id() + "/entity", channels.get(2).items());
         }
         if (scope.keywordEnabled() && !kinds.isEmpty()) {
             var best = new LinkedHashMap<String, KnowledgeVectorSearchService.Hit>();
-            for (String question : questions) {
-                checkCancelled(cancelled);
-                for (var hit : feedback.search(scope.id(), question, kinds, draft, recallTopK, asOf)) {
-                    best.merge(slot(hit), hit, (a, b) -> a.score() >= b.score() ? a : b);
-                }
+            checkCancelled(cancelled);
+            for (var hit : feedback.search(scope.id(), question, kinds, draft, recallTopK, asOf)) {
+                best.merge(slot(hit), hit, (a, b) -> score(a) >= score(b) ? a : b);
             }
             var hits = byScore(best).stream().limit(recallTopK).toList();
             if (diagnostics != null) diagnostics.record(scope.id() + "/feedback", hits);
@@ -351,22 +235,13 @@ public class RagRetrievalService {
                             .toList();
             channels.add(new WeightedChannel(votes, properties.getRrfKeywordWeight()));
         }
-        if (scope.vectorEnabled() && kinds.contains(Kind.interval)) {
+        if (channelsForQuery.vector() != null && kinds.contains(Kind.interval)) {
             var intervals = new LinkedHashMap<String, KnowledgeVectorSearchService.Hit>();
-            for (String question : questions) {
-                checkCancelled(cancelled);
-                float[] vector =
-                        queryVectors.get(new EmbeddingKey(scope.embeddingModel(), question));
-                for (var hit :
-                        feedback.searchIntervals(
-                                scope.id(),
-                                scope.embeddingModel(),
-                                vector,
-                                properties.getMaxDistance(),
-                                draft,
-                                recallTopK, asOf)) {
-                    intervals.merge(slot(hit), hit, (a, b) -> a.score() >= b.score() ? a : b);
-                }
+            checkCancelled(cancelled);
+            float[] vector = channelsForQuery.vector();
+            for (var hit : feedback.searchIntervals(scope.id(), scope.embeddingModel(), vector,
+                    properties.getMaxDistance(), draft, recallTopK, asOf)) {
+                intervals.merge(slot(hit), hit, (a, b) -> score(a) >= score(b) ? a : b);
             }
             var hits = byScore(intervals).stream().limit(recallTopK).toList();
             if (diagnostics != null) diagnostics.record(scope.id() + "/intervalVector", hits);
@@ -391,11 +266,15 @@ public class RagRetrievalService {
         return extra;
     }
 
+    private static double score(KnowledgeVectorSearchService.Hit hit) {
+        return hit.score() == null ? 0 : hit.score();
+    }
+
     private List<RagEvidence> byScore(Map<String, KnowledgeVectorSearchService.Hit> hits) {
         return hits.values().stream()
                 .sorted(
                         Comparator.comparingDouble(
-                                        (KnowledgeVectorSearchService.Hit hit) -> hit.score())
+                                        RagRetrievalService::score)
                                 .reversed()
                                 .thenComparing(KnowledgeVectorSearchService.Hit::chunkId))
                 .<RagEvidence>map(RagEvidence.Vector::new)
@@ -470,7 +349,8 @@ public class RagRetrievalService {
                                 .toList();
                 order = jevClient.get().scoreWithContext(combinedQuery, jevCandidates, jevContext);
                 usedJev = !order.isEmpty();
-            } catch (RuntimeException error) {
+            } catch (CancellationException cancelledCall) { throw cancelledCall; }
+            catch (RuntimeException error) {
                 log.warn("JEV 上下文判别未完成，回退至常规 Rerank: {}", error.getMessage());
             }
         }
@@ -509,7 +389,7 @@ public class RagRetrievalService {
             if (!seenIdx.add(row.index())) continue;
             var base = pool.get(row.index());
             double finalScore =
-                    crossHop ? row.score() : compositeScore(row.score(), base.score());
+                    usedJev || crossHop ? row.score() : compositeScore(row.score(), base.score());
             blended.add(new ScoredEvidence(base.evidence(), finalScore, row.score()));
         }
         // JEV 只返回部分候选时，补齐剩余候选（模型分记 0.0）确保 Top-K 预算不被截断
@@ -517,7 +397,7 @@ public class RagRetrievalService {
             for (int i = 0; i < pool.size(); i++) {
                 if (seenIdx.add(i)) {
                     var base = pool.get(i);
-                    double finalScore = crossHop ? 0.0 : compositeScore(0.0, base.score());
+                    double finalScore = 0.0;
                     blended.add(new ScoredEvidence(base.evidence(), finalScore, 0.0));
                 }
             }
@@ -741,10 +621,10 @@ public class RagRetrievalService {
             target.questions().forEach(this::validateQuestion);
             scopes.computeIfAbsent(target.kbId(), catalog::requireReady);
         }
-        var queryVectors = new ConcurrentHashMap<EmbeddingKey, float[]>();
-        var pass = retrievePass(targets, scopes, cancelled, kinds, draft, diagnostics, asOf, queryVectors, true, priorEvidence, gapContext);
+        var recall = new ParallelRecall(embeddings, search, limits, recallExecutor, cancelled, asOf);
+        var pass = retrievePass(targets, scopes, cancelled, kinds, draft, diagnostics, asOf, recall, true, priorEvidence, gapContext);
         if (pass.retry()) {
-            pass = retrievePass(targets, scopes, cancelled, kinds, draft, diagnostics, asOf, queryVectors, false, priorEvidence, gapContext);
+            pass = retrievePass(targets, scopes, cancelled, kinds, draft, diagnostics, asOf, recall, false, priorEvidence, gapContext);
         }
         var selected = pass.selected();
         if (diagnostics != null) {
@@ -761,7 +641,7 @@ public class RagRetrievalService {
     private RetrievalPass retrievePass(
             List<Target> targets, Map<String, KnowledgeBaseCatalog.Scope> scopes, BooleanSupplier cancelled,
             List<Kind> kinds, String draft, RetrievalDiagnostics diagnostics, OffsetDateTime asOf,
-            Map<EmbeddingKey, float[]> queryVectors, boolean allowRetry,
+            ParallelRecall recall, boolean allowRetry,
             List<RagEvidence> priorEvidence, String gapContext) {
         var questions = new LinkedHashSet<String>();
         var channels = new ArrayList<List<RagEvidence>>();
@@ -778,7 +658,7 @@ public class RagRetrievalService {
                             target.questions(),
                             recallDepth,
                             cancelled,
-                            queryVectors,
+                            recall,
                             kinds,
                             draft,
                             diagnostics, asOf);
@@ -818,6 +698,11 @@ public class RagRetrievalService {
                                 initialRanking.items(),
                                 resultLimit,
                                 cancelled, asOf);
+        if (!priorScored.isEmpty()) {
+            // Revalidate both rounds together before admitting citations to the prompt.
+            var prior = priorEvidence.stream().map(e -> new ScoredEvidence(e, 1.0, 1.0)).toList();
+            scored = interleaveUnique(List.of(prior, scored.stream().limit(properties.getFollowUpTopK()).toList()), 600);
+        }
         var collapsed = expandAndCollapseParentSlots(scopes, scored, cancelled, asOf);
         if (diagnostics != null) {
             diagnostics.record(
@@ -947,10 +832,7 @@ public class RagRetrievalService {
             int resultLimit,
             BooleanSupplier cancelled, OffsetDateTime asOf) {
         int maxHops = Math.min(2, properties.getMultihopMaxHops());
-        // 智能体/Direct-Plus 模式由外部编排器规划多跳检索，跳过静态多跳扩展以避免嵌套 Rerank
         if (!properties.isMultihopExpansionEnabled()
-                || properties.isMinimalAgentEnabled()
-                || properties.isAgenticRetrievalEnabled()
                 || maxHops <= 0
                 || currentScored.isEmpty()) {
             return currentScored;

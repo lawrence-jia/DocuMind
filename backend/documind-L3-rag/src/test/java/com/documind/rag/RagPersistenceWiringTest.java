@@ -9,7 +9,6 @@ import com.documind.rag.dao.mapper.*;
 import com.documind.rag.schedule.ChatTaskRecoveryJob;
 import com.documind.rag.service.*;
 import com.documind.repository.chat.ChatClient;
-import com.documind.rag.retrieval.AdaptiveRag;
 import com.documind.repository.rerank.ResourceLimiter;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
@@ -27,7 +26,7 @@ class RagPersistenceWiringTest {
     @EnableConfigurationProperties(RagChatProperties.class)
     @Import({ConversationController.class, ConversationService.class, ChatTaskService.class, ChatTaskRecoveryJob.class})
     static class Wiring {
-        @Bean AdaptiveRag adaptive() { return mock(AdaptiveRag.class); }
+        @Bean com.documind.rag.dao.RagIds ids() { return TestIds.create(); }
         @Bean ResourceLimiter limits() { return mock(ResourceLimiter.class); }
         @Bean RagChatService chat() { return mock(RagChatService.class); }
         @Bean ConversationMapper conversations() { return mock(ConversationMapper.class); }

@@ -6,13 +6,9 @@ import com.documind.rag.config.RagChatProperties;
 import com.documind.rag.config.RagExecutionConfiguration;
 import com.documind.rag.controller.dto.RagChatRequest;
 import com.documind.rag.history.RagHistoryStore;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.documind.rag.prompt.*;
-import com.documind.rag.retrieval.AgenticRetrievalOrchestrator;
-import com.documind.rag.retrieval.AdaptiveRag;
+import com.documind.rag.retrieval.RetrievalPipeline;
 import com.documind.repository.rerank.ResourceLimiter;
-import com.documind.rag.retrieval.MinimalAgentOrchestrator;
-import com.documind.rag.retrieval.RagRetrievalService;
 import com.documind.rag.stream.RagEvents;
 import com.documind.rag.trace.RagTraceRecorder;
 import com.documind.rag.retrieval.RetrievalDiagnostics;
@@ -20,7 +16,6 @@ import com.documind.repository.chat.*;
 import com.documind.repository.embedding.config.AiModelProperties;
 import jakarta.annotation.PreDestroy;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.stereotype.Service;
 import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
@@ -33,23 +28,13 @@ import java.util.concurrent.atomic.*;
 @Service
 @Slf4j
 public class RagChatService {
-    private AdaptiveRag adaptive;
-    private ResourceLimiter limits;
-
-    @Autowired
-    public void configureAdaptive(AdaptiveRag adaptive, ResourceLimiter limits) {
-        this.adaptive = adaptive;
-        this.limits = limits;
-    }
-
+    private final ChatTaskCluster cluster;
+    private final RetrievalPipeline pipeline;
+    private final ResourceLimiter limits;
     private final ChatTaskService tasks;
-    private final RagRetrievalService retrieval;
     private final RagPromptBuilder prompts;
     private final ChatAttachmentService attachments;
     private final RagHistoryStore history;
-    private final QueryTermNormalizer terms;
-    private final QueryRewriteService rewrite;
-    private final ObjectMapper json;
     private final ChatClient client;
     private final AiModelProperties models;
     private final RagChatProperties properties;
@@ -63,77 +48,24 @@ public class RagChatService {
 
     private final RagTraceRecorder traceRecorder;
     private final ConversationSummaryDispatcher summaryDispatcher;
-    private final Optional<AgenticRetrievalOrchestrator> agenticRetrieval;
-    private final Optional<MinimalAgentOrchestrator> minimalAgent;
 
-    public RagChatService(ChatTaskService tasks, RagRetrievalService retrieval, RagPromptBuilder prompts,
-                          RagHistoryStore history, QueryTermNormalizer terms, QueryRewriteService rewrite, ObjectMapper json,
-                          ChatClient client, AiModelProperties models, RagChatProperties properties,
-                          @Qualifier("ragChatExecutor") Executor executor,
-                          @Qualifier("ragChatDeadlines") ScheduledExecutorService deadlines, ChatAttachmentService attachments,
-                          RagTraceRecorder traceRecorder) {
-        this(tasks, retrieval, prompts, history, terms, rewrite, json, client, models, properties,
-                executor, deadlines, attachments, traceRecorder,
-                new AsyncConversationSummaryDispatcher(history, client, models, properties, json, executor, deadlines),
-                Optional.empty(), Optional.empty());
-    }
-
-    public RagChatService(ChatTaskService tasks, RagRetrievalService retrieval, RagPromptBuilder prompts,
-                          RagHistoryStore history, QueryTermNormalizer terms, QueryRewriteService rewrite, ObjectMapper json,
-                          ChatClient client, AiModelProperties models, RagChatProperties properties,
-                          @Qualifier("ragChatExecutor") Executor executor,
-                          @Qualifier("ragChatDeadlines") ScheduledExecutorService deadlines, ChatAttachmentService attachments,
-                          RagTraceRecorder traceRecorder, ConversationSummaryDispatcher summaryDispatcher) {
-        this(tasks, retrieval, prompts, history, terms, rewrite, json, client, models, properties,
-                executor, deadlines, attachments, traceRecorder, summaryDispatcher, Optional.empty(), Optional.empty());
-    }
-
-    public RagChatService(ChatTaskService tasks, RagRetrievalService retrieval, RagPromptBuilder prompts,
-                          RagHistoryStore history, QueryTermNormalizer terms, QueryRewriteService rewrite, ObjectMapper json,
-                          ChatClient client, AiModelProperties models, RagChatProperties properties,
-                          @Qualifier("ragChatExecutor") Executor executor,
-                          @Qualifier("ragChatDeadlines") ScheduledExecutorService deadlines, ChatAttachmentService attachments,
-                          RagTraceRecorder traceRecorder, ConversationSummaryDispatcher summaryDispatcher,
-                          Optional<AgenticRetrievalOrchestrator> agenticRetrieval) {
-        this(tasks, retrieval, prompts, history, terms, rewrite, json, client, models, properties,
-                executor, deadlines, attachments, traceRecorder, summaryDispatcher, agenticRetrieval, Optional.empty());
-    }
-
-    public RagChatService(ChatTaskService tasks, RagRetrievalService retrieval, RagPromptBuilder prompts,
-                          RagHistoryStore history, QueryTermNormalizer terms, QueryRewriteService rewrite, ObjectMapper json,
-                          ChatClient client, AiModelProperties models, RagChatProperties properties,
-                          @Qualifier("ragChatExecutor") Executor executor,
-                          @Qualifier("ragChatDeadlines") ScheduledExecutorService deadlines, ChatAttachmentService attachments,
-                          RagTraceRecorder traceRecorder, ConversationSummaryDispatcher summaryDispatcher,
-                          Optional<AgenticRetrievalOrchestrator> agenticRetrieval,
-                          Optional<MinimalAgentOrchestrator> minimalAgent) {
-        this(tasks, retrieval, prompts, history, terms, rewrite, json, client, models, properties,
-                executor, Runnable::run, deadlines, attachments, traceRecorder, summaryDispatcher,
-                agenticRetrieval, minimalAgent);
-    }
-
-    @Autowired
-    public RagChatService(ChatTaskService tasks, RagRetrievalService retrieval, RagPromptBuilder prompts,
-                          RagHistoryStore history, QueryTermNormalizer terms, QueryRewriteService rewrite, ObjectMapper json,
-                          ChatClient client, AiModelProperties models, RagChatProperties properties,
+    public RagChatService(ChatTaskService tasks, RetrievalPipeline pipeline, RagPromptBuilder prompts,
+                          RagHistoryStore history, ChatClient client, AiModelProperties models, RagChatProperties properties,
                           @Qualifier("ragChatExecutor") Executor executor,
                           @Qualifier("ragSseExecutor") Executor sseExecutor,
-                          @Qualifier("ragChatDeadlines") ScheduledExecutorService deadlines, ChatAttachmentService attachments,
-                          RagTraceRecorder traceRecorder, ConversationSummaryDispatcher summaryDispatcher,
-                          Optional<AgenticRetrievalOrchestrator> agenticRetrieval,
-                          Optional<MinimalAgentOrchestrator> minimalAgent) {
+                          @Qualifier("ragChatDeadlines") ScheduledExecutorService deadlines,
+                          ChatAttachmentService attachments, RagTraceRecorder traceRecorder,
+                          ConversationSummaryDispatcher summaryDispatcher, ResourceLimiter limits,
+                          Optional<ChatTaskCluster> cluster) {
+        this.cluster = cluster.orElse(null);
         this.tasks = tasks;
-        this.retrieval = retrieval;
+        this.pipeline = pipeline;
+        this.limits = limits;
         this.prompts = prompts;
         this.attachments = attachments;
         this.traceRecorder = traceRecorder;
         this.summaryDispatcher = summaryDispatcher;
-        this.agenticRetrieval = agenticRetrieval == null ? Optional.empty() : agenticRetrieval;
-        this.minimalAgent = minimalAgent == null ? Optional.empty() : minimalAgent;
         this.history = history;
-        this.terms = terms;
-        this.rewrite = rewrite;
-        this.json = json;
         this.client = client;
         this.models = models;
         this.properties = properties;
@@ -148,7 +80,7 @@ public class RagChatService {
         if (!slots.tryAcquire()) {
             var existing = tasks.existing(userId, request);
             if (existing != null) return new Start(existing, null);
-            throw new ClientException("问答服务繁忙，请稍后重试");
+            throw new Busy();
         }
         ChatTaskService.Registration registration = null;
         Running task = null;
@@ -186,6 +118,11 @@ public class RagChatService {
     public SseEmitter resume(String userId, String taskId) {
         var snapshot = tasks.snapshot(userId, taskId);
         if (!"RUNNING".equals(snapshot.status())) return replaySnapshot(snapshot);
+        if (cluster != null) {
+            var state = tasks.state(userId, taskId);
+            long timeout = Math.max(1L, state.deadlineMillis() - System.currentTimeMillis()) + 5000L;
+            return cluster.follow(userId, snapshot, timeout);
+        }
         var task = running.get(taskId);
         if (task != null && task.userId.equals(userId)) {
             long remaining = Math.max(1L, task.deadlineMillis - System.currentTimeMillis()) + 5000L;
@@ -200,8 +137,13 @@ public class RagChatService {
 
     private SseEmitter replaySnapshot(ChatTaskService.SnapshotView snap) {
         var emitter = new SseEmitter(10_000L);
+        sendTerminal(emitter, snap, true);
+        return emitter;
+    }
+
+    static void sendTerminal(SseEmitter emitter, ChatTaskService.SnapshotView snap, boolean meta) {
         try {
-            emitter.send(SseEmitter.event().name(RagEvents.META)
+            if (meta) emitter.send(SseEmitter.event().name(RagEvents.META)
                     .data(new RagEvents.Meta(snap.conversationId(), snap.taskId(), snap.messageId())));
             String status = snap.status();
             String content = snap.content() == null ? "" : snap.content();
@@ -237,7 +179,6 @@ public class RagChatService {
         } finally {
             emitter.complete();
         }
-        return emitter;
     }
 
     public void stop(String userId, String taskId) {
@@ -246,6 +187,8 @@ public class RagChatService {
         var task = running.get(taskId);
         if (task != null && task.userId.equals(userId)) {
             task.requestEnd(new Ending("CANCELLED", null, null));
+        } else if (cluster != null) {
+            cluster.stop(userId, taskId);
         } else {
             tasks.cancel(userId, taskId, null, List.of());
         }
@@ -268,6 +211,10 @@ public class RagChatService {
             task.requestEnd(new Ending("FAILED", ChatTaskService.Failure.GENERATION_FAILED, "服务正在关闭，本轮生成已结束"));
     }
 
+    public static final class Busy extends ClientException {
+        public Busy() { super("问答服务繁忙，请稍后重试"); }
+    }
+
     public record Start(ChatTaskService.Registration registration, SseEmitter emitter) { }
     private record Ending(String status, ChatTaskService.Failure failure, String error) { }
 
@@ -288,7 +235,10 @@ public class RagChatService {
         }
     }
 
-    private final class Running {
+    private final class Running implements ChatTaskCluster.Owner {
+        private long published = -1;
+        private String publishedStage;
+        private boolean remote;
         final String userId;
         final RagChatRequest request;
         final ChatTaskService.Registration registration;
@@ -372,8 +322,53 @@ public class RagChatService {
             if (slotReleased.compareAndSet(false, true)) slots.release();
         }
 
+        @Override
+        public void sync() {
+            String text, stage;
+            long version;
+            synchronized (stateLock) {
+                if (ended.get()) return;
+                version = sequence;
+                stage = currentStage;
+                text = version == published && Objects.equals(stage, publishedStage) ? null : answer.toString();
+            }
+            var state = cluster.publish(registration.taskId(), version, text, stage);
+            if (ended.get()) return;
+            published = version;
+            publishedStage = stage;
+            switch (state) {
+                case "stop" -> requestEnd(new Ending("CANCELLED", null, null));
+                case "lost" -> lost();
+                case "watching" -> {
+                    if (!remote) {
+                        remote = true;
+                        attachSubscriber(null); // the Redis subscriber supersedes the local SSE writer
+                    }
+                }
+                case "away" -> {
+                    if (remote) {
+                        remote = false;
+                        detachSubscriber(null, false);
+                    }
+                }
+            }
+        }
+
+        @Override
+        public void lost() {
+            if (ended.get()) return;
+            var state = tasks.state(userId, registration.taskId());
+            requestEnd("CANCELLED".equals(state.status()) ? new Ending("CANCELLED", null, null)
+                    : new Ending("FAILED", ChatTaskService.Failure.OWNER_LOST, "执行节点租约失效"));
+        }
+
         void initialize() {
             if (ended.get()) return;
+            if (cluster != null) cluster.open(registration.taskId(), this);
+            if (ended.get()) {
+                if (cluster != null) cluster.finish(registration.taskId(), this);
+                return;
+            }
             scheduleFlush();
             var timeout = deadlines.schedule(() -> CompletableFuture.runAsync(() ->
                     requestEnd(new Ending("FAILED", ChatTaskService.Failure.TIMEOUT, "问答超时，请稍后重试"))),
@@ -404,8 +399,8 @@ public class RagChatService {
         }
 
         void detachSubscriber(Subscriber sub, boolean completeEmitter) {
-            sub.closed.set(true);
-            if (completeEmitter) {
+            if (sub != null) sub.closed.set(true);
+            if (completeEmitter && sub != null) {
                 try { sub.emitter.complete(); } catch (IllegalStateException ignored) {}
             }
             long expectedGen;
@@ -555,54 +550,20 @@ public class RagChatService {
                     return;
                 }
 
-                // 【业务节点 2: 专有名词与同义词映射归一化】
-                // 将用户口语化用词根据映射表替换为专业术语（如"报销" -> "差旅报销细则"）
-                phase = "normalize";
-                trace.startStage("NORMALIZE", "术语归一化", "QueryTermNormalizer",
-                        "normalize", Map.of("original", question));
-                try {
-                    String normalized = terms.normalize(question);
-                    trace.completeStage(question.equals(normalized)
-                            ? Map.of("changed", false) : Map.of("changed", true, "normalized", normalized));
-                    question = normalized;
-                } catch (RuntimeException failure) {
-                    log.warn("RAG task {} term mapping unavailable ({})", registration.taskId(), failure.getClass().getSimpleName());
-                    trace.failStage("术语映射不可用，已使用原始查询");
-                }
-
                 var rewriteHistory = new ArrayList<ChatMessage>();
                 if (summary != null && !summary.isBlank()) rewriteHistory.add(new ChatMessage(ChatMessage.Role.USER, "对话摘要：" + prefix(summary, properties.getMaxSummaryChars())));
                 rewriteHistory.addAll(historyMessages);
 
-                if (properties.isAdaptiveEnabled()) {
-                    adaptiveAnswer(question, rewriteHistory, summary, historyMessages, attachmentContext);
-                    return;
-                }
-
-                // 【业务节点 3: 查询重写、意图分流与子问题扩展】
-                // 结合历史多轮对话消除代词指代，在同一次调用中识别是否需要查库，发散生成多角度子查询以提升召回率
                 phase = "rewrite";
                 progress("understand");
-                trace.startStage("REWRITE", "查询改写与意图分流", "QueryRewriteService",
-                        "understand", Map.of("question", question));
-                var understood = rewrite.understand(
-                        question, rewriteHistory, attachmentContext.present(),
-                        models.getChat().getDefaultModel(), this::intermediate);
-                if (ended.get() || requested.get() != null) return;
-                if (understood == null) {
-                    understood = new QueryRewriteService.RewriteResult(
-                            QueryRewriteService.QueryIntent.KB_SEARCH, List.of(question));
-                }
-                boolean hasHistory = !historyMessages.isEmpty() || (summary != null && !summary.isBlank());
-                var intent = resolveIntent(understood.intent(), attachmentContext.present(), hasHistory);
-                var queries = understood.queries() == null || understood.queries().isEmpty()
-                        ? List.of(question)
-                        : understood.queries();
-                trace.completeStage(Map.of(
-                        "intent", intent.name(),
-                        "needsAgent", understood.needsAgent(),
-                        "retrievalSkipped", intent != QueryRewriteService.QueryIntent.KB_SEARCH,
-                        "queries", queries));
+                trace.startStage("REWRITE", "术语归一化与查询改写", "RetrievalPipeline", "plan", Map.of("question", question));
+                var control = new RetrievalPipeline.Control(() -> ended.get() || requested.get() != null
+                        || System.currentTimeMillis() >= deadlineMillis, modelCall);
+                var plan = pipeline.plan(question, rewriteHistory, attachmentContext.present(), control);
+                control.check();
+                var intent = plan.intent();
+                trace.completeStage(Map.of("intent", intent.name(), "queries", plan.queries(),
+                        "retrievalSkipped", intent != QueryRewriteService.QueryIntent.KB_SEARCH));
                 switch (intent) {
                     case CHITCHAT -> {
                         answerDirect("你是 DocuMind 助手。自然、简洁地回应用户的打招呼或日常对话。不要声称检索过知识库，也不要编造来源编号。",
@@ -621,67 +582,16 @@ public class RagChatService {
                     case KB_SEARCH -> { }
                 }
 
-                // 【业务节点 4: 在用户指定的知识库中检索】
-                // 混合检索（pgvector 向量 + BM25/FTS + 实体/反馈补丁）+ 倒数排名融合 (RRF) + 重排
                 phase = "retrieval";
                 progress("retrieve");
-                var targets = request.kbIds().stream()
-                        .distinct().map(id -> new RagRetrievalService.Target(id, queries, 0)).toList();
-                trace.startStage("RETRIEVAL", "混合检索与重排", "RagRetrievalService",
-                        "retrieveRouted", Map.of("kbIds", targets.stream()
-                                .map(RagRetrievalService.Target::kbId).toList()));
-                var diagnostic =
-                        properties.isRetrievalDiagnosticsEnabled() && trace != null
-                                ? new RetrievalDiagnostics()
-                                : null;
-                java.util.function.BooleanSupplier cancelled =
-                        () -> ended.get() || requested.get() != null;
-                var result =
-                        diagnostic == null
-                                ? retrieval.retrieveRouted(targets, cancelled)
-                                : retrieval.retrieveRouted(
-                                        targets,
-                                        cancelled,
-                                        properties.getFeedbackKinds(),
-                                        null,
-                                        diagnostic);
-                if (ended.get() || requested.get() != null) return;
-                trace.completeStage(
-                        diagnostic == null
-                                ? Map.<String, Object>of("evidenceCount", result.size())
-                                : Map.<String, Object>of(
-                                        "evidenceCount",
-                                        result.size(),
-                                        "stages",
-                                        diagnostic.stages(),
-                                        "positions",
-                                        diagnostic.positions()));
-                if (minimalAgent.isPresent() && properties.isMinimalAgentEnabled()) {
-                    phase = "agentic";
-                    progress("retrieve");
-                    trace.startStage("MINIMAL_AGENT", "极简代理按需补查与精读",
-                            "MinimalAgentOrchestrator", "refine",
-                            Map.of("initialEvidenceCount", result.size()));
-                    var kbIds = targets.stream().map(RagRetrievalService.Target::kbId).toList();
-                    var refined = minimalAgent.get().refine(
-                            question, kbIds, result, queries, cancelled, properties.getFeedbackKinds(), this::intermediate);
-                    if (ended.get() || requested.get() != null) return;
-                    int initialCount = result.size();
-                    result = refined.evidence();
-                    var agentMeta = new LinkedHashMap<String, Object>();
-                    agentMeta.put("steps", refined.steps());
-                    agentMeta.put("searchCalls", refined.searchCalls());
-                    agentMeta.put("readCalls", refined.readCalls());
-                    agentMeta.put("readChunkCount", refined.readChunkCount());
-                    agentMeta.put("initialEvidenceCount", initialCount);
-                    agentMeta.put("finalEvidenceCount", result.size());
-                    agentMeta.put("addedEvidenceCount", refined.addedEvidenceCount());
-                    agentMeta.put("earlyStopReason", refined.earlyStopReason());
-                    agentMeta.put("degraded", refined.degraded());
-                    trace.completeStage(agentMeta);
-                }
-
-                if (result.isEmpty()) {
+                trace.startStage("RETRIEVAL", "混合检索与证据判定", "RetrievalPipeline", "search", Map.of("kbIds", request.kbIds()));
+                var diagnostic = RetrievalDiagnostics.online(properties.isRetrievalDiagnosticsEnabled());
+                var result = pipeline.search(plan, request.kbIds(), new RetrievalPipeline.Options(null, null, 0, null),
+                        diagnostic, control);
+                control.check();
+                trace.completeStage(Map.of("evidenceCount", result.evidence().size(), "evidenceStatus", result.quality().name(),
+                        "followUp", result.followUp(), "stages", diagnostic.stages(), "positions", diagnostic.positions()));
+                if (!pipeline.usable(result)) {
                     if (attachmentContext.present()) {
                         answerAttachments(attachmentContext, summary, historyMessages);
                         return;
@@ -707,43 +617,14 @@ public class RagChatService {
                     return;
                 }
 
-                if (!(minimalAgent.isPresent() && properties.isMinimalAgentEnabled())
-                        && agenticRetrieval.isPresent()
-                        && properties.isAgenticRetrievalEnabled()) {
-                    phase = "agentic";
-                    progress("retrieve");
-                    trace.startStage("AGENTIC_RETRIEVAL", "证据充分性评估与补查",
-                            "AgenticRetrievalOrchestrator", "refine",
-                            Map.of("initialEvidenceCount", result.size()));
-                    var kbIds = targets.stream().map(RagRetrievalService.Target::kbId).toList();
-                    var refined = agenticRetrieval.get().refine(
-                            question, kbIds, result, cancelled, properties.getFeedbackKinds(),
-                            this::intermediate, understood.queryType());
-                    if (ended.get() || requested.get() != null) return;
-                    int initialCount = result.size();
-                    result = refined.evidence();
-                    var agenticMeta = new LinkedHashMap<String, Object>();
-                    agenticMeta.put("round1Sufficient", refined.round1Sufficient());
-                    agenticMeta.put("followUpRounds", refined.followUpRounds());
-                    agenticMeta.put("followUpQueries", refined.followUpQueries());
-                    agenticMeta.put("unresolvedGaps", refined.unresolvedGaps());
-                    agenticMeta.put("initialEvidenceCount", initialCount);
-                    agenticMeta.put("finalEvidenceCount", result.size());
-                    agenticMeta.put("addedEvidenceCount", refined.addedEvidenceCount());
-                    agenticMeta.put("degraded", refined.degraded());
-                    trace.completeStage(agenticMeta);
-                }
-
-                // 【业务节点 5: 上下文组装与溯源引用构建】
-                // 拼接证据片段、历史摘要并计算 Token 预算，生成结构化引用源 (Citations)
                 phase = "prompt";
                 trace.startStage("PROMPT", "上下文构建", "RagPromptBuilder",
-                        "build", Map.of("evidenceCount", result.size()));
-                var prepared = prompts.build(request.question(), result, summary, historyMessages, attachmentContext.text());
+                        "build", Map.of("evidenceCount", result.evidence().size()));
+                var prepared = pipeline.prepare(plan, result, summary, historyMessages, attachmentContext.text());
                 sources = prepared.citations();
                 Map<String, Object> promptExtra = new LinkedHashMap<>();
                 promptExtra.put("citationCount", prepared.citations().size());
-                if (diagnostic != null) promptExtra.put("sent", prepared.citations());
+                if (properties.isRetrievalDiagnosticsEnabled()) promptExtra.put("sent", prepared.citations());
                 promptExtra.put("messageCount", prepared.messages().size());
                 trace.completeStage(promptExtra);
 
@@ -765,70 +646,6 @@ public class RagChatService {
                 }
                 requestEnd(ending);
             }
-        }
-
-        private void adaptiveAnswer(String question, List<ChatMessage> turns, String summary,
-                                    List<ChatMessage> history, ChatAttachmentService.Context attachmentsContext) {
-            String model = models.getChat().getDefaultModel();
-            phase = "rewrite";
-            progress("understand");
-            trace.startStage("REWRITE", "上下文依赖判断", "AdaptiveRag", "preprocess", Map.of());
-            String query = adaptive.preprocess(question, turns, model, this::intermediate);
-            trace.completeStage(Map.of("rewritten", !query.equals(question)));
-
-            phase = "retrieval";
-            progress("retrieve");
-            var ids = request.kbIds().stream().distinct().toList();
-            trace.startStage("RETRIEVAL", "自适应检索", "AdaptiveRag", "run", Map.of("kbIds", ids));
-            var result = adaptive.run(query, ids, model, this::intermediate,
-                    () -> ended.get() || requested.get() != null, deadlineMillis);
-            if (ended.get() || requested.get() != null) return;
-            trace.completeStage(Map.of("rounds", result.rounds(), "evidenceCount", result.evidence().size(),
-                    "evidenceStatus", result.status().name(), "knowledgeAllowed", properties.isAdaptiveAllowKnowledge()));
-            if (result.evidence().isEmpty() || (!properties.isAdaptiveAllowKnowledge()
-                    && result.status() != AdaptiveRag.Status.SUFFICIENT)) {
-                if (attachmentsContext.present()) {
-                    answerAttachments(attachmentsContext, summary, history);
-                    return;
-                }
-                if (properties.isAdaptiveAllowKnowledge()) {
-                    var messages = prompts.systemMessages(query,
-                            "本轮没有可引用的知识库资料。使用自身知识和推理直接回答，并简短标明来自模型知识。"
-                            + "不编造引用、私人信息或未见过的文档内容。不确定时给出最合理的推断及其局限。",
-                            summary, history);
-                    streamAnswer(model, messages, "adaptive-knowledge");
-                } else {
-                    delta(properties.getFallbackFixedMessage());
-                    succeed();
-                }
-                return;
-            }
-            phase = "prompt";
-            trace.startStage("PROMPT", "上下文构建", "RagPromptBuilder", "build", Map.of());
-            var prepared = prompts.build(query, result.evidence(), summary, history, attachmentsContext.text());
-            sources = prepared.citations();
-            trace.completeStage(Map.of("citationCount", sources.size(), "sentIds", sources.stream()
-                    .map(c -> c.kbId() + ":" + c.chunkId()).toList()));
-            progress("answer");
-            String answerModel = attachmentsContext.imageRefs().isEmpty() ? model : attachments.visionModel();
-            streamAnswer(answerModel, attachments.withImages(prepared.messages(), attachmentsContext), "adaptive");
-        }
-
-        private QueryRewriteService.QueryIntent resolveIntent(
-                QueryRewriteService.QueryIntent rawIntent, boolean hasAttachment, boolean hasHistory) {
-            if (!properties.isIntentRoutingEnabled() || rawIntent == null) {
-                return QueryRewriteService.QueryIntent.KB_SEARCH;
-            }
-            return switch (rawIntent) {
-                case ATTACHMENT_ONLY -> hasAttachment
-                        ? QueryRewriteService.QueryIntent.ATTACHMENT_ONLY
-                        : QueryRewriteService.QueryIntent.KB_SEARCH;
-                case SUMMARIZE -> hasHistory
-                        ? QueryRewriteService.QueryIntent.SUMMARIZE
-                        : QueryRewriteService.QueryIntent.KB_SEARCH;
-                case CHITCHAT -> QueryRewriteService.QueryIntent.CHITCHAT;
-                case KB_SEARCH -> QueryRewriteService.QueryIntent.KB_SEARCH;
-            };
         }
 
         private void answerDirect(String system, String summary, List<ChatMessage> historyMessages) {
@@ -860,12 +677,10 @@ public class RagChatService {
                 call.cancel();
                 return;
             }
-            if (properties.isAdaptiveEnabled()) {
-                limits.chat.call(() -> {
-                    if (!ended.get() && requested.get() == null) call.execute(this::delta);
-                    return null;
-                });
-            } else call.execute(this::delta);
+            limits.chat.call(() -> {
+                if (!ended.get() && requested.get() == null) call.execute(this::delta);
+                return null;
+            });
             if (ended.get() || requested.get() != null) return;
             trace.completeStage(Map.of());
             succeed();
@@ -890,28 +705,6 @@ public class RagChatService {
         private String prefix(String value, int max) {
             int points = Math.min(max, value.codePointCount(0, value.length()));
             return value.substring(0, value.offsetByCodePoints(0, points));
-        }
-
-        private String intermediate(ChatRequest request) {
-            return properties.isAdaptiveEnabled() ? limits.chat.call(() -> executeIntermediate(request))
-                    : executeIntermediate(request);
-        }
-
-        private String executeIntermediate(ChatRequest request) {
-            if (ended.get() || requested.get() != null) throw new CancellationException("任务已结束");
-            var call = client.newCall(request);
-            modelCall.set(call);
-            if (ended.get() || requested.get() != null) { call.cancel(); throw new CancellationException("任务已结束"); }
-            var text = new StringBuilder();
-            try {
-                call.execute(delta -> {
-                    if (ended.get() || requested.get() != null) throw new CancellationException("任务已结束");
-                    if (text.length() + delta.length() > 12000) throw new ClientException("中间模型输出过长");
-                    text.append(delta);
-                });
-                if (ended.get() || requested.get() != null) throw new CancellationException("任务已结束");
-                return text.toString();
-            } finally { modelCall.compareAndSet(call, null); }
         }
 
         void delta(String text) {
@@ -996,6 +789,7 @@ public class RagChatService {
                 if (deadline != null) deadline.cancel(false);
                 if (heartbeat != null) heartbeat.cancel(false);
                 running.remove(registration.taskId(), this);
+                if (cluster != null) cluster.finish(registration.taskId(), this);
                 // 正在检索的工作仍占用线程，须等退出后再归还容量。
                 discardQueuedWork();
             }

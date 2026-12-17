@@ -13,7 +13,21 @@ type Candidate = {
   matched: string[]
   context: string[]
 }
-type Replay = { stages: Record<string, Candidate[]>; sent: Source[]; positions: unknown[] }
+const quality = {
+  SUFFICIENT: '证据充分',
+  PARTIAL: '证据不足',
+  EMPTY: '未命中',
+  UNCHECKED: '未判定充分性',
+}
+type Replay = {
+  stages: Record<string, Candidate[]>
+  sent: Source[]
+  positions: unknown[]
+  intent?: string
+  quality?: keyof typeof quality
+  queries?: string[]
+  followUp?: string[]
+}
 type FeedbackPage = {
   likes: number
   dislikes: number
@@ -49,6 +63,7 @@ function ReplayForm({ kbId }: { kbId: string }) {
   return (
     <section>
       <h2>检索回放</h2>
+      <p>按当前配置回放单轮问题。可能调用模型改写或补查，不生成最终回答。</p>
       <State q={kb} />
       {kb.data &&
         (!kb.data.length ? (
@@ -96,7 +111,14 @@ function ReplayForm({ kbId }: { kbId: string }) {
       <ErrorText value={error} />
       {result && (
         <>
-          <p>最终引用 {result.sent.length} 条</p>
+          <p>
+            {result.intent && result.intent !== 'KB_SEARCH'
+              ? '本轮跳过知识库检索'
+              : result.quality && quality[result.quality]}
+            {result.quality && ' · '}最终引用 {result.sent.length} 条
+          </p>
+          {!!result.queries?.length && <p>检索词 · {result.queries.join('、')}</p>}
+          {!!result.followUp?.length && <p>补查词 · {result.followUp.join('、')}</p>}
           {result.sent.map((s) => (
             <details key={s.index}>
               <summary>{s.docName || s.docId}</summary>

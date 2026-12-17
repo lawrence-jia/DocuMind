@@ -53,8 +53,12 @@ sa-token:
   is-log: false
 
 rag:
-  adaptive:
+  cluster:
     enabled: true
+  chat:
+    grounding-mode: HYBRID_LABELED
+    intent-routing-enabled: false
+    multihop-expansion-enabled: false
   jev:
     enabled: true
     protocol: systemone

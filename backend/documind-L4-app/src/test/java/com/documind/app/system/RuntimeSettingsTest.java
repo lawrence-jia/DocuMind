@@ -103,18 +103,34 @@ class RuntimeSettingsTest {
     }
 
     @Test
+    void migratesRetiredRetrievalOverridesWithoutOverridingExplicitGrounding() throws Exception {
+        Files.writeString(dir.resolve("active.json"), """
+                {"revision":"v1","overrides":{"rag.chat.minimalAgentEnabled":true,
+                "rag.chat.agenticMaxFollowUpRounds":2,"rag.chat.adaptiveEnabled":true,
+                "rag.chat.adaptiveAllowKnowledge":false,"rag.chat.groundingMode":"OPEN",
+                "rag.chat.topK":13}}
+                """);
+        var env = environment();
+        var view = start(env).view();
+        var config = Binder.get(env).bindOrCreate("rag.chat", RagChatProperties.class);
+        assertThat(config.getTopK()).isEqualTo(13);
+        assertThat(config.getGroundingMode()).isEqualTo(RagChatProperties.GroundingMode.OPEN);
+        assertThat(view.items()).noneMatch(item -> item.key().matches("rag[.]chat[.](minimalAgent|agentic|adaptive).*"));
+    }
+
+    @Test
     void bindsIndexedFeedbackAndValueBasedOptions() throws Exception {
         var settings = start(environment());
         settings.save("initial", Map.of("rag.chat.feedbackKinds.wiki", json.valueToTree(true),
                 "rag.trace.queue-capacity", json.valueToTree(256),
-                "rag.chat.adaptiveEnabled", json.valueToTree(true),
+                "rag.chat.followUpEnabled", json.valueToTree(false),
                 "rag.kb.schedule.scanDelayMs", json.valueToTree(12345)));
         Files.move(dir.resolve("pending.json"), dir.resolve("active.json"));
         var env = environment();
         start(env);
         assertThat(Binder.get(env).bindOrCreate("rag.chat", RagChatProperties.class).getFeedbackKinds()).containsExactly(Kind.wiki);
         assertThat(env.getProperty("rag.trace.queue-capacity", Integer.class)).isEqualTo(256);
-        assertThat(env.getProperty("rag.adaptive.enabled", Boolean.class)).isTrue();
+        assertThat(Binder.get(env).bindOrCreate("rag.chat", RagChatProperties.class).isFollowUpEnabled()).isFalse();
         assertThat(env.getProperty("rag.kb.schedule.scan-delay-ms", Integer.class)).isEqualTo(12345);
     }
 

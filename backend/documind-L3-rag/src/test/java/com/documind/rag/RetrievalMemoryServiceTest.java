@@ -11,6 +11,11 @@ import com.documind.rag.config.RagChatProperties;
 import com.documind.rag.prompt.RagPromptBuilder;
 import com.documind.rag.retrieval.RagEvidence;
 import com.documind.rag.retrieval.RagRetrievalService;
+import com.documind.rag.retrieval.RetrievalPipeline;
+import com.documind.repository.rerank.JevDecisionClient;
+import com.documind.repository.rerank.ResourceLimiter;
+import com.documind.rag.service.QueryTermNormalizer;
+import com.documind.rag.service.QueryRewriteService;
 import com.documind.rag.service.RetrievalMemoryService;
 import com.documind.repository.chat.ChatClient;
 import com.documind.repository.embedding.config.AiModelProperties;
@@ -54,8 +59,9 @@ class RetrievalMemoryServiceTest {
                         };
         var service =
                 new RetrievalMemoryService(
-                        retrieval,
-                        new RagPromptBuilder(properties, json),
+                        new RetrievalPipeline(retrieval, mock(QueryTermNormalizer.class), mock(QueryRewriteService.class),
+                                new RagPromptBuilder(properties, json), mock(JevDecisionClient.class),
+                                new ResourceLimiter(4,4,4,4,8,1500,false), client, models, properties),
                         patches,
                         properties,
                         models,
@@ -66,7 +72,7 @@ class RetrievalMemoryServiceTest {
                         any(),
                         eq(List.of(Kind.question)),
                         nullable(String.class),
-                        isNull()))
+                        any(), any()))
                 .thenAnswer(
                         call -> {
                             List<RagRetrievalService.Target> targets = call.getArgument(0);

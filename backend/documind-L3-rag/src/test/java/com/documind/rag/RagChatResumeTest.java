@@ -133,12 +133,9 @@ class RagChatResumeTest {
         when(attachments.withImages(anyList(), any())).thenAnswer(c -> c.getArgument(0));
         return new RagChatService(
                 tasks,
-                mock(RagRetrievalService.class),
+                mock(com.documind.rag.retrieval.RetrievalPipeline.class),
                 new RagPromptBuilder(properties, json),
                 history,
-                mock(QueryTermNormalizer.class),
-                mock(QueryRewriteService.class),
-                json,
                 client,
                 models,
                 properties,
@@ -146,10 +143,9 @@ class RagChatResumeTest {
                 sseExecutor,
                 deadlines,
                 attachments,
-                new RagTraceRecorder(mock(RagTraceMapper.class), json),
+                new RagTraceRecorder(mock(RagTraceMapper.class), json, TestIds.create()),
                 mock(ConversationSummaryDispatcher.class),
-                Optional.empty(),
-                Optional.empty());
+                new com.documind.repository.rerank.ResourceLimiter(4,4,4,4,8,1500,false), java.util.Optional.empty());
     }
 
     @Test
@@ -361,7 +357,7 @@ class RagChatResumeTest {
         var tasks = mock(ChatTaskMapper.class);
         var service = new ChatTaskService(conversations, messages, tasks, mock(KnowledgeBaseCatalog.class),
                 new RagChatProperties(), new ObjectMapper(), mock(jakarta.validation.Validator.class),
-                mock(org.springframework.transaction.PlatformTransactionManager.class), mock(ChatAttachmentService.class));
+                mock(org.springframework.transaction.PlatformTransactionManager.class), mock(ChatAttachmentService.class), TestIds.create());
         var task = new ChatTaskDO();
         task.setConversationId("c");
         task.setAssistantMessageId("a");

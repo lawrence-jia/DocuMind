@@ -41,7 +41,6 @@ class RagRetrievalServiceTest {
     final float[] vector = {1, 2};
 
     void ready() {
-        properties.setMinimalAgentEnabled(false);
         properties.setTopK(5);
         when(search.expand(anyString(), anyList(), any(java.time.OffsetDateTime.class))).thenAnswer(call->call.getArgument(1));
         when(catalog.requireReady("kb")).thenReturn(scope);
@@ -59,12 +58,11 @@ class RagRetrievalServiceTest {
     }
     @Test void multipleQuestionsAreDeduplicatedAndRankedByDistance() {
         ready();
-        when(embeddings.embed("second", "kb-model")).thenReturn(List.of(2f, 3f));
-        when(search.search(eq("server-space"), eq(vector), eq(30), any(java.time.OffsetDateTime.class))).thenReturn(List.of(
-                new KnowledgeVectorSearchService.Hit("a", "doc", "kb", "a", .3, "指南.pdf", "pdf")));
-        when(search.search(eq("server-space"), eq(new float[]{2, 3}), eq(30), any(java.time.OffsetDateTime.class))).thenReturn(List.of(
-                new KnowledgeVectorSearchService.Hit("a", "doc", "kb", "a", .1, "指南.pdf", "pdf"),
-                new KnowledgeVectorSearchService.Hit("b", "doc", "kb", "b", .2, "指南.pdf", "pdf")));
+        when(embeddings.embedQueries(List.of("question","second"), "kb-model")).thenReturn(List.of(List.of(1f,2f),List.of(2f,3f)));
+        when(search.searchBatch(eq("server-space"), anyList(), eq(30), any(java.time.OffsetDateTime.class))).thenReturn(List.of(
+                List.of(new KnowledgeVectorSearchService.Hit("a", "doc", "kb", "a", .3, "指南.pdf", "pdf")),
+                List.of(new KnowledgeVectorSearchService.Hit("a", "doc", "kb", "a", .1, "指南.pdf", "pdf"),
+                        new KnowledgeVectorSearchService.Hit("b", "doc", "kb", "b", .2, "指南.pdf", "pdf"))));
         var result = retrieve("kb", "question", "second");
         assertEquals(List.of("a", "b"), hits(result).stream().map(KnowledgeVectorSearchService.Hit::chunkId).toList());
         assertEquals(.1, hits(result).get(0).distance());
@@ -267,11 +265,11 @@ class RagRetrievalServiceTest {
 
     @Test void multihopGateDoesNotSkipWhenMultipleSubQuestionsPresent() {
         ready();
-        when(embeddings.embed("second", "kb-model")).thenReturn(List.of(2f, 3f));
+        when(embeddings.embedQueries(List.of("question","second"), "kb-model")).thenReturn(List.of(List.of(1f,2f),List.of(2f,3f)));
         var a = new KnowledgeVectorSearchService.Hit("a", "doc", "kb", "alpha", .1, "Title", "txt");
         var b = new KnowledgeVectorSearchService.Hit("b", "doc", "kb", "beta", .2, "Title", "txt");
-        when(search.search(eq("server-space"), eq(vector), eq(30), any(java.time.OffsetDateTime.class))).thenReturn(List.of(a));
-        when(search.search(eq("server-space"), eq(new float[]{2, 3}), eq(30), any(java.time.OffsetDateTime.class))).thenReturn(List.of(b));
+        when(search.searchBatch(eq("server-space"), anyList(), eq(30), any(java.time.OffsetDateTime.class)))
+                .thenReturn(List.of(List.of(a), List.of(b)));
         when(reranker.rank(eq("question\nsecond"), anyList())).thenReturn(List.of(
                 new ConfiguredReranker.Rank(0, 0.95),
                 new ConfiguredReranker.Rank(1, 0.50)));
@@ -442,7 +440,8 @@ class RagRetrievalServiceTest {
                 List.of(new RagEvidence.Vector(seen)),
                 "gap");
 
-        assertEquals(List.of("fresh", "fresh2"), hits(result).stream().map(KnowledgeVectorSearchService.Hit::chunkId).toList());
+        verify(reranker).rank("question", List.of("Title\nnew bridge text", "Title\nnew bridge text 2"));
+        assertEquals(List.of("seen", "fresh", "fresh2"), hits(result).stream().map(KnowledgeVectorSearchService.Hit::chunkId).toList());
     }
 
     @Test void applyWeKnoraThresholdTopsUpToMinKeepRespectingFallbackFloor() {
@@ -472,7 +471,6 @@ class RagRetrievalServiceTest {
         ready();
         properties.setPreRerankExpansionEnabled(true);
         properties.setMultihopExpansionEnabled(false);
-        properties.setAgenticRetrievalEnabled(true);
         var seed = new KnowledgeVectorSearchService.Hit("a", "doc1", "kb", "seed entity mention", .1, "DocA", "txt");
         var bridge = new KnowledgeVectorSearchService.Hit("b", "doc2", "kb", "bridge target answer", .2, "DocB", "txt");
         when(search.search(eq("server-space"), eq(vector), eq(30), any(OffsetDateTime.class)))

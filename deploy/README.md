@@ -14,6 +14,14 @@
 - 管理员访问[管理中心](http://127.0.0.1:5181/admin)。普通用户访问[问答工作区](http://127.0.0.1:5181/chat)。账号取自现有数据库。管理员可在后台创建普通账号。
 - 通过 `deploy/run/docreader.log`、`deploy/run/backend.log` 和 `deploy/run/frontend.log` 确认实际启动情况。后端日志中的数据库地址应以 `5433/documind_bench1000` 结尾。
 
+## 问答多实例
+
+升级时由 Flyway V23 新建问答 ID 序列 `rag_id_blocks`，保留历史 ID。多个实例共享该序列。恢复备份需同时恢复序列值，避免重新分配已经使用的 ID。
+
+启动器默认只启动一个 Java 进程。`rag.cluster.enabled` 默认在本地部署配置中打开，单节点可直接运行。多节点部署时，各节点连接相同的 PostgreSQL、Redis、对象存储及 RocketMQ，保持模型、检索设置和时区一致。管理端配置保存在本机文件中，多节点需由部署流程同步配置。切换集群模式前应先让现有问答结束，再一起更新所有节点。
+
+网关应关闭 SSE 缓冲，透传 `Authorization`，允许 `/rag/v3/resume` 和 `/rag/v3/stop` 路由到任意节点。首次提交使用唯一的 `requestId`，重试保留请求体。HTTP 409 时按返回的任务 ID 续传，HTTP 429 时遵循 `Retry-After`。详见[双实例验证](../docs/优化.md)。
+
 ## 配置与端口
 
 | 组件 | 本机地址 | 说明 |

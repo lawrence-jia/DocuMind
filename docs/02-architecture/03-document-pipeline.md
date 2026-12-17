@@ -185,4 +185,4 @@ sequenceDiagram
 
 ---
 
-下一篇 [《检索问答全流程》](./04-rag-pipeline.md) 将深入介绍查询归一化与改写、pgvector 混合检索与 BM25/IDF 裁剪、`JevDecisionClient` 重排，以及 `MinimalAgentOrchestrator` 与 `AgenticRetrievalOrchestrator`（Gate）的多跳检索与 SSE 流式生成机制。
+下一篇 [《检索问答全流程》](./04-rag-pipeline.md) 将深入介绍查询归一化与改写、pgvector 混合检索与 BM25/IDF 裁剪、`JevDecisionClient` 重排，以及证据判定、一次补查和跨节点 SSE 续传。

@@ -4,6 +4,12 @@ DocuMind 是独立的知识库检索与问答系统。Java 后端负责文档入
 
 [前端工作区](frontend/README.md)位于 `frontend/`，[问答工作区](http://127.0.0.1:5181/chat)和[管理中心](http://127.0.0.1:5181/admin)共用本地端口 5181。普通用户登录后进入问答工作区，管理员只进入管理中心。管理中心提供运行概览、链路追踪、问答反馈、知识库、术语映射、用户管理、操作审计和系统诊断。
 
+## 问答架构
+
+问答、管理端回放和反馈补丁预览共用 [RetrievalPipeline](backend/documind-L3-rag/src/main/java/com/documind/rag/retrieval/RetrievalPipeline.java)。检索经过向量、关键词、实体和可选反馈通道，加权 RRF 融合后重排并校验原文版本。证据不足时最多生成一轮补查词。复杂 Agent 编排留在独立系统中。
+
+同一请求只在一个节点执行，任一节点都可以接管 SSE 订阅和取消任务。PostgreSQL 保存请求、租约与终态，Redis 保存最新快照和订阅状态。节点离线后保留可恢复的部分文本并标记失败。详见[检索与任务生命周期](docs/02-architecture/04-rag-pipeline.md)和[双实例验证](docs/优化.md)。
+
 ## 本地启动
 
 从项目根目录运行，统一复用 `documind-bench1000` 环境。PostgreSQL 使用 `127.0.0.1:5433/documind_bench1000`。启动器只启动已有容器，缺少数据卷时停止。配置、构建、端口与备份见[部署说明](deploy/README.md)。

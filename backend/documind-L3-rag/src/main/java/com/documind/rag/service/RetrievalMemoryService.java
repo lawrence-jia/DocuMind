@@ -5,9 +5,8 @@ import com.documind.kb.service.RetrievalPatchService;
 import com.documind.kb.service.RetrievalPatchService.Kind;
 import com.documind.rag.config.RagChatProperties;
 import com.documind.rag.prompt.RagCitation;
-import com.documind.rag.prompt.RagPromptBuilder;
-import com.documind.rag.retrieval.RagRetrievalService;
-import com.documind.rag.retrieval.RagRetrievalService.Target;
+import com.documind.rag.retrieval.RetrievalDiagnostics;
+import com.documind.rag.retrieval.RetrievalPipeline;
 import com.documind.repository.chat.ChatClient;
 import com.documind.repository.chat.ChatMessage;
 import com.documind.repository.chat.ChatRequest;
@@ -32,8 +31,7 @@ import java.util.Map;
 public class RetrievalMemoryService {
     private static final List<Kind> MEMORY = List.of(Kind.question);
 
-    private final RagRetrievalService retrieval;
-    private final RagPromptBuilder prompts;
+    private final RetrievalPipeline pipeline;
     private final RetrievalPatchService patches;
     private final RagChatProperties properties;
     private final AiModelProperties models;
@@ -206,12 +204,11 @@ public class RetrievalMemoryService {
 
     private List<RagCitation> replay(
             String kb, String question, List<String> queries, String draft) {
-        var hits =
-                retrieval.retrieveRouted(
-                        List.of(new Target(kb, queries, 0)), () -> false, MEMORY, draft, null);
-        return hits.isEmpty()
-                ? List.of()
-                : prompts.build(question, hits, null, List.of(), null).citations();
+        var plan = RetrievalPipeline.Plan.fixed(question, queries);
+        var options = new RetrievalPipeline.Options(MEMORY, draft, 0, null);
+        var result = pipeline.search(plan, List.of(kb), options, RetrievalDiagnostics.online(false),
+                RetrievalPipeline.Control.replay());
+        return pipeline.citations(plan, result);
     }
 
     private static boolean contains(RagCitation citation, RetrievalPatchService.Source source) {

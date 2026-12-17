@@ -1,5 +1,6 @@
 package com.documind.rag.controller;
 
+import com.documind.rag.TestIds;
 import cn.dev33.satoken.stp.StpUtil;
 import com.documind.rag.service.QueryTermMappingService;
 import com.documind.rag.service.QueryTermMappingService.Payload;
@@ -58,7 +59,7 @@ class QueryTermMappingControllerTest {
                 SQLDialect.POSTGRES,
                 new Settings().withRenderSchema(false)));
         audit = mock(BizChangeLogContext.class);
-        var proxy = new ProxyFactory(new QueryTermMappingService(mapper, audit));
+        var proxy = new ProxyFactory(new QueryTermMappingService(TestIds.create(), mapper, audit));
         proxy.addAdvice(new TransactionInterceptor(new DataSourceTransactionManager(jdbc.getDataSource()),
                 new AnnotationTransactionAttributeSource()));
         controller = new QueryTermMappingController((QueryTermMappingService) proxy.getProxy());
