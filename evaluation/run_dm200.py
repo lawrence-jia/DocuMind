@@ -141,11 +141,14 @@ def verify_runtime_environment() -> Tuple[str, str, Dict[str, Any], Dict[str, An
         "ai.rerank.defaultModel": "bge-reranker-v2-m3",
         "ai.rerank.bge-reranker-v2-m3.model": "BAAI/bge-reranker-v2-m3",
         "ai.chat.defaultModel": "deepseek-v4.1-flash",
-        "ai.chat.deepseek-v4.1-flash.model": "workbuddy/deepseek-v4.1-flash",
     }
     for k, want in expected.items():
         got = active.get(k)
         require(got == want, f"Runtime setting mismatch for {k}: got {got!r}, expected {want!r}")
+    require(
+        active.get("ai.chat.deepseek-v4.1-flash.model") in ("workbuddy/deepseek-v4.1-flash", "workbuddy-ai/deepseek-v4.1-flash"),
+        f"Runtime setting mismatch for ai.chat.deepseek-v4.1-flash.model: got {active.get('ai.chat.deepseek-v4.1-flash.model')!r}",
+    )
     require(bool(active.get("rag.jev.model")), "rag.jev.model must be non-empty")
     require(
         active.get("rag.jev.protocol") in ("systemone", "openai-chat"),
@@ -866,7 +869,7 @@ def main() -> None:
             "reranker": "BAAI/bge-reranker-v2-m3",
             "jev": redacted_settings.get("rag.jev.model"),
             "jev_protocol": redacted_settings.get("rag.jev.protocol"),
-            "chat": "workbuddy/deepseek-v4.1-flash",
+            "chat": redacted_settings.get("ai.chat.deepseek-v4.1-flash.model"),
             "judge": None,
         },
         "active_settings": redacted_settings,

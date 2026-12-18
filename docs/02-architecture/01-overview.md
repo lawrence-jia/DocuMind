@@ -1,119 +1,30 @@
-# 总体架构
+# DocuMind 总体架构
 
-DocuMind 当前运行 Java 主服务和 Python 文档解析服务，用 PostgreSQL（ParadeDB）同时保存业务数据、向量与全文索引，通过 RocketMQ 与数据库任务表驱动异步入库。Redis、RustFS 对象存储以及外部模型服务按需配合，负责会话锁、并发限流、文件存储与模型推理。
+用户在问答工作区提问，管理员在管理中心维护资料、检查检索结果和排查失败任务。两个入口共用 React 19 和 Vite 7 前端。Java 17 主服务负责文档生命周期、检索、模型调用和流式输出。Python DocReader 通过 gRPC 解析 PDF、Office 等文档。
 
-## 系统组成
+## 本机部署
 
-独立前端待重建，见[前端生成方案](../../前端生成方案.md)。后端可以独立构建和验证。
-
-### 核心服务（默认启动）
-
-| 服务 | 镜像 / 构建 | 端口 | 职责 |
-| --- | --- | --- | --- |
-| `documind-L4-app` | `maven:3.9-eclipse-temurin-17` / `eclipse-temurin:17-jre-jammy` | `9090`（前缀 `/api/documind`） | Java 主后端：REST API、SSE 问答、入库与 RAG 编排、MQ 消费和定时巡检 |
-| `docreader` | `documind/docreader:3`（Python 3.12+） | `50051` | 文档解析微服务（gRPC）：负责 PDF、Word、Excel、PPT、HTML、EPUB 与 OCR |
-| `postgres` | `paradedb/paradedb:latest-pg16` | `5432` | 主数据库：自带 `pgvector` 和 `pg_search`（BM25），同时存业务表、向量和全文索引 |
-| `redis` | `redis:7-alpine` | `6379` | Sa-Token 登录态共享、登录防爆破限流、上传并发信号量、S3 建桶锁与仪表盘缓存 |
-| `rocketmq` | `apache/rocketmq:5.3.2`（含 Dashboard `2.1.0`） | `9876` / `10911` / `8080` / `8082` | 异步派发文档分块、图片增强、知识库清理和用户反馈事件 |
-| `rustfs` | `rustfs/rustfs:1.0.0-alpha.72` | API `9000` / 控制台 `9001` | S3 兼容对象存储，分 3 个桶：`documind-sources`（原始文档）、`documind-assets`（公有媒体）、`documind-resources`（受控图片资产与对话附件） |
-
-### 可选与外部扩展组件
-
-| 组件 / 服务 | 配置开关 / 位置 | 用途 |
-| --- | --- | --- |
-| 增强解析服务 | `rag.document.parsing.enhanced.*`（默认 `mineru` / `PaddleOCR-VL-1.6`） | 外部高精度版面分析与 OCR 服务，通过 HTTP 接口补充或替代内置 `docreader` |
-| JEV 上下文判别重排 | `JevDecisionClient`（`documind-L1-repository`） | 多跳问答时，把首轮已查到的证据作为上下文，对二跳候选做判别式打分 |
-| 外部模型服务 | `OpenAiCompatibleChatAdapter`、`OpenAiEmbeddingClient`、`OllamaEmbeddingClient`、`ConfiguredReranker` | 对接 OpenAI 兼容 Chat/VLM、OpenAI 兼容及 Ollama Embedding 与 Cross-Encoder Rerank 模型 |
-
-> **说明：ParadeDB（PG16）单库选型权衡**
->
-> DocuMind 默认使用 ParadeDB（PG16）同时承载业务表、向量索引与全文索引，主要基于以下工程考虑：
-> 1. **蓝绿发布原子性**：文档重跑分块时，新切片写入、向量写入、旧版本清理和 `published_parse_version` 切换均在同一 PostgreSQL 事务内完成（见 `KnowledgeDocumentIndexWriter.publish()`），避免跨库写入出现状态不一致。
-> 2. **治理规则实时过滤**：检索 SQL 可直接 `JOIN` 业务表，实时过滤禁用文档、已删除文档及未在生效期（`effective_from`/`effective_to`）内的文档，无需向外部搜索引擎同步业务状态。
-> 3. **部署与运维收敛**：单库同时提供 ACID 事务、HNSW 向量检索（`pgvector`）与 BM25 全文检索（`pg_search`），减少跨库同步链路；当语料规模进一步扩大时，再考虑读写分离或独立向量检索拆分。
-
-## 技术栈清单
-
-| 层 | 技术 | 版本 / 说明 |
-| --- | --- | --- |
-| 后端语言 | Java | Java 17 |
-| Web 框架 | Spring Boot | `3.5.7` |
-| 数据访问 | jOOQ `3.19.27` | 基于 Flyway `V1`–`V22` 生成强类型 Schema（`com.documind.jooq.Tables`），统一承担 CRUD、分页、`?::jsonb`/`?::vector`/BM25 检索与状态机更新 |
-| 数据库迁移 | Flyway | `V1`–`V22` 增量 SQL（`documind-L4-app/src/main/resources/db/migration/`） |
-| 认证鉴权 | Sa-Token | `1.45.0` |
-| 分布式锁与线程上下文 | Redisson + TTL | Redisson `4.0.0`（并发信号量、S3 锁、缓存）；Alibaba `transmittable-thread-local` `2.14.5`（跨线程池传用户上下文） |
-| 消息队列 | Apache RocketMQ | `rocketmq-spring-boot-starter` `2.3.5`（对应 RocketMQ `5.3.2`） |
-| 对象存储 | AWS S3 SDK v2 | `2.40.2`（对接 RustFS / MinIO / S3） |
-| RPC 通信 | gRPC + Protobuf | `grpc.version=1.85.0`、`protobuf.version=4.33.2`（调用 Python `docreader`） |
-| HTTP 客户端与序列化 | OkHttp3 + Gson + Jackson | OkHttp `4.12.0` + Gson `2.10.1` 适配外部模型协议；Jackson 处理 JSONB 与 Trace |
-| 审计与文档 | bizlog-sdk + SpringDoc | `bizlog-sdk` `3.0.6` 记操作审计；`springdoc` `2.5.0` 提供 Swagger UI |
-| 文档解析服务 | Python + grpcio | Python `>=3.12`，集成 `pypdfium2`、`python-docx`、`markitdown`、`openpyxl`、`trafilatura`、`ebooklib` |
-
-## 进程间通信方式
-
-| 链路 | 协议 | 说明 |
-| --- | --- | --- |
-| 浏览器 → NGINX → `L4-app` | HTTP / HTTPS（REST + SSE） | 开发期 Vite 代理 `/api`；问答通过 `SseEmitter` 推送 `meta` / `progress` / `message` / `sources` / `finish` |
-| `L4-app` → `docreader` | gRPC（`:50051`） | 接口定义在 `backend/docreader/proto/docreader.proto`；支持 TLS 与 API-Key，`DocumentExtractor` 有界线程池调用并做 `300s` 超时控制 |
-| `L4-app` → `postgres` | PostgreSQL Wire（HikariCP） | 关系表、`pgvector`、`pg_search` 共用连接池，支持同事务提交与回滚 |
-| `L4-app` ↔ `redis` | RESP | Sa-Token 会话存取、登录限流计数、Redisson 上传并发信号量/锁与仪表盘缓存 |
-| `L4-app` ↔ `rocketmq` | Remoting / 事务消息 | 知识库清理使用事务消息 + 本地状态回查；分块消费关闭自动重试（`maxReconsumeTimes=0`），改由数据库状态机防重与超时恢复 |
-| `L4-app` → `rustfs` | S3 API v2 | 通过 `S3ObjectStorageClientImpl` 与 `ResourceCatalog` 读写原始文档、公有媒体和受控资源 |
-| `L4-app` → 外部模型服务 | HTTPS（OkHttp3 / SSE） | 统一走 `L1-repository`；外部模型调用绝不包在数据库事务里，防止慢请求占满数据库连接池 |
-
-## 总体架构图
+下图使用宿主机端口。`deploy/` 管理本机部署，`docker/` 下的独立组件配置用于隔离开发。端口、构建前提和凭据来源见[部署说明](../../deploy/README.md)。
 
 ```mermaid
-graph LR
-    subgraph Clients["客户端"]
-        Browser["浏览器 (React 18 + Vite 5)"]
-    end
-
-    subgraph Edge["接入层"]
-        FE["NGINX / Vite Dev Server"]
-    end
-
-    subgraph App["主后端: documind-L4-app (:9090)"]
-        direction TB
-        L4["L4-app: 启动入口 / 仪表盘 / 审计 / 探活"]
-        L3["L3-rag: 改写 / 混合检索 / 证据补查 / Trace / 术语"]
-        L2["L2-kb: 知识库 / 入库状态机 / 图片与后处理 / 检索 SQL"]
-        L1["L1-doc / L1-identity / L1-repository"]
-        L0["L0-foundation: 异常 / 上下文 / MQ 封装"]
-        L4 --> L3 --> L2 --> L1 --> L0
-    end
-
-    subgraph Infra["基础设施"]
-        DR["docreader (:50051)<br/>Python gRPC 解析"]
-        PG[("ParadeDB PG16 (:5432)<br/>业务表 + pgvector + BM25")]
-        RD[("Redis 7 (:6379)<br/>Sa-Token + 限流 / 锁 / 缓存")]
-        MQ["RocketMQ 5.3.2<br/>分块 / 图片 / 清理 / 反馈"]
-        S3[("RustFS S3 (:9000)<br/>sources / assets / resources")]
-    end
-
-    subgraph Ext["外部模型与扩展"]
-        LLM["LLM / VLM / Rerank / JEV"]
-        EMB["Embedding (Ollama / OpenAI)"]
-        ENH["可选: MinerU"]
-    end
-
-    Browser -->|"REST / SSE"| FE
-    FE -->|"代理 /api/documind"| App
-    App -->|"gRPC"| DR
-    App -->|"JDBC"| PG
-    App -->|"RESP"| RD
-    App -->|"MQ"| MQ
-    App -->|"S3 API"| S3
-    App -->|"HTTPS / SSE"| LLM
-    App -->|"HTTP"| EMB
-    App -.->|"按需 HTTP"| ENH
+flowchart LR
+    UI["问答 /chat · 管理 /admin<br/>Vite 5181"] -->|"REST / SSE"| APP["Spring Boot 9090<br/>/api/documind"]
+    APP -->|"gRPC"| DR["DocReader 50051"]
+    APP -->|"jOOQ"| PG[("PostgreSQL 16 · 5433<br/>pgvector / pg_search")]
+    APP <--> REDIS[("Redis 6380<br/>会话、限流、SSE 快照")]
+    APP <--> MQ["RocketMQ 9876 / 10911<br/>分块、图片与清理任务"]
+    APP -->|"S3"| FS[("RustFS 9010<br/>源文件、媒体、受控资源")]
+    APP --> GW["模型网关 3425<br/>JEV、规划、回答"]
+    APP --> SF["SiliconFlow<br/>向量化、常规重排"]
 ```
+
+PostgreSQL 同时保存文档版本、分块、向量和全文索引。发布时可以在同一个事务内切换可检索版本，查询时可以核对启停状态和生效时间。代价是入库写入、索引维护和在线检索会竞争同一数据库的资源。检索分别限制候选数和并发，后台入库另外按请求数和 token 数限速。
 
 ## 典型请求链路
 
 ### 文档上传与蓝绿入库
 
-文档入库的核心思路是**“先暂存、再向量化、最后原子切换”**：耗时的解析和向量计算全在事务外完成，只有最终切换版本号和清理旧数据时才进短事务，避免长事务锁表。
+解析和向量计算在事务外执行。暂存分块、分窗写向量、切换发布版本各使用短事务。下图包括可选的图片和摘要任务，本机默认关闭这些增强功能。
 
 ```mermaid
 sequenceDiagram
@@ -131,7 +42,7 @@ sequenceDiagram
     C->>S3: 上传源文件 (计算 SHA-256)
     C->>PG: 写入 t_knowledge_document (status=running, chunk_version=V)
     C->>MQ: 发送 KnowledgeDocumentChunkEvent
-    C-->>U: 立即返回任务 ID (前端轮询阶段进度)
+    C-->>U: 返回上传结果，前端轮询文档处理进度
 
     MQ->>W: 投递消息 (maxReconsumeTimes=0)
     W->>PG: claim(docId, V) 乐观锁认领
@@ -154,29 +65,14 @@ sequenceDiagram
 
 ### 检索与流式问答
 
-1. `ChatTaskService` 在同一事务里创建消息和任务。数据库按用户与请求 ID 去重，每个会话只允许一条运行中任务。
-2. `RetrievalPipeline` 统一术语归一化、改写和证据判定。向量与关键词并行检索，按固定顺序融合，重排后检查发布版本。证据不足时扩大召回，再按需规划补查和精读片段。
-3. `RagPromptBuilder` 按预算组装上下文。问答和回放从实际进入提示词的片段生成引用。
-4. `RagChatService` 管理原始生成请求及 SSE 连接。`ChatTaskCluster` 同步进度、处理跨节点接管和取消，回收失去租约的任务。
+1. `ChatTaskService` 在一个事务里创建消息和任务，按用户与请求 ID 去重。数据库限制同一会话只有一条运行中任务。
+2. `RetrievalPipeline` 统一线上问答、检索回放和反馈补丁预览。向量和关键词并行召回，按固定顺序融合。证据不足时扩大召回，再按需规划补查、精读片段。
+3. `EvidenceBuilder` 按预算生成只读快照。JEV 充分性判断、Agent 决策和 `RagPromptBuilder` 使用当轮同一份正文。最终回答与引用都取自最后的快照。
+4. 生成留在执行节点。`ChatTaskCluster` 通过 Redis 协调订阅接管与取消，PostgreSQL 记录任务租约和终态。执行节点离线后，其他节点回收过期任务并尽可能保留部分回答。
 
-见[检索问答全流程](04-rag-pipeline.md)。
+## Java 模块依赖
 
-## 代码仓库与 L0–L4 分层导览
-
-### 顶层目录导览
-
-| 目录 | 职责 |
-| --- | --- |
-| `backend/` | Java 17 Maven 多模块主后端（`documind-L0` ~ `L4`）与 Python `docreader/` 服务 |
-| `frontend/` | 独立的问答与知识库管理界面 |
-| `docker/` | 各中间件与服务的 `docker-compose.yml` 及 `images.lock.json` |
-| `scripts/` | 辅助脚本，如持久化边界检查（`check-persistence-boundaries.py`）、反馈回放评估、备份等 |
-| `presentation/` | 项目架构演示文稿（`documind-interview-deck.html`） |
-| `docs/` | 系统文档目录（含本套 `02-architecture/` 文档） |
-
-### L0–L4 模块分层与依赖方向
-
-后端拆成 7 个 Maven 模块，依赖严格单向向下，配合 `scripts/check-persistence-boundaries.py` 防止上层越权访问底层表或实现类：
+箭头从使用方指向依赖模块。`scripts/check-persistence-boundaries.py` 检查旧持久化框架、控制器直接使用 DSLContext 以及通配符查询。
 
 ```mermaid
 flowchart BT
@@ -186,23 +82,27 @@ flowchart BT
     L1I["documind-L1-identity<br/>Sa-Token 认证 / 用户与权限"]
     L2["documind-L2-kb<br/>知识库 / 入库状态机 / 图片与后处理 / 混合检索"]
     L3["documind-L3-rag<br/>改写 / RRF+Rerank / 证据补查 / Trace / 术语"]
-    L4["documind-L4-app<br/>启动入口 / Flyway V1–V22 / 仪表盘 / 审计 / 探活"]
+    L4["documind-L4-app<br/>启动入口 / Flyway / 仪表盘 / 审计 / 探活"]
 
     L1R --> L0
     L1D --> L0
     L1I --> L0
     L2 --> L1R
     L2 --> L1D
-    L2 --> L1I
+    L2 --> L0
+    L3 --> L0
     L3 --> L2
     L3 --> L1R
     L3 --> L1I
+    L4 --> L0
     L4 --> L3
     L4 --> L2
     L4 --> L1I
     L4 --> L1R
 ```
 
----
+## 阅读路径
 
-下一篇 [《Java 后端设计》](./02-backend-design.md) 将深入 `L0–L4` 模块内部，拆解依赖边界检查、Flyway 数据库演进、Sa-Token 认证上下文、`L1-repository` 模型/存储抽象以及 `RagTrace` 可观测实现。
+[前端与角色入口](../../frontend/README.md) · [Java 后端设计](02-backend-design.md) · [文档入库](03-document-pipeline.md) · [检索与任务生命周期](04-rag-pipeline.md) · [异步任务](05-async-tasks.md)
+
+[双实例验证与批处理测试](../优化.md) · [DM200 质量测评](../../evaluation/README.md)

@@ -21,7 +21,7 @@ if str(HERE) not in sys.path:
 from prepare_dm200 import BASE, DATA, DIM, LOCK, MODEL, corpus, require  # noqa: E402
 
 WEKNORA_BASE_URL = "http://127.0.0.1:8080/api/v1"
-WEKNORA_CFG_PATH = Path("/Users/lawrence/Desktop/项目/方案评估/检索评估/config_weknora_bench1000.json")
+WEKNORA_CFG_PATH = HERE / "weknora.local.json"
 CHAT_MODEL_NAME = "workbuddy/deepseek-v4.1-flash"
 RERANK_MODEL_NAME = "BAAI/bge-reranker-v2-m3"
 DEFAULT_KB_NAME = "DM200"
@@ -67,6 +67,7 @@ def wk_sql(query: str) -> str:
 
 
 def load_weknora_credentials() -> Tuple[str, str, str]:
+    require(WEKNORA_CFG_PATH.is_file(), "Missing evaluation/weknora.local.json. See evaluation/README.md")
     cfg = json.loads(WEKNORA_CFG_PATH.read_text(encoding="utf-8"))
     wk = cfg.get("weknora") or {}
     base_url = str(wk.get("base_url") or WEKNORA_BASE_URL).rstrip("/")

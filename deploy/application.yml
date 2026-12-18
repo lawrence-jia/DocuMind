@@ -68,7 +68,7 @@ rag:
     protocol: openai-chat
     url: http://127.0.0.1:3425/v1/chat/completions
     api-key: "${CHAT_API_KEY}"
-    model: "workbuddy/deepseek-v4.1-flash"
+    model: "workbuddy-ai/deepseek-v4.1-flash"
     reasoning-effort: ""
     timeout-seconds: 60
     batch-size: 20
@@ -155,7 +155,7 @@ ai:
     candidates:
       - id: deepseek-v4.1-flash
         protocol: openai-compatible
-        model: workbuddy/deepseek-v4.1-flash
+        model: workbuddy-ai/deepseek-v4.1-flash
         url: http://127.0.0.1:3425/v1
         api-key: "${CHAT_API_KEY}"
         enabled: true

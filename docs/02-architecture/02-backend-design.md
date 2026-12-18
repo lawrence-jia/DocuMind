@@ -14,7 +14,7 @@ Java 后端按 `L0–L4` 七个 Maven 模块分层，内部遵循 Controller、S
 | `documind-L1-identity` | `com.documind.identity` | Sa-Token 登录认证、角色权限、`AuthServiceImpl`（含 Redis 登录防爆破限流）与 `UserContextInterceptor` |
 | `documind-L2-kb` | `com.documind.kb` | 知识库与文档生命周期、入库状态机与蓝绿发布（`KnowledgeDocumentIndexWriter`）、图片增强、后处理扇出、数据源同步与 `PgKnowledgeVectorSearchService` |
 | `documind-L3-rag` | `com.documind.rag` | 会话历史与摘要、术语归一化与映射管理、查询改写、混合召回与重排（`RagRetrievalService`）、统一检索、按需规划与工具循环（`RetrievalPipeline`、`MinimalAgent`）、跨节点续传（`ChatTaskCluster`）、Prompt 防注入组装、SSE 输出、检索反馈学习、`RagTraceRecorder` 与 Trace 查询接口 |
-| `documind-L4-app` | `com.documind.app` | 启动入口 `DocumindApplication`、Flyway 数据库迁移脚本（`V1`–`V22`）、初始管理员引导、全局配置、仪表盘统计（Redis 60s 缓存）、运行态探活（`SystemRuntimeService`）、审计日志查询与头像管理 |
+| `documind-L4-app` | `com.documind.app` | 启动入口 `DocumindApplication`、Flyway 迁移（当前到 `V24`）、管理端配置、初始管理员引导、全局配置、仪表盘统计（Redis 60s 缓存）、运行态探活（`SystemRuntimeService`）、审计日志查询与头像管理 |
 
 ```mermaid
 graph TD
@@ -47,8 +47,8 @@ graph TD
 
 ```mermaid
 flowchart TD
-    A["DocumindApplication.main()"] --> B["加载 application.yml 与 .env.local"]
-    B --> C["Flyway 迁移 (DatabaseMigrations)<br/>校验 baseline 契约后执行 V1–V22 SQL"]
+    A["DocumindApplication.main()"] --> B["加载 deploy/application.yml 与 deploy/.env"]
+    B --> C["Flyway 迁移 (DatabaseMigrations)<br/>校验 baseline 契约后执行未应用的迁移"]
     C --> D["HikariCP / Redisson / RocketMQ 自动装配"]
     D --> E["StorageInitializer (@PostConstruct)<br/>Redisson 加锁创建 3 个 S3 桶"]
     E --> F["EmbeddingDimensionStartupCheck (ApplicationRunner)<br/>核对模型、配置与两张向量表的维度"]
@@ -66,7 +66,7 @@ HTTP 请求进入业务 Controller 前，依次经过上传限流过滤器与认
 2. **`SaInterceptor`（`SaTokenConfig`）**：拦截除 `/auth/**`、`/error`、`/health/live` 外的所有路径。内部先对 `DispatcherType.ASYNC`（SSE 流式异步分发阶段）和 `OPTIONS`（CORS 预检请求）直接放行，其余请求执行 `StpUtil.checkLogin()`，登录态数据由 `sa-token-redis-template` 托管在 Redis。
 3. **`UserContextInterceptor`**：紧跟在 `SaInterceptor` 之后执行，从 `StpUtil.getLoginIdAsString()` 查出当前用户并写入 `UserContext`（`LoginUser`），供下层 Service 直接读取操作者 ID 和用户名；在 `afterCompletion` 中清理线程上下文，防止 Tomcat 线程复用串号。
 
-权限注解与角色校验通过 `SaTokenStpInterfaceImpl` 接入 Sa-Token 的角色/权限体系。
+[登录服务](../../backend/documind-L1-identity/src/main/java/com/documind/identity/service/impl/AuthServiceImpl.java)先检查登录失败次数。验证成功后，遇到旧格式密码会先锁定用户行并重新核验，再升级存储格式，避免并发登录覆盖新密码。登录态由 Sa-Token 维护，`SaTokenStpInterfaceImpl` 提供角色和权限。
 
 ## REST API 路由总览
 
@@ -78,23 +78,24 @@ HTTP 请求进入业务 Controller 前，依次经过上传限流过滤器与认
 | 认证与用户 | `UserController` | `GET/PUT /user/me`、`PUT /user/preferences`、`PUT /user/password`、`GET/POST /users`、`PUT/DELETE /users/{id}` | 需登录；用户管理需管理员 |
 | 知识库 | `KnowledgeBaseController` | `GET/POST /knowledge-base`、`GET/PUT/DELETE /knowledge-base/{kb-id}`、`GET /knowledge-base/chunk-strategies` | 需登录 |
 | 文档管理 | `KnowledgeDocumentController` | `POST /knowledge-base/{kb-id}/docs/upload`、`GET /knowledge-base/{kb-id}/docs`、`GET/PUT/DELETE /knowledge-base/docs/{docId}`、`POST /knowledge-base/docs/{doc-id}/chunk`、`POST /knowledge-base/docs/{docId}/parse`、`GET /knowledge-base/docs/{docId}/preview`、`POST /knowledge-base/docs/{docId}/chunk-preview`、`GET /knowledge-base/docs/{docId}/file` | 上传先过 `KnowledgeUploadFilter` 并发信号量 |
-| 处理与配额 | `DocumentProcessingController` | `GET /knowledge-base/docs/{id}/processing`、`GET /knowledge-base/docs/{id}/processing/tasks`、`POST /knowledge-base/docs/{id}/cancel-processing`、`GET/PUT /knowledge-base/storage-quota` | 需登录 |
+| 处理与配额 | `DocumentProcessingController` | `GET /knowledge-base/docs/{id}/processing`、`GET /knowledge-base/docs/{id}/processing/tasks`、`POST /knowledge-base/docs/{id}/cancel-processing`、`GET/PUT /knowledge-base/storage-quota` | 管理员 |
 | 切片管理 | `KnowledgeChunkController` | `GET/POST /knowledge-base/docs/{doc-id}/chunks`、`PUT/DELETE /knowledge-base/docs/{doc-id}/chunks/{chunk-id}`、`PATCH .../enable` | 需登录 |
-| 数据源同步 | `KnowledgeDataSourceController` | `GET/POST /knowledge-base/{kbId}/data-sources`、`PUT/DELETE .../data-sources/{id}`、`POST .../sync`、`GET .../runs` | 需登录 |
+| 数据源同步 | `KnowledgeDataSourceController` | `GET/POST /knowledge-base/{kbId}/data-sources`、`PUT/DELETE .../data-sources/{id}`、`POST .../sync`、`GET .../runs` | 管理员 |
 | RAG 问答 | `RagChatController` | `GET /rag/knowledge-bases`、`POST /rag/v3/chat`（SSE）、`GET /rag/v3/resume`、`POST /rag/v3/stop` | 需登录；SSE 异步阶段放行 |
 | 会话与附件 | `ConversationController` | `GET/POST /conversations`、`GET .../messages`、`PUT/DELETE /conversations/{conversationId}` | 需登录 |
 | 会话与附件 | `ChatAttachmentController` | `POST /chat/attachments`、`DELETE /chat/attachments/{id}`、`GET /chat/attachments/{id}/extraction` | 需登录 |
 | 溯源与反馈 | `DocumentSourceController` | `GET /sources/docs/{id}/pages/{page}` | 需登录 |
-| 消息历史反馈 | `ConversationController`、`DashboardController` | 会话与仪表盘查询返回已保存的历史投票 | 需登录 |
+| 消息历史反馈 | `ConversationController`、`DashboardController` | 会话与仪表盘查询返回已保存的历史投票 | 本人会话或管理员仪表盘 |
 | 受控资源 | `ResourceController` | `GET /resources/{handle}/content` | 登录后按归属校验 |
-| 运维控制台 | `DashboardController` | `GET /admin/dashboard/{overview,performance,feedback,trends}` | 需登录 |
+| 运维控制台 | `DashboardController` | `GET /admin/dashboard/{overview,performance,feedback,trends}` | 管理员 |
+| 运维控制台 | `SettingsController` | `GET/PUT /admin/system/settings`、`POST .../discard`、`POST .../apply` | 管理员，应用配置需要托管启动 |
 | 运维控制台 | `SystemRuntimeController` | `GET /admin/system`、`GET /admin/system/health`、`GET /health/live` | `/admin/system*` 需 `admin` 角色；`/health/live` 放行 |
-| 审计与设置 | `BizChangeLogController` | `GET /biz-change-logs`、`GET /biz-change-logs/{id}`、`GET .../policy`、`GET .../export` | 需登录 |
-| 审计与设置 | `ConsoleSettingsController` | `GET /rag/settings` | 需登录 |
+| 审计与设置 | `BizChangeLogController` | `GET /biz-change-logs`、`GET /biz-change-logs/{id}`、`GET .../policy`、`GET .../export` | 管理员 |
+| 审计与设置 | `ConsoleSettingsController` | `GET /rag/settings` | 管理员 |
 | 头像 | `AvatarController` | `POST /user/avatar`、`DELETE /user/avatar` | 需登录 |
-| 术语与反馈学习 | `QueryTermMappingController` | `GET/POST /mappings`、`PUT/DELETE /mappings/{id}` | 需登录 |
-| 术语与反馈学习 | `RetrievalFeedbackController` | `POST /rag/retrieval-feedback/{kb}/{learn,proposals,replay}`、`POST .../proposals/{id}/embedding`、`PUT .../proposals/{id}` | 需登录 |
-| Trace 追踪 | `RagTraceController` | `GET /rag/traces/runs`、`GET /rag/traces/runs/{traceId}`、`GET /rag/traces/runs/{traceId}/nodes` | 需登录 |
+| 术语与反馈学习 | `QueryTermMappingController` | `GET/POST /mappings`、`PUT/DELETE /mappings/{id}` | 管理员 |
+| 术语与反馈学习 | `RetrievalFeedbackController` | `POST /rag/retrieval-feedback/{kb}/{learn,proposals,replay}`、`POST .../proposals/{id}/embedding`、`PUT .../proposals/{id}` | 管理员 |
+| Trace 追踪 | `RagTraceController` | `GET /rag/traces/runs`、`GET /rag/traces/runs/{traceId}`、`GET /rag/traces/runs/{traceId}/nodes` | 管理员 |
 
 ## 模型与存储抽象层（documind-L1-repository）
 
@@ -112,7 +113,7 @@ HTTP 请求进入业务 Controller 前，依次经过上传限流过滤器与认
 
 全后端数据访问统一通过 jOOQ `DSLContext` 与 Flyway 迁移生成的强类型 Schema（`com.documind.jooq.Tables`）完成：
 
-- **Schema 生成与绑定**：`documind-L0-foundation` 提供 `-Pjooq-codegen` Maven Profile，基于 `documind-L4-app/src/main/resources/db/migration/`（`V1`–`V22`）生成强类型表与记录定义；
+- **Schema 生成与绑定**：`documind-L0-foundation` 提供 `-Pjooq-codegen` Maven Profile，基于 `documind-L4-app/src/main/resources/db/migration/` 生成强类型表与记录定义；
 - **全局方言与 Schema 策略**：`JooqConfig` 固定 `SQLDialect.POSTGRES` 并开启 `Settings().withRenderSchema(false)`，由 PostgreSQL `search_path` 决定目标 Schema，适配多 Schema 隔离测试；
 - **PostgreSQL 扩展适配**：`JooqPgSupport` 封装了 `JSONB`、`TIMESTAMPTZ`、`vector` 类型转换、`<=>` 余弦距离及 ParadeDB `@@@` BM25 检索条件；
 - **统一分页模型**：`com.documind.foundation.database.PageResult<T>` 承载分页结果（`records`、`total`、`size`、`current`、`pages`），并提供 `.map(...)` 转换方法；
@@ -120,7 +121,7 @@ HTTP 请求进入业务 Controller 前，依次经过上传限流过滤器与认
 
 ## 领域模型与核心表总览
 
-数据库表结构由 `documind-L4-app/src/main/resources/db/migration/` 下的 `V1`–`V22` 脚本演进维护，核心实体关系如下：
+建库和升级都以 [Flyway 迁移](../../backend/documind-L4-app/src/main/resources/db/migration/)为准。`V1` 仅定义基线，后续迁移包含[问答 ID 号段序列](../../backend/documind-L4-app/src/main/resources/db/migration/V23__rag_id_blocks.sql)和[两张向量表的维度调整](../../backend/documind-L4-app/src/main/resources/db/migration/V24__bge_m3_vector_dimensions.sql)。排查表结构差异时，先核对目标库的 `flyway_schema_history`，再查对应的迁移文件。
 
 ```mermaid
 erDiagram
@@ -163,8 +164,8 @@ erDiagram
 
 系统记录两类可观测数据：
 
-1. **业务操作审计**：借助 `bizlog-sdk` 与 `BizChangeLogRecordService`，通过注解切面自动捕获知识库、文档、数据源、系统设置等变更操作，持久化到 `t_biz_change_log`，并由 `AuditRetentionJob` 定期归档清理。
-2. **RAG 全链路追踪**：每次问答在 `RagChatService` 内创建一个 `RagTraceRecorder.TraceSession`，按阶段记录 `HISTORY`、`REWRITE`、`RETRIEVAL`、`PROMPT`、`LLM_PROVIDER` 的输入参数、耗时和候选召回诊断（`RetrievalDiagnostics`），落库到 `t_rag_trace_run` 和 `t_rag_trace_node`，供控制台按 Run ID 回放排查。
+1. **业务操作审计**　`bizlog-sdk` 捕获带注解的变更操作。有活动事务且已开启事务同步时，[审计服务](../../backend/documind-L1-repository/src/main/java/com/documind/repository/audit/service/impl/BizChangeLogRecordService.java)等待事务结束，再用独立事务写入 `t_biz_change_log`。业务回滚时将记录标记为失败，清除变更后快照和差异。`AuditRetentionJob` 启用后分批删除超过保留期的记录。
+2. **RAG 全链路追踪**：每次问答在 `RagChatService` 内创建一个 `RagTraceRecorder.TraceSession`，按阶段记录 `HISTORY`、`REWRITE`、`RETRIEVAL`、`PROMPT`、`LLM_PROVIDER` 的输入参数、耗时和候选召回诊断（`RetrievalDiagnostics`），落库到 `t_rag_trace_run` 和 `t_rag_trace_node`，供控制台按任务或链路 ID 查阅历史。管理端检索回放另按当前配置重跑。
 
 ---
 

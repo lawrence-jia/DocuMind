@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'">
+<title>DM200 · 逐题复核</title>
+<style>
+*{box-sizing:border-box} body{margin:auto;padding:28px clamp(14px,4vw,68px) 50px;max-width:1680px;font:15px/1.6 system-ui,sans-serif;background:#f5f6f4;color:#162d32}
+nav,.bar{display:flex;align-items:center;gap:10px;flex-wrap:wrap}nav{justify-content:space-between;border-bottom:1px solid #ced9d6;padding-bottom:18px}
+button,select{font:inherit;color:inherit;border:1px solid #c8d1ce;background:white;border-radius:7px;padding:6px 12px;cursor:pointer}button:disabled{opacity:.35}
+h1,h2,h3,p{margin:0}h1{font-size:21px;letter-spacing:.03em}h2{font-size:clamp(17px,2vw,23px);margin:7px 0 10px;font-weight:580;line-height:1.45}h3{font-size:17px}
+small,#meta{color:#596a70}small{font-size:13px}#meta{letter-spacing:.03em;margin-top:21px}
+#cards{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:15px;margin-top:20px}
+article{background:#fff;border:1px solid #dae0dd;padding:18px;border-radius:10px;overflow-wrap:anywhere}article>header{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap}
+#gold, .answer, .evidence{white-space:pre-wrap;overflow-wrap:anywhere;max-height:48vh;overflow:auto}
+#gold{max-height:24vh;margin:5px 0 10px}.grade{margin:12px 0 5px;font-size:14px;color:#49606a}.reason{background:#f1f5f4;padding:10px;border-radius:6px;font-size:14px;margin:9px 0 15px}
+.result{color:#965127;background:#fff1db;font-size:13px;padding:2px 7px;border-radius:5px}.good{color:#116c5a;background:#dbf2e8}
+summary{cursor:pointer;color:#265e65}article details{border-top:1px solid #e1e5e3;margin-top:12px;padding-top:10px}.evidence{font-size:14px;color:#3d4d51}footer{color:#52616a;font-size:13px;margin-top:18px}
+@media(max-width:950px){#cards{grid-template-columns:1fr}.answer{max-height:none}}
+</style>
+<nav><h1>DM200 · 逐题复核</h1><div class="bar">
+<select aria-label="选择分组" id="filter"><option value="all">全部题目</option><option value="single">单证据</option><option value="multi">多证据</option><option value="null">无答案</option><option value="diff">有据正确判定不同</option><option value="mixed">裁判不同</option><option value="flag">引用告警</option></select>
+<button id="prev">上一题</button><select aria-label="选择题号" id="picker"></select><button id="next">下一题</button></div></nav>
+<div id="meta"></div><h2 id="question"></h2><details open><summary>参考答案</summary><div id="gold"></div></details>
+<section id="cards"></section>
+<footer>“有据正确”要求答案完整正确且关键结论均有证据支持。无答案题单列回答方式。展开证据可核对裁判标注的片段，带“还原”字样的内容来自原知识库。每题只采纳一次判分。</footer>
+<script type="application/json" id="data">__DATA__</script>
+<script>
+const $=id=>document.getElementById(id), questions=JSON.parse($('data').textContent);
+function add(p,tag,text,cls=''){const n=document.createElement(tag);n.className=cls;n.textContent=text;p.append(n);return n}
+function draw(){
+ const picker=$('picker'), q=questions[picker.value], cards=$('cards');cards.replaceChildren();
+ $('prev').disabled=picker.selectedIndex<=0;$('next').disabled=picker.selectedIndex>=picker.length-1;
+ $('question').textContent=q?q.question:'本组没有题目';$('gold').textContent=q?q.reference:'';
+ $('meta').textContent=q?'Q'+picker.value+'　/　'+q.source+'　·　'+q.kind+'　·　'+(picker.selectedIndex+1)+' / '+picker.length:'';if(!q)return;
+ const label={full:'完整',partial:'部分',wrong:'未答对',none:'无',na:'不适用',assert:'直接回答',abstain:'拒答',disclosed:'披露补充'};
+ for(const r of q.rows){
+   const c=add(cards,'article',''), h=add(c,'header','');
+   add(h,'h3',r.name);
+   add(h,'span',q.group==='null'?label[r.mode]:r.grounded?'有据正确':'未达标','result'+(r.grounded||r.mode==='abstain'&&q.group==='null'?' good':''));
+   add(c,'small',r.judge+'　·　'+r.total_s.toFixed(1)+' 秒　·　'+r.blocks+' 条证据');
+   add(c,'div','正确性 '+label[r.correct]+'　支持度 '+label[r.support]+(r.bad_citation?'　引用待核对':''),'grade');
+   add(c,'div',r.reason,'reason');add(c,'div',r.answer,'answer');
+   for(const e of r.refs){const d=add(c,'details','');add(d,'summary','证据 '+e.index+' · '+e.doc+(e.restored?' · 还原':''));add(d,'div',e.text,'evidence')}
+ }
+}
+function filter(){
+ const p=$('picker'),old=p.value,f=$('filter').value;p.replaceChildren();
+ for(const [id,q] of Object.entries(questions)){
+ const mixed=k=>new Set(q.rows.map(v=>v[k])).size>1;
+ if(f==='all'||f===q.group||f==='diff'&&mixed('grounded')||f==='mixed'&&mixed('judge')||f==='flag'&&q.rows.some(v=>v.bad_citation))
+ p.add(new Option('Q'+id,id))}
+ if([...p.options].find(o=>o.value===old))p.value=old;draw()
+}
+$('prev').onclick=()=>{$('picker').selectedIndex--;draw()};$('next').onclick=()=>{$('picker').selectedIndex++;draw()};
+$('picker').onchange=draw;$('filter').onchange=filter;filter();
+</script></html>

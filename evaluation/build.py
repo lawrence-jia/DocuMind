@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build one local DocuMind benchmark from the existing evaluation archive."""
+"""Build one local DocuMind benchmark from its frozen local source files."""
 import argparse
 import csv
 import hashlib
@@ -11,7 +11,7 @@ from collections import Counter
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-ARCHIVE = HERE.parents[1] / "方案评估/检索评估/datasets"
+ARCHIVE = HERE / "data/sources"
 SOURCES = {
     "enterprise": ("06_enterprise_rag_100", 10000),
     "crud": ("04_crud_rag_zh_200", 2000),

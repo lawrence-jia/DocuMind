@@ -70,6 +70,13 @@ flowchart TD
 - **解析资产与缓存**：解析提取出的内嵌图片由 `ResourceCatalog` 写入 `documind-resources` 独立私有桶并替换为 `resource://<22位句柄>` 引用；解析全文、页码/源码索引持久化到 `t_knowledge_document_extraction`，处理任务可复用仍匹配的解析缓存；
 - **超时与隔离**：解析调用在有界线程池中执行，受任务截止时间约束，避免单份异常大文件拖垮整个消费线程池。
 
+### 附件归属与资源回收
+
+知识库中的图片和聊天附件都通过 [ResourceCatalog](../../backend/documind-L1-repository/src/main/java/com/documind/repository/resource/ResourceCatalog.java) 管理。`t_stored_resource` 记录物理对象，`t_resource_binding` 记录谁仍在使用它。排查某张图片为什么还占空间时，按句柄查绑定和到期时间。
+
+- 发送消息时，[ChatAttachmentService](../../backend/documind-L3-rag/src/main/java/com/documind/rag/attachment/ChatAttachmentService.java) 按 ID 排序加锁，核对所有者、就绪状态、有效期和发送记录，再按用户选择的顺序绑定。一次最多发送 5 个不同附件，聊天图片总计最多 20 MB。发送后图片解除临时到期限制，文档保留到期时间。
+- 资源超过宽限期后，清理任务锁定目录记录并复查有效绑定数。无人引用才标记为 `deleting`，在事务外删除对象。删除失败保留该状态，后续任务可以重试。
+
 ## 块感知父子分块
 
 分块由 `documind-L1-doc` 中的 `DocumentChunkingService` 封装，由 `AdaptiveSplitter` 调用 `WeKnoraSplitter` 执行结构分块。入库任务和 `/chunk-preview` 共用同一个 Spring Bean 解析配置、生成切片。
@@ -116,6 +123,16 @@ flowchart TD
 
 - **上下文与源码定位**：`KnowledgeDocumentServiceImpl.prepareChunks()` 借助 `SourceIndex` 为每个父子分块计算精确的 `start_offset`、`end_offset` 与 `source_locators`（页码/段落锚点），同时写入 `context_header`（合并父子标题路径）与 `context_body`，并串联相邻块的前后指针（`pre_chunk_id` / `next_chunk_id`）。
 
+### 验证切分边界
+
+[固定样本](../../backend/documind-L1-doc/src/test/resources/chunking/weknora-parity.json)来自 WeKnora 的 Go 分块器，参考提交为 `cbdcebabf48c5ee2d6868b370326aa8341703f62`。[对照测试](../../backend/documind-L1-doc/src/test/java/com/documind/doc/chunk/blockaware/WeKnoraParityTest.java)读取 133 组输入及预期结果，日常运行只需要 Java 和 Maven。在仓库根目录执行以下命令。
+
+```sh
+mvn -f backend/pom.xml test -pl documind-L1-doc -am -Dtest=WeKnoraParityTest -Dsurefire.failIfNoSpecifiedTests=false
+```
+
+修改分块器时，重点检查跨块表头、长代码段、中英文混排、重叠边界和父子块的原文偏移。只有更新参考实现时才需要用 [Go 样本生成脚本](../../scripts/generate-weknora-chunk-fixtures.py)重新生成对照数据。这个测试的覆盖范围止于切分行为，端到端效果另见 [DM200](../../evaluation/README.md)。
+
 ## 分窗向量化与蓝绿发布
 
 `KnowledgeDocumentIndexWriter` 负责将切片写入 `t_knowledge_chunk` 与 `t_knowledge_vector`，核心目标是**低内存占用、可复用、零脏读**：
@@ -126,7 +143,8 @@ sequenceDiagram
     participant PG as PostgreSQL (chunks & vectors)
     participant EMB as ChunkEmbeddingService
 
-    W->>PG: 1. 查询同 doc 旧版本向量 (previousVectorSources)
+    W->>PG: stageChunks 暂存未发布切片并预留配额
+    W->>PG: 查询同文档旧版本向量 (previousVectorSources)
     loop 每 200 个切片一个窗口 (INDEX_WINDOW_SIZE=200)
         W->>W: 计算 embedding_input_sha256
         alt 命中同模型签名旧向量
@@ -135,15 +153,14 @@ sequenceDiagram
             W->>EMB: 事务外批量调用 Embedding 模型
             W->>PG: 写入 t_knowledge_vector
         end
-        W->>PG: stageChunks (t_knowledge_chunk, published=false)<br/>+ 记录 t_document_index_allocation 配额
     end
-    W->>PG: 2. 单事务蓝绿发布: 新版 published=true, 旧版 published=false<br/>更新 published_parse_version 与 chunk_count
+    W->>PG: 同一事务发布新版本并更新 published_parse_version 与 chunk_count<br/>删除上次发布的分块及向量
 ```
 
 - **仅对可检索子块建向量**：`parent_text` 父块只存文本用于检索命中后的上下文展开，不写入 `t_knowledge_vector`，减少向量存储膨胀与检索噪声。
 - **200 块分窗（`INDEX_WINDOW_SIZE = 200`）**：将大文档切分为每批 200 个分块的窗口依次处理，且 Embedding HTTP 调用全部在数据库事务之外执行，避免长事务占用 HikariCP 连接。
 - **SHA-256 向量复用**：为每个切片计算 `embedding_input_sha256`，并校验知识库 `embedding_model_signature` 一致；若文档仅做局部修改或重跑分块，未变化的切片直接通过 `copyVectors` 复用已有向量。
-- **蓝绿隔离与超时兜底**：写入期间所有新切片标记为 `published = false`，检索查询严格过滤 `published = true`，线上问答不受影响；全部窗口落库后在单事务内原子切换版本并释放旧版配额。若任务中途失败或超时，`recoverStaged()` 定时任务会清理未发布的 `published = false` 候选切片。
+- **蓝绿隔离与超时兜底**：写入期间所有新切片标记为 `published = false`，检索查询严格过滤 `published = true`，线上问答不受影响；全部窗口落库后在单事务内原子切换版本并释放旧版配额。处理异常时回滚暂存版本，巡检通过 `recoverStaged()` 回收遗留数据。200 是写入窗口大小，本机模型请求另受每批 64 条和 64,000 字符的限制。
 
 ## 图片增强与后处理扇出
 

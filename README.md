@@ -14,7 +14,7 @@ DocuMind 是独立的知识库检索与问答系统。Java 后端负责文档入
 
 ## 本地启动
 
-从项目根目录运行，统一复用 `documind-bench1000` 环境。PostgreSQL 使用 `127.0.0.1:5433/documind_bench1000`。启动器只启动已有容器，缺少数据卷时停止。配置、构建、端口与备份见[部署说明](deploy/README.md)。
+本机已按部署说明完成构建后，从项目根目录运行，复用 `documind-bench1000` 环境。PostgreSQL 使用 `127.0.0.1:5433/documind_bench1000`。启动器只启动已有容器，缺少数据卷时停止。配置、构建、端口与备份见[部署说明](deploy/README.md)。
 
 ```bash
 ./deploy/manage.py start
@@ -27,8 +27,12 @@ DocuMind 是独立的知识库检索与问答系统。Java 后端负责文档入
 
 本地配置与密钥不提交到仓库。升级后端前备份数据库并检查迁移脚本。解析服务的构建和第三方组件见 [DocReader 说明](backend/docreader/README.md)。
 
-## 文档与产物维护
+## 验证与维护
 
-文档只保留当前规则、架构和可执行操作说明；不堆积一次性迁移记录。常规备份统一使用 `scripts/backup.py` 写入私有 `.backups/`，不散落到 `docker/postgres/`。开发与维护中勿删除业务数据卷或其他项目资源。
+[文档目录](docs/README.md)按开发任务组织。[开发复盘](docs/DocuMind开发复盘.md)记录关键故障、改进和验证结果。
 
-Flyway 已应用版本及数据库全量脚本 `docs/database/schema_pg.sql` 必须保留，不属于可删除的中间产物。
+- [架构总览](docs/02-architecture/01-overview.md)涵盖后端分层、文档发布、检索与异步任务。每轮检索冻结一份证据快照，充分性判断、工具决策和回答共用同一轮的证据。可通过 `snapshotId` 核对实际送出的引用。
+- [DM200 测评](evaluation/README.md)使用 200 道固定题。`55c679f` 在 180 道可回答题上的 Recall@5 为 84.95%，有据正确率为 148/180，其中企业题 73/80。20 道无答案题单独检查。原始语料、回答、链路和判分只在本机留存。
+- [并发与故障验证](docs/优化.md)使用隔离的双 JVM 和本地模型替身，覆盖幂等、接管、取消、过载与节点退出。真实模型时延见 DM200 记录。
+
+数据库结构由 [Flyway 迁移目录](backend/documind-L4-app/src/main/resources/db/migration)维护。保留已应用的脚本，结构变更新增迁移。`scripts/backup.py` 默认将本地备份写入私有 `.backups/bench1000/`。备份、数据卷与部署密钥独立于构建产物。

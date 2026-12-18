@@ -1,6 +1,6 @@
 # DocuMind DocReader（builtin 引擎）
 
-Python 复杂文档解析服务，源码与 Java 主服务同仓库，独立构建 Docker 镜像。复用的 WeKnora 组件位于 `vendor/`，版本与许可证见 `vendor/NOTICE.md`。该服务只执行 builtin，Java 注册中心另外管理 simple、enhanced。
+Python 复杂文档解析服务，源码与 Java 主服务同仓库，独立构建 Docker 镜像。复用的 WeKnora 组件位于 `vendor/`，版本与许可证见[组件说明](vendor/NOTICE.md)。该服务只执行 builtin，Java 注册中心另外管理 simple、enhanced。
 
 ## 本机统一启动
 
@@ -8,32 +8,26 @@ DocuMind 的本地部署由 `./deploy/manage.py start` 管理，使用 `backend/
 
 ## 独立容器启动
 
-从仓库根目录运行：
+先在当前终端设置 `DOCREADER_API_KEY`，再从仓库根目录启动独立容器。
 
 ```bash
 docker compose -f docker/docreader/docker-compose.yml up -d --build
 ```
 
-这会从当前源码构建 `documind/docreader:3`。容器包含 Python、LibreOffice、Tesseract、中文/英文字库；以非 root 用户运行。镜像发布时由 CI 构建并推送私有仓库，生产部署拉取固定版本。
+该命令从当前源码构建 `documind/docreader:3`。容器包含 LibreOffice、Tesseract 和中英文字库，端口只映射至宿主机回环地址。
 
-独立部署时，容器和 Java 客户端使用相同的 `DOCREADER_API_KEY`。使用后端开发配置时在 `backend/.env.local` 设置以下变量。
+Python 服务从 `DOCREADER_API_KEY` 读取密钥。独立启动的 Java 服务通过 Spring Boot 环境变量指定同一密钥和地址，见 [Java 变量模板](../.env.example)。本机统一启动由 `deploy/` 自动配置两端。
 
-```dotenv
-DOCREADER_ADDR=127.0.0.1:50051
-DOCREADER_API_KEY=<替换为两端共用的随机值>
-DOCREADER_TIMEOUT_SECONDS=300
-DOCREADER_REVISION=3
+```bash
+export RAG_DOCUMENT_PARSING_ADDRESS=127.0.0.1:50051
+export RAG_DOCUMENT_PARSING_APIKEY="$DOCREADER_API_KEY"
 ```
 
-Java 也运行在容器内时，加入同一个 `documind-internal` Docker 网络，地址使用 `docreader:50051`。端口默认只映射到宿主机回环地址，供本机开发使用；内网服务通信不需要公开端口。企业可将镜像部署为独立 Kubernetes Deployment，通过内部 Service 配置地址。
-
-默认启用 gRPC 鉴权，未提供密钥时会拒绝解析请求。`DOCREADER_TLS=true` 用于连接已有 TLS 网关的 gRPC 地址；本镜像默认提供内部明文 gRPC。更换解析镜像/模型时更新 `DOCREADER_REVISION`，使旧提取缓存失效。
-
-首次部署重构版本，后端通过既有 Flyway 流程执行至 V6：V4 将历史 tika/markitdown 选择迁移到 auto/builtin，V5 引入资源目录，V6 补齐块级来源与切块后图片任务；不会在运行中回退到旧解析器。未启用 builtin 时 simple 仍可独立处理文本。
+Java 也在 `documind-internal` 网络内运行时，地址使用 `docreader:50051`。本镜像提供内部明文 gRPC，连接已有 TLS 网关时设置 `RAG_DOCUMENT_PARSING_TLS=true`。解析结果格式改变时同步更新 `rag.document.parsing.builtin-revision`，使旧提取缓存失效。
 
 ## 协议与处理边界
 
-协议唯一来源为 `proto/docreader.proto`。Java Maven 构建从它生成客户端；Python 生成文件保存在同目录。
+协议定义保存在 [docreader.proto](proto/docreader.proto)。Java Maven 构建从它生成客户端，Python 生成文件保存在同目录。
 
 - `ListEngines`：返回当前环境可用格式、OCR 与语言。
 - `ReadUpload`：首帧为文件描述与选项，其后为不超过 256 KiB 的文件分片；Java 当前使用 64 KiB。Python 临时落盘后解析，返回一个正文/定位头和逐个图片帧。
@@ -57,12 +51,11 @@ PDF 按页判断原生文本/扫描件，原生页保留文字，扫描页渲染
 
 ```bash
 cd backend/docreader
-uv sync
-uv run python grpc_server.py
+uv sync --frozen
 uv run pytest -q
 ```
 
-修改 proto 后重新生成 Python 客户端：
+修改 proto 后，在同一目录重新生成 Python 客户端。
 
 ```bash
 uv run python -m grpc_tools.protoc -I proto --python_out=proto --grpc_python_out=proto proto/docreader.proto
@@ -72,4 +65,4 @@ uv run python -m grpc_tools.protoc -I proto --python_out=proto --grpc_python_out
 
 默认预算：文件 50 MiB、PDF 500 页、图片总量 64 MiB、正文 200 万字符、两个解析工作进程。OCR 需要 Tesseract 的相应语言包；容器默认包含 `chi_sim+eng`。
 
-知识库 PDF 默认在切块后通过独立任务执行图片 OCR，解析时仍保留扫描页图及页码；聊天临时附件保持即时识字。DocReader 3 提供实测 OCR 行框和指定 PDF 单页渲染，供 Web 原件高亮使用。部署步骤与模型选项见 [流水线补齐](../../docs/research/WEKNORA_PIPELINE_COMPLETION.md)。
+本机 `rag.document.multimodal.enabled=false`，内置引擎在解析阶段处理扫描页。开启图片增强后，知识库可将 PDF 图片 OCR 推迟到切块后的独立任务，聊天附件仍在解析时识别。流程见[文档入库](../../docs/02-architecture/03-document-pipeline.md)。

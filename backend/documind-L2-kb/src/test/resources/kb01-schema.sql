@@ -1,5 +1,5 @@
 -- 由知识库定向集成测试在随机 kb01_* / kb1011_* schema 中加载，不用于部署。
--- 基于 docs/database/schema_pg.sql 提取知识库所需的八张表；保留真实主键、非空约束和逻辑删除字段。
+-- 从历史 PostgreSQL 结构快照提取知识库测试所需的八张表，保留主键、非空约束和逻辑删除字段。部署结构以 L4 的 Flyway 迁移为准。
 -- 模型替身返回 3 维向量，所以只将测试表 embedding 改为 vector(3)，生产 schema 为 1024 维。
 -- 故障注入的 CHECK 约束及 DELETE 触发器由测试 setup() 添加，不写入业务 schema。
 -- 不添加专门的 chunk_index 唯一约束，以验证 Service 文档行锁本身对人工并发分配序号的保护。

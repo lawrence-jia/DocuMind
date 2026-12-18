@@ -22,7 +22,7 @@ Compose 不指定应用数据库名；**仅全新环境且目标库不存在时*
 docker exec documind-postgres createdb -U postgres documind
 ```
 
-镜像提供 pgvector 扩展文件；每个数据库仍须启用 `vector`。业务结构由应用 Flyway 管理，不使用 JPA / Hibernate 自动建表或 `create-drop`。全新库可通过 `docs/database/schema_pg.sql` 初始化。已有数据库升级遵循 Flyway 版本化迁移。
+镜像提供 pgvector 扩展文件；每个数据库仍须启用 `vector`。业务结构由应用 Flyway 管理，不使用 JPA / Hibernate 自动建表或 `create-drop`。空库和已纳入版本管理的数据库都由应用执行 [Flyway 迁移](../../backend/documind-L4-app/src/main/resources/db/migration)。
 
 ## 停止与持久化
 
@@ -42,4 +42,4 @@ docker compose -f docker/postgres/docker-compose.yml stop
 python3 -I scripts/backup.py --config docker/backup/config.example.json backup
 ```
 
-工具校验 pg_dump 归档并记录 manifest；在线备份只包含数据库，不包含对象文件。恢复默认写入新的隔离目标，拒绝静默覆盖业务库。全量 DDL 结构见 [schema_pg.sql](../../docs/database/schema_pg.sql)。
+工具校验 pg_dump 归档并记录 manifest；在线备份只包含数据库，不包含对象文件。恢复默认写入新的隔离目标，拒绝静默覆盖业务库。

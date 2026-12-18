@@ -209,3 +209,7 @@ __pycache__/
 /deploy/.env
 /deploy/run/
 /deploy/private/
+
+# Local links to evaluation data and personal copies of papers
+/docs/历史评测/本机资料.md
+/docs/历史评测/参考论文/
