@@ -1,0 +1,8 @@
+{
+  "questions": 200,
+  "passages": 24265,
+  "parts": 47,
+  "qrels": 357,
+  "dataset_sha256": "68512b6b78303ef04f1cff5da68c0bb2328a81cb82df402b80ec91384c3523f1",
+  "corpus_sha256": "d35184d89c4584d046c955369f12052ef2ab8be4c9c608d6e2449c39a1937c84"
+}
