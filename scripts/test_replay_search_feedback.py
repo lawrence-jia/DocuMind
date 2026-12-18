@@ -39,6 +39,24 @@ def make_replay_response(
 
 
 class ReplaySearchFeedbackTest(unittest.TestCase):
+    def test_multiround_replay_tracks_final_selection_and_all_channel_batches(self):
+        old = {"docId": "x", "chunkId": "c1", "matched": [], "context": []}
+        new = {"docId": "y", "chunkId": "c2", "matched": [], "context": []}
+        result = make_replay_response(fused=[old], collapsed=[old], selected=[old])
+        result["versions"] = {("x", "c1", 1), ("y", "c2", 1)}
+        stages = result["stages"]
+        stages.update({"fused/2": [old], "followUp/kb1/feedback/2": [new],
+                       "followUp/fused/2": [new], "followUp/collapsed/2": [new],
+                       "followUp/selected/1": [old], "followUp/selected": [new]})
+        groups = [[{"docId": "y", "chunkId": "c2", "version": 1, "quote": "fact"}]]
+        self.assertEqual(MOD.stage_items(stages, "kb1/feedback"), [new])
+        self.assertEqual(MOD.stage_of_loss(result, groups), "prompt")
+        self.assertEqual(MOD.qrels_metrics(result, {"y": 1}),
+                         {"ndcg10": 1.0, "recall30": 1.0, "hit5": 0.0})
+        stages["followUp/selected"] = []
+        self.assertEqual(MOD.stage_of_loss(result, groups), "selection")
+        self.assertEqual(MOD.qrels_metrics(result, {"x": 1})["ndcg10"], 0.0)
+
     def test_qrels_metrics_dedup_and_doc_map(self):
         doc_map = {"dm-doc-1": "ext-1", "dm-doc-2": "ext-2", "dm-doc-3": "ext-3"}
         items = [

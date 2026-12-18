@@ -110,13 +110,14 @@ public class RagRetrievalService {
             List<Kind> kinds,
             String draft,
             RetrievalDiagnostics diagnostics,
-            OffsetDateTime asOf) {
-        var channels = recall.fetch(scope, questions, recallTopK, q -> collectLexicalExpansions(scope, q));
+            OffsetDateTime asOf, boolean quick) {
+        var channels = recall.fetch(scope, questions, recallTopK, q -> collectLexicalExpansions(scope, q), quick);
+        if (diagnostics != null && recall.degraded()) diagnostics.degraded();
         var perQuery = new ArrayList<List<ScoredEvidence>>();
         for (int i = 0; i < questions.size(); i++) {
             checkCancelled(cancelled);
             perQuery.add(fuseQuery(scope, questions.get(i), recallTopK, cancelled, channels.get(i),
-                    kinds, draft, diagnostics, asOf));
+                    kinds, draft, diagnostics, asOf, quick));
         }
         return perQuery.size() == 1 ? perQuery.get(0) : interleaveUnique(perQuery, 600);
     }
@@ -162,7 +163,7 @@ public class RagRetrievalService {
     private List<ScoredEvidence> fuseQuery(
             KnowledgeBaseCatalog.Scope scope, String question, int recallTopK,
             BooleanSupplier cancelled, ParallelRecall.Channels channelsForQuery, List<Kind> kinds,
-            String draft, RetrievalDiagnostics diagnostics, OffsetDateTime asOf) {
+            String draft, RetrievalDiagnostics diagnostics, OffsetDateTime asOf, boolean quick) {
         var bestVector = new HashMap<String, KnowledgeVectorSearchService.Hit>();
         var bestKeyword = new HashMap<String, KnowledgeVectorSearchService.Hit>();
         var bestEntity = new HashMap<String, KnowledgeVectorSearchService.Hit>();
@@ -175,7 +176,7 @@ public class RagRetrievalService {
         for (var hit : channelsForQuery.entity())
             bestEntity.merge(hit.chunkId(), hit, (a, b) -> score(a) >= score(b) ? a : b);
 
-        if (scope.keywordEnabled() && properties.isQueryExpansionEnabled() && bestKeyword.size() < properties.getTopK()) {
+        if (!quick && scope.keywordEnabled() && properties.isQueryExpansionEnabled() && bestKeyword.size() < properties.getTopK()) {
             int depth = Math.min(200, Math.max(recallTopK, properties.getTopK()) * 2);
             var variants = new HashSet<String>();
             for (String variant : WeKnoraQueryExpander.expand(question)) {
@@ -206,12 +207,12 @@ public class RagRetrievalService {
             diagnostics.compare(vectors, channels.get(1).items());
             diagnostics.record(scope.id() + "/vector", vectors);
             diagnostics.record(scope.id() + "/keyword", channels.get(1).items());
-            diagnostics.record(scope.id() + "/entity", channels.get(2).items());
+            if (!quick) diagnostics.record(scope.id() + "/entity", channels.get(2).items());
         }
         if (scope.keywordEnabled() && !kinds.isEmpty()) {
             var best = new LinkedHashMap<String, KnowledgeVectorSearchService.Hit>();
             checkCancelled(cancelled);
-            for (var hit : feedback.search(scope.id(), question, kinds, draft, recallTopK, asOf)) {
+            for (var hit : limits.database.call(() -> feedback.search(scope.id(), question, kinds, draft, recallTopK, asOf))) {
                 best.merge(slot(hit), hit, (a, b) -> score(a) >= score(b) ? a : b);
             }
             var hits = byScore(best).stream().limit(recallTopK).toList();
@@ -239,8 +240,8 @@ public class RagRetrievalService {
             var intervals = new LinkedHashMap<String, KnowledgeVectorSearchService.Hit>();
             checkCancelled(cancelled);
             float[] vector = channelsForQuery.vector();
-            for (var hit : feedback.searchIntervals(scope.id(), scope.embeddingModel(), vector,
-                    properties.getMaxDistance(), draft, recallTopK, asOf)) {
+            for (var hit : limits.database.call(() -> feedback.searchIntervals(scope.id(), scope.embeddingModel(), vector,
+                    properties.getMaxDistance(), draft, recallTopK, asOf))) {
                 intervals.merge(slot(hit), hit, (a, b) -> score(a) >= score(b) ? a : b);
             }
             var hits = byScore(intervals).stream().limit(recallTopK).toList();
@@ -303,18 +304,20 @@ public class RagRetrievalService {
         List<ScoredEvidence> filteredCandidates = candidates;
         if (isFollowUp && excludePrior) {
             var priorKeys = new HashSet<EvidenceKey>(previousEvidence.size());
+            var seeds = new HashSet<String>();
             for (var prior : previousEvidence) {
                 priorKeys.add(EvidenceKey.of(prior.evidence()));
+                var hit = ((RagEvidence.Vector) prior.evidence()).hit();
+                if (!isFeedback(hit)) hit.matchedChunkIds().forEach(id -> seeds.add(seedSlot(hit, id)));
             }
             var fresh = new ArrayList<ScoredEvidence>(candidates.size());
             for (var candidate : candidates) {
-                if (!priorKeys.contains(EvidenceKey.of(candidate.evidence()))) {
+                if (!priorKeys.contains(EvidenceKey.of(candidate.evidence()))
+                        && !seeds.contains(identity(candidate.evidence()))) {
                     fresh.add(candidate);
                 }
             }
-            if (!fresh.isEmpty()) {
-                filteredCandidates = fresh;
-            }
+            filteredCandidates = fresh;
         }
         int rerankCap = isFollowUp ? properties.getFollowUpMaxRerankCandidates() : properties.getMaxRerankCandidates();
         int cap = Math.min(filteredCandidates.size(), Math.max(rerankCap, resultLimit));
@@ -339,7 +342,7 @@ public class RagRetrievalService {
                                                         c.evidence().content()))
                                 .toList();
                 var jevContext =
-                        previousEvidence.stream()
+                        previousEvidence.stream().limit(5)
                                 .map(
                                         e ->
                                                 new JevDecisionClient.Evidence(
@@ -358,10 +361,10 @@ public class RagRetrievalService {
         if (!usedJev) {
             try {
                 order =
-                        reranker.rank(
-                                combinedQuery,
-                                pool.stream().map(c -> rerankPassage(c.evidence())).toList());
-            } catch (RuntimeException error) {
+                        limits.jev.call(() -> reranker.rank(combinedQuery,
+                                pool.stream().map(c -> rerankPassage(c.evidence())).toList()));
+            } catch (CancellationException cancelledCall) { throw cancelledCall; }
+            catch (RuntimeException error) {
                 log.warn("Rerank 未完成，使用 RRF 候选排序");
             }
         }
@@ -599,50 +602,88 @@ public class RagRetrievalService {
             String draft,
             RetrievalDiagnostics diagnostics,
             OffsetDateTime evaluationAsOf) {
-        return retrieveRouted(targets, cancelled, kinds, draft, diagnostics, evaluationAsOf, List.of(), null);
-    }
-
-    public List<RagEvidence> retrieveRouted(
-            List<Target> targets,
-            BooleanSupplier cancelled,
-            List<Kind> kinds,
-            String draft,
-            RetrievalDiagnostics diagnostics,
-            OffsetDateTime evaluationAsOf,
-            List<RagEvidence> priorEvidence,
-            String gapContext) {
-        OffsetDateTime asOf = evaluationAsOf != null ? evaluationAsOf : OffsetDateTime.now(ZoneOffset.UTC);
-        if (targets.isEmpty() || targets.size() > 6) throw new ClientException("检索范围不合法");
-        var scopes = new LinkedHashMap<String, KnowledgeBaseCatalog.Scope>();
-        for (var target : targets) {
-            if (target.questions().isEmpty()
-                    || target.questions().size() > properties.getMaxSearchQuestions())
-                throw new ClientException("检索问题数量不合法");
-            target.questions().forEach(this::validateQuestion);
-            scopes.computeIfAbsent(target.kbId(), catalog::requireReady);
-        }
-        var recall = new ParallelRecall(embeddings, search, limits, recallExecutor, cancelled, asOf);
-        var pass = retrievePass(targets, scopes, cancelled, kinds, draft, diagnostics, asOf, recall, true, priorEvidence, gapContext);
-        if (pass.retry()) {
-            pass = retrievePass(targets, scopes, cancelled, kinds, draft, diagnostics, asOf, recall, false, priorEvidence, gapContext);
-        }
-        var selected = pass.selected();
-        if (diagnostics != null) {
-            diagnostics.record("selected", selected);
-            try {
-                diagnostics.resolve(feedback);
-            } catch (RuntimeException error) {
-                log.warn("无法读取诊断来源位置", error);
-            }
-        }
+        var session = open(cancelled, kinds, draft, diagnostics, evaluationAsOf);
+        var selected = session.search(targets, false, null, List.of());
+        if (diagnostics != null) diagnostics.record("selected", selected);
+        session.resolve();
         return selected;
     }
 
-    private RetrievalPass retrievePass(
-            List<Target> targets, Map<String, KnowledgeBaseCatalog.Scope> scopes, BooleanSupplier cancelled,
-            List<Kind> kinds, String draft, RetrievalDiagnostics diagnostics, OffsetDateTime asOf,
-            ParallelRecall recall, boolean allowRetry,
-            List<RagEvidence> priorEvidence, String gapContext) {
+    Session open(BooleanSupplier cancelled, List<Kind> kinds, String draft,
+                 RetrievalDiagnostics diagnostics, OffsetDateTime evaluationAsOf) {
+        return new Session(cancelled, kinds, draft, diagnostics,
+                evaluationAsOf == null ? OffsetDateTime.now(ZoneOffset.UTC) : evaluationAsOf);
+    }
+
+    /** One question owns its scope snapshot, query vectors and scores. Never stored in the singleton. */
+    final class Session {
+        final BooleanSupplier cancelled;
+        final List<Kind> kinds;
+        final String draft;
+        final RetrievalDiagnostics diagnostics;
+        final OffsetDateTime asOf;
+        final ParallelRecall recall;
+        final Map<String, KnowledgeBaseCatalog.Scope> scopes = new LinkedHashMap<>();
+        final Map<String, ScoredEvidence> scores = new LinkedHashMap<>();
+        final Set<String> bridges = new LinkedHashSet<>();
+        private List<RagEvidence> prior = List.of();
+
+        Session(BooleanSupplier cancelled, List<Kind> kinds, String draft,
+                RetrievalDiagnostics diagnostics, OffsetDateTime asOf) {
+            this.cancelled = cancelled;
+            this.kinds = kinds;
+            this.draft = draft;
+            this.diagnostics = diagnostics;
+            this.asOf = asOf;
+            this.recall = new ParallelRecall(embeddings, search, limits, recallExecutor, cancelled, asOf);
+        }
+
+        List<RagEvidence> search(List<Target> targets, boolean quick, String gapContext, List<RagEvidence> evidence) {
+            prior = gapContext == null ? List.of() : evidence;
+            checkCancelled(cancelled);
+            if (targets.isEmpty() || targets.size() > 6) throw new ClientException("检索范围不合法");
+            boolean initial = scopes.isEmpty();
+            for (var target : targets) {
+                if (target.questions().isEmpty() || target.questions().size() > properties.getMaxSearchQuestions())
+                    throw new ClientException("检索问题数量不合法");
+                target.questions().forEach(RagRetrievalService.this::validateQuestion);
+                if (initial) scopes.computeIfAbsent(target.kbId(), catalog::requireReady);
+                else if (!scopes.containsKey(target.kbId())) throw new ClientException("不能扩大检索范围");
+            }
+            var pass = retrievePass(targets, this, quick, true, gapContext);
+            if (pass.retry()) pass = retrievePass(targets, this, quick, false, gapContext);
+            return pass.selected();
+        }
+
+        // A handle may refer to an earlier round. Read only known slots and check publication again.
+        List<RagEvidence> current(List<RagEvidence> items) {
+            var known = items.stream().map(e -> scores.get(identity(e))).filter(Objects::nonNull).distinct().toList();
+            return retainCurrent(scopes, known, draft, asOf, cancelled).stream().map(ScoredEvidence::evidence).toList();
+        }
+
+        void resolve() {
+            if (diagnostics == null || !diagnostics.capturing() || feedback == null) return;
+            try {
+                limits.database.call(() -> {
+                    diagnostics.resolve(feedback);
+                    return null;
+                });
+            }
+            catch (CancellationException stopped) { throw stopped; }
+            catch (RuntimeException error) { log.warn("无法读取诊断来源位置", error); }
+        }
+    }
+
+    static String identity(RagEvidence item) {
+        return slot(((RagEvidence.Vector) item).hit());
+    }
+
+    private RetrievalPass retrievePass(List<Target> targets, Session session, boolean quick,
+                                       boolean allowRetry, String gapContext) {
+        var scopes = session.scopes;
+        var cancelled = session.cancelled;
+        var diagnostics = session.diagnostics;
+        var asOf = session.asOf;
         var questions = new LinkedHashSet<String>();
         var channels = new ArrayList<List<RagEvidence>>();
         List<ScoredEvidence> singleKbResult = List.of();
@@ -652,16 +693,17 @@ public class RagRetrievalService {
             int limit = target.topK() <= 0 ? properties.getTopK() : Math.min(100, target.topK());
             if (targets.size() == 1) resultLimit = limit;
             int recallDepth = Math.min(200, Math.max(limit, properties.getEmbeddingTopK()));
+            if (quick) recallDepth = Math.min(recallDepth, 10);
             var perKb =
                     candidates(
                             scopes.get(target.kbId()),
                             target.questions(),
                             recallDepth,
                             cancelled,
-                            recall,
-                            kinds,
-                            draft,
-                            diagnostics, asOf);
+                            session.recall,
+                            session.kinds,
+                            session.draft,
+                            diagnostics, asOf, quick);
             if (targets.size() == 1) {
                 singleKbResult = perKb;
             } else {
@@ -674,19 +716,16 @@ public class RagRetrievalService {
             rankQuestions.add(gapContext.strip());
         }
         rankQuestions.addAll(questionList);
-        var priorScored = priorEvidence == null || priorEvidence.isEmpty()
-                ? List.<ScoredEvidence>of()
-                : priorEvidence.stream()
-                        .limit(5)
-                        .map(e -> new ScoredEvidence(e, 1.0, 1.0))
-                        .toList();
+        var priorScored = session.prior.stream()
+                .map(e -> session.scores.get(identity(e))).toList();
         var fused = targets.size() == 1 ? singleKbResult : fuseChannels(channels, 600);
         if (diagnostics != null) fused = fused.subList(0, diagnostics.admitted(fused.size()));
-        if (priorScored.isEmpty()) {
+        if (!quick && gapContext == null) {
             fused = expandCandidatesBeforeRerank(scopes, questionList, fused, cancelled, asOf);
         }
-        var initialRanking = scoreAndRank(rankQuestions, fused, priorScored, resultLimit, cancelled, !priorScored.isEmpty());
-        boolean skipInternalMultihop = !priorScored.isEmpty()
+        var initialRanking = quick ? new Ranking(fused.stream().limit(resultLimit).toList(), false)
+                : scoreAndRank(rankQuestions, fused, priorScored, resultLimit, cancelled, !priorScored.isEmpty());
+        boolean skipInternalMultihop = quick || gapContext != null
                 || shouldSkipMultihop(questionList, initialRanking);
         var scored =
                 skipInternalMultihop
@@ -698,27 +737,54 @@ public class RagRetrievalService {
                                 initialRanking.items(),
                                 resultLimit,
                                 cancelled, asOf);
-        if (!priorScored.isEmpty()) {
-            // Revalidate both rounds together before admitting citations to the prompt.
-            var prior = priorEvidence.stream().map(e -> new ScoredEvidence(e, 1.0, 1.0)).toList();
-            scored = interleaveUnique(List.of(prior, scored.stream().limit(properties.getFollowUpTopK()).toList()), 600);
-        }
         var collapsed = expandAndCollapseParentSlots(scopes, scored, cancelled, asOf);
         if (diagnostics != null) {
+            diagnostics.ranking(initialRanking.jevScored() ? "JEV" : initialRanking.modelScored() ? "RERANK" : "RRF");
             diagnostics.record(
                     "fused", fused.stream().map(ScoredEvidence::evidence).toList());
             diagnostics.record("reranked", scored.stream().map(ScoredEvidence::evidence).toList());
             diagnostics.record(
                     "collapsed", collapsed.stream().map(ScoredEvidence::evidence).toList());
         }
-        var current = retainCurrent(scopes, collapsed, draft, asOf, cancelled);
-        var selected =
-                selectFinalTopK(current, resultLimit, !initialRanking.jevScored()).stream()
-                        .filter(item -> item.content() != null && !item.content().isBlank())
-                        .toList();
-        boolean retry = allowRetry && selected.size() < resultLimit
-                && hasPublicationDrift(scopes, scored, current, asOf, cancelled);
-        return new RetrievalPass(selected, retry);
+        // Do not expand an already expanded parent a second time or give all previous hits a perfect score.
+        var combined = new LinkedHashMap<String, ScoredEvidence>();
+        for (var item : priorScored) combined.put(identity(item.evidence()), item);
+        for (var item : collapsed) combined.putIfAbsent(identity(item.evidence()), item);
+        var current = retainCurrent(scopes, List.copyOf(combined.values()), session.draft, asOf, cancelled);
+        if (allowRetry && current.size() < resultLimit
+                && hasPublicationDrift(scopes, scored, current, asOf, cancelled))
+            return new RetrievalPass(List.of(), true);
+        var selected = selectRound(session, current, priorScored, initialRanking, resultLimit);
+        return new RetrievalPass(selected, false);
+    }
+
+    /** Rank each query separately. A score on a gap is not comparable to one on the original question. */
+    private List<RagEvidence> selectRound(Session session, List<ScoredEvidence> current, List<ScoredEvidence> prior,
+                                          Ranking ranking, int limit) {
+        var previous = new HashSet<String>();
+        prior.forEach(item -> previous.add(identity(item.evidence())));
+        var fresh = current.stream().filter(item -> !previous.contains(identity(item.evidence()))).toList();
+        int cap = prior.isEmpty() ? limit : Math.min(limit, properties.getFollowUpTopK());
+        var additions = selectFinalTopK(fresh, cap, !ranking.jevScored());
+        var valid = new LinkedHashMap<String, ScoredEvidence>();
+        current.forEach(item -> valid.put(identity(item.evidence()), item));
+
+        var merged = new LinkedHashMap<String, RagEvidence>();
+        if (!additions.isEmpty()) merged.put(identity(additions.get(0)), additions.get(0));
+        session.bridges.stream().filter(previous::contains).filter(valid::containsKey).limit(5)
+                .forEach(id -> merged.putIfAbsent(id, valid.get(id).evidence()));
+        var retained = prior.stream().map(ScoredEvidence::evidence)
+                .filter(e -> valid.containsKey(identity(e))).toList();
+        for (int i = 0; i < Math.max(retained.size(), additions.size()); i++) {
+            if (i < retained.size()) merged.putIfAbsent(identity(retained.get(i)), retained.get(i));
+            if (i + 1 < additions.size()) merged.putIfAbsent(identity(additions.get(i+1)), additions.get(i+1));
+        }
+        var selected = merged.values().stream().limit(limit).toList();
+        for (var item : selected) session.scores.put(identity(item), valid.get(identity(item)));
+        if (ranking.modelScored()) selected.stream().map(RagRetrievalService::identity)
+                .filter(id -> !previous.contains(id) && valid.get(id).modelScore() >= .55)
+                .findFirst().ifPresent(session.bridges::add);
+        return selected;
     }
 
     private record Publication(String kbId, String docId, long version) {}
@@ -747,7 +813,7 @@ public class RagRetrievalService {
         for (var entry : rejected.entrySet()) {
             checkCancelled(cancelled);
             var scope = scopes.get(entry.getKey());
-            if (search.hasPublishedVersionDrift(scope.collectionName(), entry.getValue(), asOf)) return true;
+            if (limits.database.call(() -> search.hasPublishedVersionDrift(scope.collectionName(), entry.getValue(), asOf))) return true;
         }
         return false;
     }
@@ -790,14 +856,14 @@ public class RagRetrievalService {
             checkCancelled(cancelled);
             var scope = scopes.get(entry.getKey());
             if (scope == null || !scope.keywordEnabled()) continue;
-            var expanded = search.expandByTerms(
+            var expanded = limits.database.call(() -> search.expandByTerms(
                     scope.collectionName(),
                     primaryQuestion,
                     entry.getValue(),
                     seenChunkIds,
                     properties.getPreRerankTermLimit(),
                     candidateCap,
-                    asOf);
+                    asOf));
             if (expanded == null) continue;
             int rank = 0;
             for (var hit : expanded) {
@@ -876,13 +942,13 @@ public class RagRetrievalService {
                 var scope = scopes.get(entry.getKey());
                 if (scope == null || !scope.keywordEnabled()) continue;
                 var expanded =
-                        search.expandByTerms(
+                        limits.database.call(() -> search.expandByTerms(
                                 scope.collectionName(),
                                 primaryQuestion,
                                 entry.getValue(),
                                 seenChunkIds,
                                 properties.getMultihopTermLimit(),
-                                properties.getMultihopCandidateLimit(), asOf);
+                                properties.getMultihopCandidateLimit(), asOf));
                 if (expanded == null) continue;
                 int rank = 0;
                 for (var hit : expanded) {
@@ -959,7 +1025,7 @@ public class RagRetrievalService {
         for (var entry : seedsByKb.entrySet()) {
             checkCancelled(cancelled);
             String collection = scopes.get(entry.getKey()).collectionName();
-            for (var hit : search.expand(collection, entry.getValue(), asOf))
+            for (var hit : limits.database.call(() -> search.expand(collection, entry.getValue(), asOf)))
                 for (String id : hit.matchedChunkIds()) expandedBySeed.put(seedSlot(hit, id), hit);
         }
 
@@ -998,7 +1064,7 @@ public class RagRetrievalService {
         var currentPatches = new HashMap<String, Set<String>>();
         patchesByKb.forEach((kb, ids) -> {
             checkCancelled(cancelled);
-            currentPatches.put(kb, feedback.validIds(kb, ids, draft, asOf));
+            currentPatches.put(kb, limits.database.call(() -> feedback.validIds(kb, ids, draft, asOf)));
         });
 
         // Ordinary hits and feedback excerpts from a KB share one final source snapshot.
@@ -1012,7 +1078,7 @@ public class RagRetrievalService {
         var currentHits = new HashSet<KnowledgeVectorSearchService.Hit>();
         hitsByKb.forEach((kb, hits) -> {
             checkCancelled(cancelled);
-            currentHits.addAll(search.retainCurrent(scopes.get(kb).collectionName(), hits, asOf));
+            currentHits.addAll(limits.database.call(() -> search.retainCurrent(scopes.get(kb).collectionName(), hits, asOf)));
         });
         return ranked.stream()
                 .filter(item -> currentHits.contains(((RagEvidence.Vector) item.evidence()).hit()))

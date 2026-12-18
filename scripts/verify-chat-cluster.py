@@ -23,13 +23,13 @@ JAR = ROOT / 'backend/documind-L4-app/target/documind-L4-app-0.0.1-SNAPSHOT.jar'
 QUESTION = 'latency'
 SEED = """
 INSERT INTO t_knowledge_base(id,name,embedding_model,collection_name,created_by,vector_enabled,keyword_enabled,init_status)
-VALUES ('kb','Cluster test','embeddinggemma-300m-768','test_collection','tester',true,true,'ready');
+VALUES ('kb','Cluster test','bge-m3-1024','test_collection','tester',true,true,'ready');
 INSERT INTO t_knowledge_document(id,kb_id,doc_name,file_url,file_type,created_by,enabled,chunk_version,published_parse_version)
 VALUES ('doc','kb','Manual','1','txt','tester',1,1,1);
 INSERT INTO t_knowledge_chunk(id,kb_id,doc_id,chunk_index,content,created_by,start_offset,end_offset,parse_version)
 VALUES ('source','kb','doc',0,'latency objective is 200 ms','tester',0,27,1);
 INSERT INTO t_knowledge_vector(id,collection_name,content,metadata,embedding)
-SELECT id,'test_collection',content,'{"doc_id":"doc"}',('[1'||repeat(',0',767)||']')::vector FROM t_knowledge_chunk;
+SELECT id,'test_collection',content,'{"doc_id":"doc"}',('[1'||repeat(',0',1023)||']')::vector FROM t_knowledge_chunk;
 """
 
 
@@ -50,6 +50,8 @@ class Endpoint(http.server.ThreadingHTTPServer):
 class Model(http.server.BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     calls = 0
+    plans = 0
+    planning = threading.Event()
     lock = threading.Lock()
 
     def log_message(self, *args):
@@ -57,17 +59,45 @@ class Model(http.server.BaseHTTPRequestHandler):
 
     def do_POST(self):
         body = self.rfile.read(int(self.headers['Content-Length']))
-        if self.path == '/v1/embeddings':
-            data = [{'index': i, 'embedding': [1.] + [0.] * 767} for i, _ in enumerate(json.loads(body)['input'])]
-            payload = json.dumps({'data': data}).encode()
+        if self.path in ('/v1/embeddings', '/v1/rerank'):
+            request = json.loads(body)
+            if not self.headers.get('Authorization', '').startswith('Bearer '):
+                return self.send_error(401)
+            if self.path == '/v1/embeddings':
+                if 'dimensions' in request or request.get('model') != 'BAAI/bge-m3':
+                    return self.send_error(400, 'Embedding configuration mismatch')
+                data = [{'index': i, 'embedding': [1.] + [0.] * 1023} for i, _ in enumerate(request['input'])]
+                payload = json.dumps({'data': data}).encode()
+            else:
+                results = [{'index': i, 'relevance_score': 1., 'document': {'text': text}}
+                           for i, text in enumerate(request['documents'][:request['top_n']])]
+                payload = json.dumps({'results': results}).encode()
             self.send_response(200)
             self.send_header('Content-Type', 'application/json')
             self.send_header('Content-Length', str(len(payload)))
             self.end_headers()
             self.wfile.write(payload)
             return
+        request = json.loads(body)
+        if request.get('response_format', {}).get('type') == 'json_object':
+            result = json.dumps({'decision': b'agent-check' not in body and b'agent-cancel' not in body})
+            payload = json.dumps({'choices': [{'message': {'content': result}}]}).encode()
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/json')
+            self.send_header('Content-Length', str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+            return
+        action = None
         with Model.lock:
-            Model.calls += 1
+            if b'keep_evidence_ids' in body:
+                Model.plans += 1
+                step = len(request['messages']) // 2
+                action = {1: {'action': 'search', 'queries': ['budget']},
+                          2: {'action': 'read', 'handles': ['chunk://1']}}.get(
+                              step, {'action': 'finish', 'selected_handles': ['chunk://1']})
+            else:
+                Model.calls += 1
         self.send_response(200)
         self.send_header('Content-Type', 'text/event-stream')
         self.send_header('Connection', 'close')
@@ -75,6 +105,13 @@ class Model(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         count = 600 if b'stall' in body else 40 if b'slow' in body else 6
         try:
+            if action and b'agent-cancel' in body:
+                Model.planning.set()
+                count = 600
+            elif action:
+                delta = {'index': 0, 'delta': {'content': json.dumps(action)}}
+                self.wfile.write(('data: ' + json.dumps({'choices': [delta]}) + '\n\n').encode())
+                count = 0
             for _ in range(count):
                 time.sleep(.05)
                 self.wfile.write(b'data: {"choices":[{"index":0,"delta":{"content":"X"}}]}\n\n')
@@ -177,6 +214,62 @@ def exercise(a, b, token, sql, kill_owner, levels):
         assert until(events, 'sources')['sources'] == replay['sent']
         until(events, 'finish')
     print('PASS online and replay citations agree', flush=True)
+
+    # Read the stored trace on the peer, without executing a second planner on behalf of the live task.
+    question = 'agent-check'
+    planned = api(b, '/rag/retrieval-feedback/kb/replay', token, {'question': question})
+    assert [r['action'] for r in planned['rounds']] == ['QUICK', 'EXPAND', 'PLAN_SEARCH', 'READ', 'FINISH'], planned
+    before, plans = Model.calls, Model.plans
+    with chat(a, token, question, 'agent', kb=True) as response:
+        events = frames(response)
+        task = until(events, 'meta')['taskId']
+        assert until(events, 'sources')['sources'] == planned['sent']
+        assert until(events, 'finish')['status'] == 'SUCCESS'
+    for _ in range(60):
+        runs = api(b, '/rag/traces/runs?taskId=' + task, token)['records']
+        if runs and runs[0]['status'] == 'SUCCESS':
+            nodes = api(b, '/rag/traces/runs/' + runs[0]['traceId'] + '/nodes', token)
+            details = {n['nodeType']: json.loads(n['extraData'] or '{}') for n in nodes}
+            if 'rounds' in details.get('RETRIEVAL', {}):
+                break
+        time.sleep(.1)
+    else:
+        raise AssertionError('missing completed retrieval trace on peer')
+    for key in ('rounds', 'stages', 'stopReason', 'followUp'):
+        assert details['RETRIEVAL'][key] == planned[key], key
+    assert details['PROMPT']['sent'] == planned['sent']
+    assert Model.calls == before + 1 and Model.plans == plans + 3
+    print('PASS planner search/read/finish, replay matches stored trace and prompt on peer', flush=True)
+
+    before, plans = Model.calls, Model.plans
+    barrier = threading.Barrier(8)
+
+    def concurrent_plan(i):
+        barrier.wait(10)
+        with chat((a, b)[i % 2], token, f'agent-check {i}', f'agent-{i}', kb=True) as response:
+            events = frames(response)
+            assert until(events, 'sources')['sources'] == planned['sent']
+            done = until(events, 'finish')
+            assert done['status'] == 'SUCCESS'
+            return done['taskId']
+
+    with futures.ThreadPoolExecutor(8) as pool:
+        assert len(set(pool.map(concurrent_plan, range(8)))) == 8
+    assert Model.calls == before + 8 and Model.plans == plans + 24
+    print('PASS 8 concurrent agent runs across both nodes, 24 planning calls and 8 answers', flush=True)
+
+    before, plans = Model.calls, Model.plans
+    with chat(a, token, 'agent-cancel', 'agent-stop', kb=True) as response:
+        events = frames(response)
+        task = until(events, 'meta')['taskId']
+        assert Model.planning.wait(8), 'planner never started'
+        with chat(b, token, 'agent-cancel', 'agent-stop', kb=True) as duplicate:
+            assert duplicate.status == 409 and json.load(duplicate)['data']['taskId'] == task
+        api(b, '/rag/v3/stop?taskId=' + task, token, {})
+        until(events, 'cancel')
+    assert sql("SELECT status FROM t_chat_task WHERE request_id='agent-stop'") == 'CANCELLED'
+    assert Model.calls == before and Model.plans == plans + 1
+    print('PASS remote cancellation during planning, no duplicate planner or answer', flush=True)
 
     before = Model.calls
     gate = threading.Barrier(10)
@@ -334,17 +427,18 @@ def main():
         stack.callback(model.server_close)
         stack.callback(model.shutdown)
         values = ['DB_PASSWORD', 'REDIS_PASSWORD', 'RUSTFS_SECRET_KEY', 'APP_ADMIN_PASSWORD',
-                  'JEV_API_KEY', 'DOCREADER_API_KEY', 'RERANK_API_KEY', 'CHAT_API_KEY']
+                  'SILICONFLOW_API_KEY', 'DOCREADER_API_KEY', 'CHAT_API_KEY']
         (deploy / '.env').write_text('RUSTFS_ACCESS_KEY=cluster-test\n' + ''.join(f'{k}={password}\n' for k in values))
         config = (ROOT / 'deploy/application.yml').read_text()
         config = config.replace('5433/documind_bench1000', db_port + '/postgres').replace('port: 6380', 'port: ' + redis)
         config = config.replace('127.0.0.1:9010', '127.0.0.1:' + store).replace('bench1000', 'chat-verification')
-        config = config.replace('127.0.0.1:11434', f'127.0.0.1:{model.server_port}')
+        config = config.replace('https://api.siliconflow.cn/v1', f'http://127.0.0.1:{model.server_port}/v1')
         config = config.replace('127.0.0.1:3425', f'127.0.0.1:{model.server_port}')
-        if any(original in config for original in ('bench1000', '127.0.0.1:5433', 'port: 6380', '127.0.0.1:9010')):
+        if any(original in config for original in ('https://', 'bench1000', '127.0.0.1:5433', 'port: 6380', '127.0.0.1:9010')):
             raise RuntimeError('Unable to isolate the test deployment')
         (deploy / 'application.yml').write_text(config)
-        settings = ['--rag.jev.enabled=false', '--rag.chat.max-concurrent-tasks=4', '--rag.chat.max-queued-tasks=16',
+        settings = ['--rag.jev.enabled=true', '--rag.jev.protocol=openai-chat',
+                    '--rag.chat.retrieval-diagnostics-enabled=true', '--rag.chat.statistical-pass-enabled=false', '--rag.chat.max-concurrent-tasks=4', '--rag.chat.max-queued-tasks=16',
                     '--rag.chat.summary-enabled=false', '--rag.cluster.enabled=true']
 
         def sql(query):

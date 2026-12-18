@@ -84,35 +84,212 @@ public class RetrievalPipeline {
 
     public Result search(Plan plan, List<String> ids, Options options, RetrievalDiagnostics diagnostics, Control control) {
         control.check();
-        if (plan.intent() != QueryIntent.KB_SEARCH) return new Result(List.of(), Quality.EMPTY, List.of());
+        if (plan.intent() != QueryIntent.KB_SEARCH) {
+            diagnostics.stop("SKIP_" + plan.intent());
+            return new Result(List.of(), Quality.EMPTY, List.of());
+        }
         int topK = options.topK() > 0 ? Math.min(options.topK(), 100) : config.getTopK();
         var asOf = options.asOf() == null ? OffsetDateTime.now(ZoneOffset.UTC) : options.asOf();
         var kinds = options.kinds() == null ? config.getFeedbackKinds() : options.kinds();
-        var targets = ids.stream().distinct().map(id -> new RagRetrievalService.Target(id, plan.queries(), options.topK())).toList();
-        var evidence = retrieval.retrieveRouted(targets, control.cancelled(), kinds, options.draft(), diagnostics, asOf);
-        control.check();
-        // Explicit queries freeze the input for patch comparisons. Never generate extra search terms.
-        if (plan.fixed()) return new Result(evidence, evidence.isEmpty() ? Quality.EMPTY : Quality.UNCHECKED, List.of());
-        var quality = assess(plan.question(), evidence, diagnostics);
-        var extra = List.<String>of();
-        if (config.isFollowUpEnabled() && judge.isEnabled() && (quality == Quality.EMPTY || quality == Quality.PARTIAL)) {
-            double pressure = Math.max(Math.max(limits.chat.pressure(), limits.jev.pressure()),
-                    Math.max(limits.database.pressure(), limits.embedding.pressure()));
-            if (pressure < .85) {
-                extra = gaps(plan, evidence, control, pressure < .6 ? 3 : 1);
-                if (!extra.isEmpty()) {
-                    control.check();
-                    var queries = extra;
-                    var followUp = ids.stream().distinct().map(id -> new RagRetrievalService.Target(id, queries, topK)).toList();
-                    diagnostics.beginFollowUp();
-                    evidence = retrieval.retrieveRouted(followUp, control.cancelled(), kinds, options.draft(),
-                            diagnostics, asOf, evidence, plan.question());
-                    quality = assess(plan.question(), evidence, diagnostics);
+        var scope = ids.stream().distinct().toList();
+        if (plan.fixed() || !config.isFollowUpEnabled() || !judge.isEnabled()) {
+            var targets = scope.stream().map(id -> new RagRetrievalService.Target(id, plan.queries(), options.topK())).toList();
+            var evidence = retrieval.retrieveRouted(targets, control.cancelled(), kinds, options.draft(), diagnostics, asOf);
+            control.check();
+            Quality quality = evidence.isEmpty() ? Quality.EMPTY : Quality.UNCHECKED;
+            if (!plan.fixed() && !evidence.isEmpty() && judge.isEnabled()) {
+                diagnostics.assessment("JEV");
+                quality = judgeEvidence(plan.question(), snippets(plan.question(), evidence));
+                if (quality == Quality.UNCHECKED) quality = Quality.PARTIAL;
+            }
+            diagnostics.round("STANDARD", plan.queries(), quality.name(), evidence, List.of());
+            diagnostics.stop(plan.fixed() ? "FIXED_QUERIES" : !config.isFollowUpEnabled() ? "FOLLOW_UP_DISABLED" : "JEV_DISABLED");
+            control.check();
+            return new Result(evidence, quality, List.of());
+        }
+        var session = retrieval.open(control.cancelled(), kinds, options.draft(), diagnostics, asOf);
+        return new Run(plan, scope, topK, diagnostics, control, session).execute();
+    }
+
+    private enum Step { QUICK, EXPAND, PLAN_SEARCH, SEARCH }
+
+    /** Mutable state lives only for one execution, shared by the planner and the bounded tool loop. */
+    @RequiredArgsConstructor
+    private final class Run {
+        final Plan plan;
+        final List<String> ids;
+        final int topK;
+        final RetrievalDiagnostics diagnostics;
+        final Control control;
+        final RagRetrievalService.Session session;
+        final Map<List<String>, Quality> assessments = new HashMap<>();
+        final Set<String> seen = new HashSet<>();
+        final Set<String> tried = new LinkedHashSet<>();
+        final List<String> followUp = new ArrayList<>();
+        List<RagEvidence> evidence = List.of();
+        Quality quality = Quality.EMPTY;
+        boolean skipExpansion;
+        double overlap;
+
+        Result execute() {
+            tried.addAll(plan.queries());
+            search(Step.QUICK, plan.queries(), List.of());
+            if (quality == Quality.SUFFICIENT) return finish("SUFFICIENT");
+            if (!skipExpansion || pressure() >= .85) {
+                if (!search(Step.EXPAND, plan.queries(), List.of())) return finish("RECALL_UNAVAILABLE");
+                if (quality == Quality.SUFFICIENT) return finish("SUFFICIENT");
+            }
+            if (quality == Quality.UNCHECKED) return finish("JEV_UNAVAILABLE");
+            if (pressure() >= .85) return finish("LOAD_LIMIT");
+            var agent = new MinimalAgent(config, plan.question(), models.getChat().getDefaultModel(),
+                    request -> invoke(request, control));
+            return finish(refine(agent));
+        }
+
+        String refine(MinimalAgent agent) {
+            int stale = 0;
+            List<RagEvidence> opened = List.of();
+            // Step zero plans a batch of missing facts. Later steps can inspect and revise that plan.
+            for (int step = 0; step <= config.getMinimalAgentMaxSteps(); step++) {
+                control.check();
+                double load = pressure();
+                if (load >= .85 || (step > 0 && load >= .60)) return "LOAD_LIMIT";
+                if (step > 0 && !config.isMinimalAgentEnabled()) return "AGENT_DISABLED";
+                boolean tools = config.isMinimalAgentEnabled() && load < .60;
+                var decision = agent.next(tried, evidence, opened, tools);
+                control.check();
+                opened = List.of();
+                diagnostics.missing(decision.missing());
+                switch (decision.action()) {
+                    case "finish" -> {
+                        if (!decision.items().isEmpty()) {
+                            prioritize(decision.items(), false);
+                            assess(false);
+                        }
+                        diagnostics.round("FINISH", List.of(), quality.name(), evidence, List.of());
+                        return quality == Quality.SUFFICIENT ? "SUFFICIENT" : "AGENT_FINISH";
+                    }
+                    case "read" -> {
+                        opened = session.current(decision.items());
+                        diagnostics.round("READ", List.of(), quality.name(), evidence, opened);
+                        if (opened.isEmpty()) return "NO_NEW_HANDLES";
+                    }
+                    case "search" -> {
+                        int budget = Math.min(config.getMaxSearchQuestions(), load < .60 ? 3 : 2);
+                        var queries = new ArrayList<String>();
+                        for (var query : decision.queries()) {
+                            if (tried.stream().anyMatch(q -> q.equalsIgnoreCase(query))) continue;
+                            tried.add(query);
+                            queries.add(query);
+                            if (queries.size() == budget) break;
+                        }
+                        if (queries.isEmpty()) return "NO_NEW_QUERIES";
+                        if (pressure() >= (step == 0 ? .85 : .60)) return "LOAD_LIMIT";
+                        int before = seen.size();
+                        followUp.addAll(queries);
+                        if (!search(step == 0 ? Step.PLAN_SEARCH : Step.SEARCH, queries, decision.items()))
+                            return "RECALL_UNAVAILABLE";
+                        if (quality == Quality.SUFFICIENT) return "SUFFICIENT";
+                        if (quality == Quality.UNCHECKED) return "JEV_UNAVAILABLE";
+                        stale = seen.size() == before ? stale + 1 : 0;
+                        if (stale == 2) return "NO_PROGRESS";
+                        if (step > 0 && overlap >= config.getMinimalAgentOverlapStopThreshold()) return "OVERLAP_PLATEAU";
+                    }
+                    default -> { return decision.action(); }
                 }
             }
+            return "STEP_LIMIT";
         }
-        control.check();
-        return new Result(evidence.stream().limit(topK).toList(), quality, extra);
+
+        boolean search(Step step, List<String> queries, List<RagEvidence> keep) {
+            boolean quick = step == Step.QUICK;
+            boolean supplement = step == Step.PLAN_SEARCH || step == Step.SEARCH;
+            control.check();
+            diagnostics.begin(supplement);
+            var targets = ids.stream().map(id -> new RagRetrievalService.Target(id, queries, topK)).toList();
+            var previous = evidence;
+            try {
+                evidence = session.search(targets, quick, supplement ? plan.question() : null, previous);
+            } catch (CancellationException cancelled) {
+                throw cancelled;
+            } catch (RuntimeException unavailable) {
+                if (previous.isEmpty()) throw unavailable;
+                control.check();
+                log.warn("Optional retrieval {} failed ({})", step, unavailable.getClass().getSimpleName());
+                diagnostics.degraded();
+                diagnostics.round(step.name(), queries, quality.name(), previous, List.of());
+                return false;
+            }
+            if (!quick && evidence.isEmpty() && !previous.isEmpty()) evidence = session.current(previous);
+            if (!keep.isEmpty()) prioritize(keep, true);
+            var priorIds = previous.stream().map(RagRetrievalService::identity).collect(Collectors.toSet());
+            overlap = evidence.isEmpty() ? 0 : evidence.stream().map(RagRetrievalService::identity)
+                    .filter(priorIds::contains).count() / (double) evidence.size();
+            diagnostics.record("selected", evidence);
+            evidence.forEach(e -> seen.add(RagRetrievalService.identity(e)));
+            assess(quick);
+            diagnostics.round(step.name(), queries, quality.name(), evidence, List.of());
+            return true;
+        }
+
+        void prioritize(List<RagEvidence> items, boolean keepFresh) {
+            var ranked = new LinkedHashSet<RagEvidence>();
+            if (keepFresh && !evidence.isEmpty()) ranked.add(evidence.get(0));
+            ranked.addAll(items);
+            ranked.addAll(evidence);
+            evidence = session.current(List.copyOf(ranked)).stream().limit(topK).toList();
+        }
+
+        void assess(boolean quick) {
+            control.check();
+            if (evidence.isEmpty()) {
+                quality = Quality.EMPTY;
+            } else if (quick && fast()) {
+                diagnostics.assessment("STATISTICAL");
+                quality = Quality.SUFFICIENT;
+            } else {
+                var snippets = snippets(plan.question(), evidence);
+                diagnostics.assessment(assessments.containsKey(snippets) ? "CACHED" : "JEV");
+                quality = assessments.computeIfAbsent(snippets, passages -> judgeEvidence(plan.question(), passages));
+            }
+            control.check();
+        }
+
+        boolean fast() {
+            var tokens = Sag2LexicalTokenizer.tokenizeQuery(plan.question());
+            var text = evidence.stream().map(RagEvidence::content).collect(Collectors.joining("\n")).toLowerCase(Locale.ROOT);
+            double coverage = tokens.isEmpty() ? 0 : tokens.stream().filter(text::contains).count() / (double) tokens.size();
+            double similarity = evidence.stream().map(item -> ((RagEvidence.Vector) item).hit().distance())
+                    .filter(Objects::nonNull).mapToDouble(d -> 1 - d).max().orElse(-1);
+            skipExpansion = similarity > -1 && similarity < config.getSkipL1Similarity()
+                    && coverage < config.getSkipL1Coverage() && !diagnostics.isDegraded();
+            return config.isStatisticalPassEnabled() && !diagnostics.isDegraded() && plan.queries().size() == 1
+                    && diagnostics.agreement() >= config.getFastAgreement()
+                    && similarity >= config.getFastSimilarity() && coverage >= config.getFastCoverage()
+                    && !plan.question().matches("(?is).*(对比|区别|分别|总结|以及|和|比较|compare|difference| and |[；;]).*");
+        }
+
+        Result finish(String reason) {
+            control.check();
+            if ("JEV_UNAVAILABLE".equals(reason)) quality = Quality.PARTIAL;
+            var valid = session.current(evidence);
+            if (!valid.equals(evidence)) {
+                evidence = valid;
+                quality = evidence.isEmpty() ? Quality.EMPTY : Quality.PARTIAL;
+                reason = "SOURCE_CHANGED";
+                diagnostics.round("REVALIDATE", List.of(), quality.name(), evidence, List.of());
+            }
+            diagnostics.finalSelection(evidence);
+            diagnostics.stop(reason);
+            session.resolve();
+            control.check();
+            return new Result(evidence, quality, List.copyOf(followUp));
+        }
+    }
+
+    private double pressure() {
+        return Math.max(Math.max(limits.chat.pressure(), limits.jev.pressure()),
+                Math.max(limits.database.pressure(), limits.embedding.pressure()));
     }
 
     public List<RagCitation> citations(Plan plan, Result result) {
@@ -128,18 +305,8 @@ public class RetrievalPipeline {
         return prompts.build(plan.question(), result.evidence(), summary, history, attachments);
     }
 
-    private Quality assess(String question, List<RagEvidence> evidence, RetrievalDiagnostics diagnostics) {
-        if (evidence.isEmpty()) return Quality.EMPTY;
-        if (!judge.isEnabled()) return Quality.UNCHECKED;
-        if (config.isStatisticalPassEnabled() && diagnostics.agreement() >= config.getFastAgreement()) {
-            var tokens = Sag2LexicalTokenizer.tokenizeQuery(question);
-            var text = evidence.stream().map(RagEvidence::content).collect(Collectors.joining("\n")).toLowerCase(Locale.ROOT);
-            double coverage = tokens.isEmpty() ? 0 : tokens.stream().filter(text::contains).count() / (double) tokens.size();
-            double similarity = evidence.stream().map(item -> ((RagEvidence.Vector) item).hit().distance())
-                    .filter(Objects::nonNull).mapToDouble(d -> 1 - d).max().orElse(-1);
-            if (similarity >= config.getFastSimilarity() && coverage >= config.getFastCoverage()) return Quality.SUFFICIENT;
-        }
-        Boolean enough = decide(JevTaskType.EVIDENCE_SUFFICIENCY, question, snippets(question, evidence, 1800));
+    private Quality judgeEvidence(String question, List<String> snippets) {
+        Boolean enough = decide(JevTaskType.EVIDENCE_SUFFICIENCY, question, snippets);
         return enough == null ? Quality.UNCHECKED : enough ? Quality.SUFFICIENT : Quality.PARTIAL;
     }
 
@@ -150,18 +317,9 @@ public class RetrievalPipeline {
         catch (RuntimeException unavailable) { log.warn("JEV {} unavailable", task); return null; }
     }
 
-    private List<String> gaps(Plan plan, List<RagEvidence> evidence, Control control, int budget) {
-        try {
-            return rewrite.fillGaps(plan.question(), snippets(plan.question(), evidence, 480),
-                            models.getChat().getDefaultModel(), request -> invoke(request, control)).stream()
-                    .filter(q -> !plan.queries().contains(q)).distinct().limit(Math.min(budget, config.getMaxSearchQuestions())).toList();
-        } catch (CancellationException cancelled) { throw cancelled; }
-        catch (RuntimeException unavailable) { log.warn("Supplemental query unavailable"); return List.of(); }
-    }
-
-    private List<String> snippets(String question, List<RagEvidence> evidence, int chars) {
+    private List<String> snippets(String question, List<RagEvidence> evidence) {
         return evidence.stream().limit(10).map(e -> e.docName() + "\n" +
-                RagPromptBuilder.extractRelevantSnippet(question, e.content(), chars)).toList();
+                RagPromptBuilder.extractRelevantSnippet(question, e.content(), 1800)).toList();
     }
 
     private String invoke(ChatRequest request, Control control) {

@@ -22,7 +22,7 @@ LEARN_STATUSES = (
 def request(root, path, body):
     headers = {"Authorization": os.environ["DOCUMIND_TOKEN"], "Content-Type": "application/json"}
     req = Request(root + path, json.dumps(body, ensure_ascii=False).encode(), headers)
-    with urlopen(req, timeout=300 if path == "/learn" else 120) as response:
+    with urlopen(req, timeout=300 if path in ("/learn", "/replay") else 120) as response:
         result = json.load(response)
     if result.get("code") != "0":
         raise RuntimeError(result.get("message", "request failed"))
@@ -79,10 +79,27 @@ def hit_at_k(ranked_ids, qrels, k=5):
     return 1.0 if any(qrels.get(doc_id, 0) > 0 for doc_id in ranked_ids[:k]) else 0.0
 
 
+def stage_name(key):
+    # A query can have several channels or be repeated at greater depth.
+    name = key.removeprefix("followUp/")
+    base, _, suffix = name.rpartition("/")
+    return base if base and suffix.isdigit() else name
+
+
+def stage_items(stages, name):
+    if name == "selected":
+        return stages.get("followUp/selected", stages.get("selected", []))
+    return [item for key, items in stages.items() if stage_name(key) == name for item in items]
+
+
 def qrels_metrics(result, qrels, doc_map=None):
     stages = result.get("stages") or {}
-    fused_ids = dedup_doc_ids(stages.get("fused", []), doc_map)
-    ranked_ids = dedup_doc_ids(stages.get("collapsed") or stages.get("selected") or [], doc_map)
+    fused_ids = dedup_doc_ids(stage_items(stages, "fused"), doc_map)
+    if "followUp/selected" in stages or len(result.get("rounds", [])) > 1:
+        ranking = stage_items(stages, "selected")
+    else:
+        ranking = stages.get("collapsed") or stages.get("selected") or []
+    ranked_ids = dedup_doc_ids(ranking, doc_map)
     sent_ids = dedup_doc_ids(result.get("sent", []), doc_map)
     return {
         "ndcg10": round(ndcg_at_k(ranked_ids, qrels, 10), 6),
@@ -133,9 +150,9 @@ def stage_of_loss(result, groups):
     stages = result["stages"]
     for name, reason in (("selected", "prompt"), ("collapsed", "selection"),
                          ("reranked", "context"), ("fused", "rerank")):
-        if first_complete(groups, lambda r: in_pool(r, stages.get(name, []), result)):
+        if first_complete(groups, lambda r: in_pool(r, stage_items(stages, name), result)):
             return reason
-    recalled = [candidate for channel, candidates in stages.items() if "/" in channel
+    recalled = [candidate for channel, candidates in stages.items() if "/" in stage_name(channel)
                 for candidate in candidates]
     if first_complete(groups, lambda r: in_pool(r, recalled, result)):
         return "fusion"
@@ -211,7 +228,7 @@ def evaluate(api, samples, kinds, draft=None, candidate_budget=None, top_k=None,
 
     for s in samples:
         root = api.rstrip("/") + "/rag/retrieval-feedback/" + quote(s["kb"], safe="")
-        effective_top_k = top_k if top_k is not None else s.get("topK", 5)
+        effective_top_k = top_k if top_k is not None else s.get("topK")
         base = {"question": s["question"], "queries": s.get("queries"), "topK": effective_top_k,
                 "candidateBudget": candidate_budget}
         groups = s.get("evidenceGroups") or []
@@ -263,7 +280,7 @@ def evaluate(api, samples, kinds, draft=None, candidate_budget=None, top_k=None,
             gained = False
             lost = False
 
-        fb_candidates = (experiment.get("stages") or {}).get(f"{s['kb']}/feedback", [])
+        fb_candidates = stage_items(experiment.get("stages") or {}, f"{s['kb']}/feedback")
         feedback_fired = bool(fb_candidates)
         if groups:
             feedback_hit = any(in_pool(ref, fb_candidates, experiment)

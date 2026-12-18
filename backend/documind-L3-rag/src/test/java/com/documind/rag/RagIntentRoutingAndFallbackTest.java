@@ -125,6 +125,7 @@ class RagIntentRoutingAndFallbackTest {
             properties.setEnabled(true);
             properties.setUrl("http://localhost/jev");
             var responses = new java.util.ArrayDeque<>(List.of(
+                    "{\"decision\":{\"noul\":0.10}}",
                     "{\"candidate_0\":{\"noul\":0.85},\"candidate_1\":{\"noul\":0.98}}",
                     "{\"decision\":{\"noul\":0.99}}"));
             var http = new okhttp3.OkHttpClient.Builder().addInterceptor(chain ->

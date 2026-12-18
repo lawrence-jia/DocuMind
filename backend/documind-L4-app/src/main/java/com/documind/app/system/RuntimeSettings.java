@@ -58,9 +58,9 @@ public final class RuntimeSettings implements BeanFactoryPostProcessor, Environm
             var allow = overrides.remove("rag.chat.adaptiveAllowKnowledge");
             if (allow != null) overrides.putIfAbsent("rag.chat.groundingMode",
                     json.valueToTree(allow.asBoolean() ? "HYBRID_LABELED" : "STRICT"));
-            overrides.keySet().removeIf(key -> key.equals("rag.chat.adaptiveEnabled")
+            overrides.keySet().removeIf(key -> !catalog.fields.containsKey(key) && (key.equals("rag.chat.adaptiveEnabled")
                     || key.startsWith("rag.chat.skipL1") || key.startsWith("rag.chat.minimalAgent")
-                    || key.startsWith("rag.chat.agentic"));
+                    || key.startsWith("rag.chat.agentic")));
             return new Snapshot(snapshot.revision(), overrides);
         } catch (IOException e) {
             throw new IllegalStateException("系统配置文件不可用，请检查 " + name);

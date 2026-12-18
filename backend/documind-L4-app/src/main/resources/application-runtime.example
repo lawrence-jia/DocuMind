@@ -42,6 +42,14 @@ sa-token:
   is-read-cookie: false
   is-log: false
 rag:
+  jev:
+    enabled: true
+    protocol: systemone
+    url: https://api.siliconflow.cn/v1/systemone
+    api-key: "${SILICONFLOW_API_KEY}"
+    model: "Kev-4b"
+    timeout-seconds: 60
+    batch-size: 20
   document:
     enrichment:
       # Optional model work runs after chunk/image publication; all disabled by default.
@@ -62,7 +70,7 @@ rag:
       ocr-language: ${DOCUMENT_IMAGE_OCR_LANGUAGE:chi_sim+eng}
   vector:
     type: pg
-    dimension: 768
+    dimension: 1024
   storage:
     type: s3
     kb-bucket: ${STORAGE_DOCUMENT_BUCKET:documind-sources}
@@ -80,24 +88,33 @@ rag:
     orphan-grace-minutes: ${RESOURCE_ORPHAN_GRACE_MINUTES:60}
     keep-image-hosts: ${IMAGE_HOST_KEEP_URL:}
 ai:
+  embedding-ingest-rate-retries: 4
+  embedding-ingest-rpm: 1500
+  embedding-ingest-tpm: 440000
+  embedding-batch-size: 64
+  embedding-batch-max-chars: 64000
   embedding:
-    default-model: snowflake-arctic-embed-768
+    default-model: bge-m3-1024
     candidates:
-      - id: snowflake-arctic-embed-768
-        provider: ollama
-        model: ${EMBEDDING_MODEL:snowflake-arctic-embed:m-long}
-        url: ${EMBEDDING_BASE_URL:http://host.docker.internal:11434}
-        dimension: 768
+      - id: bge-m3-1024
+        provider: openai
+        model: "BAAI/bge-m3"
+        url: https://api.siliconflow.cn/v1
+        api-key: "${SILICONFLOW_API_KEY}"
+        dimension: 1024
+        send-dimensions: false
+        priority: 1
         enabled: true
   rerank:
-    default-model: ${RERANK_MODEL_ID:}
+    default-model: bge-reranker-v2-m3
     candidates:
-      - id: ${RERANK_MODEL_ID:custom-rerank}
+      - id: bge-reranker-v2-m3
         provider: generic
-        model: ${RERANK_MODEL_NAME:}
-        url: ${RERANK_ENDPOINT:}
-        api-key: ${RERANK_API_KEY:}
-        enabled: ${RERANK_ENABLED:false}
+        model: BAAI/bge-reranker-v2-m3
+        url: https://api.siliconflow.cn/v1/rerank
+        api-key: "${SILICONFLOW_API_KEY}"
+        return-documents: true
+        enabled: true
   chat:
     feedback-kinds: ${DOCUMIND_FEEDBACK_KINDS:}
     retrieval-diagnostics-enabled: ${DOCUMIND_RETRIEVAL_DIAGNOSTICS:false}

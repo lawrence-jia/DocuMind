@@ -89,7 +89,8 @@ public class RetrievalFeedbackController {
             Map<String, List<RetrievalDiagnostics.Candidate>> stages,
             List<RagCitation> sent,
             List<Position> positions, QueryIntent intent, List<String> queries,
-            RetrievalPipeline.Quality quality, List<String> followUp) {}
+            RetrievalPipeline.Quality quality, List<String> followUp,
+            List<RetrievalDiagnostics.Round> rounds, String stopReason) {}
 
     /**
      * Runs the production retrieval and prompt budget with controlled queries, without generation.
@@ -110,6 +111,6 @@ public class RetrievalFeedbackController {
         var result = pipeline.search(plan, List.of(kb), options, diagnostics, control);
         var sent = pipeline.citations(plan, result);
         return Results.success(new ReplayResult(diagnostics.stages(), sent, diagnostics.positions(),
-                plan.intent(), plan.queries(), result.quality(), result.followUp()));
+                plan.intent(), plan.queries(), result.quality(), result.followUp(), diagnostics.rounds(), diagnostics.stopReason()));
     }
 }

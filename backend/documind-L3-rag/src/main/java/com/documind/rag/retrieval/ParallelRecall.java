@@ -32,6 +32,11 @@ final class ParallelRecall {
 
     List<Channels> fetch(Scope scope, List<String> queries, int depth,
                          Function<String, Map<String, Double>> expansions) {
+        return fetch(scope, queries, depth, expansions, false);
+    }
+
+    List<Channels> fetch(Scope scope, List<String> queries, int depth,
+                         Function<String, Map<String, Double>> expansions, boolean quick) {
         error.set(null);
         String collection = scope.collectionName();
         var dense = scope.vectorEnabled() ? submit(() -> dense(scope, queries, depth)) : null;
@@ -39,17 +44,17 @@ final class ParallelRecall {
         var entities = new ArrayList<CompletableFuture<List<Hit>>>();
         for (String query : queries) {
             if (scope.keywordEnabled()) lexical.add(submit(() -> limits.database.call(() -> {
-                var weights = expansions.apply(query);
+                Map<String, Double> weights = quick ? Map.of() : expansions.apply(query);
                 return weights.isEmpty() ? search.searchKeywords(collection, query, depth, asOf)
                         : search.searchKeywordsExpanded(collection, query, weights, depth, asOf);
             })));
-            entities.add(submit(() -> limits.database.call(() -> search.searchEntities(collection, query, depth, asOf))));
+            if (!quick) entities.add(submit(() -> limits.database.call(() -> search.searchEntities(collection, query, depth, asOf))));
         }
         var rows = join(dense);
         var results = new ArrayList<Channels>();
         for (int i = 0; i < queries.size(); i++) {
             var keywords = scope.keywordEnabled() ? join(lexical.get(i)) : null;
-            var entity = join(entities.get(i));
+            var entity = quick ? List.<Hit>of() : join(entities.get(i));
             if (error.get() != null && (rows == null || rows.get(i).isEmpty())
                     && (keywords == null || keywords.isEmpty()) && (entity == null || entity.isEmpty()))
                 throw error.get();
@@ -81,6 +86,8 @@ final class ParallelRecall {
         if (rows.size() != queries.size()) throw new IllegalStateException("向量检索批次不完整");
         return rows;
     }
+
+    boolean degraded() { return error.get() != null; }
 
     private void check() {
         if (cancelled.getAsBoolean()) throw new CancellationException();

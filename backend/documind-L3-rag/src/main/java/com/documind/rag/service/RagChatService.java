@@ -590,7 +590,8 @@ public class RagChatService {
                         diagnostic, control);
                 control.check();
                 trace.completeStage(Map.of("evidenceCount", result.evidence().size(), "evidenceStatus", result.quality().name(),
-                        "followUp", result.followUp(), "stages", diagnostic.stages(), "positions", diagnostic.positions()));
+                        "followUp", result.followUp(), "stages", diagnostic.stages(), "positions", diagnostic.positions(),
+                        "rounds", diagnostic.rounds(), "stopReason", diagnostic.stopReason()));
                 if (!pipeline.usable(result)) {
                     if (attachmentContext.present()) {
                         answerAttachments(attachmentContext, summary, historyMessages);

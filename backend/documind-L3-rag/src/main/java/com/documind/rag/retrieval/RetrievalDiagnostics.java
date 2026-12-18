@@ -23,8 +23,59 @@ public class RetrievalDiagnostics {
         return diagnostics;
     }
 
-    void beginFollowUp() {
-        prefix = "followUp/";
+    public record Round(String action, List<String> queries, String ranking, String quality,
+                        List<String> added, List<String> dropped, List<String> selected, List<String> read,
+                        List<String> missing, List<String> stages, String assessment, boolean degraded) {}
+
+    private final List<Round> rounds = new ArrayList<>();
+    private List<String> previous = List.of();
+    private String stopReason = "";
+    private String ranking = "";
+    private List<String> missing = List.of();
+    private final List<String> stageKeys = new ArrayList<>();
+    private boolean degraded;
+    private String assessment = "";
+
+    void assessment(String value) { assessment = value; }
+
+    void missing(List<String> aspects) { missing = aspects; }
+    void finalSelection(List<RagEvidence> evidence) {
+        if (!capture) return;
+        stages.remove(prefix + "selected");
+        record("selected", evidence);
+    }
+
+    public List<Round> rounds() { return List.copyOf(rounds); }
+    public String stopReason() { return stopReason; }
+    void stop(String reason) { stopReason = reason; }
+    void degraded() { degraded = true; }
+    boolean isDegraded() { return degraded; }
+    void ranking(String method) { ranking = method; }
+
+    void round(String action, List<String> queries, String quality, List<RagEvidence> selected, List<RagEvidence> read) {
+        var ids = ids(selected);
+        var added = ids.stream().filter(id -> !previous.contains(id)).toList();
+        var dropped = previous.stream().filter(id -> !ids.contains(id)).toList();
+        rounds.add(new Round(action, List.copyOf(queries), ranking, quality, added, dropped, ids, ids(read),
+                missing, List.copyOf(stageKeys), assessment, degraded));
+        stageKeys.clear();
+        assessment = "";
+        degraded = false;
+        missing = List.of();
+        previous = ids;
+        ranking = "";
+    }
+
+    private List<String> ids(List<RagEvidence> items) {
+        return items.stream().map(item -> {
+            var hit = ((RagEvidence.Vector) item).hit();
+            return hit.kbId() + "/" + hit.chunkId() + "@" + hit.publishedParseVersion();
+        }).toList();
+    }
+
+    void begin(boolean followUp) {
+        prefix = followUp ? "followUp/" : "";
+        degraded = false;
         samples = 0;
         agreement = 0;
     }
@@ -68,6 +119,8 @@ public class RetrievalDiagnostics {
         return positions;
     }
 
+    boolean capturing() { return capture; }
+
     void resolve(RetrievalPatchService feedback) {
         if (!capture) return;
         positions.clear();
@@ -92,7 +145,14 @@ public class RetrievalDiagnostics {
     void record(String name, List<RagEvidence> items) {
         if (!capture) return;
         String key = prefix + name;
+        // Keep the last selection at the stable keys consumed by evaluation clients.
+        if ("selected".equals(name) && stages.containsKey(key)) {
+            int index = 1;
+            while (stages.containsKey(key + "/" + index)) index++;
+            stages.put(key + "/" + index, stages.remove(key));
+        }
         for (int i = 2; stages.containsKey(key); i++) key = prefix + name + "/" + i;
+        if (!"selected".equals(name)) stageKeys.add(key);
         stages.put(
                 key,
                 items.stream()

@@ -34,14 +34,6 @@ public class QueryRewriteService {
         return text.isBlank() || text.codePointCount(0, text.length()) > 2000 ? question : text;
     }
 
-    public List<String> fillGaps(String question, List<String> evidence, String model, Function<ChatRequest, String> invoke) {
-        var output = adaptiveQuery("针对证据缺少的事实，生成最多三个短检索式。必要时改写或拆解。"
-                + "仅返回 JSON 对象，queries 为字符串数组。", Map.of("question", question, "evidence", evidence), model, invoke);
-        var queries = new LinkedHashSet<String>();
-        for (var item : output.path("queries")) if (item.isTextual()) add(queries, item.asText());
-        return List.copyOf(queries);
-    }
-
     private com.fasterxml.jackson.databind.JsonNode adaptiveQuery(String task, Object input, String model,
                                                                 Function<ChatRequest, String> invoke) {
         try {
@@ -164,7 +156,7 @@ public class QueryRewriteService {
         if (!value.isEmpty() && value.codePointCount(0, value.length()) <= 2000) queries.add(value);
     }
 
-    private static String stripCodeFence(String raw) {
+    public static String stripCodeFence(String raw) {
         String content = raw == null ? "" : raw.strip();
         if (content.startsWith("```json")) {
             content = content.substring(7).strip();

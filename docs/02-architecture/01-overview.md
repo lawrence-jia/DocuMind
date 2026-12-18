@@ -23,7 +23,7 @@ DocuMind 当前运行 Java 主服务和 Python 文档解析服务，用 PostgreS
 | --- | --- | --- |
 | 增强解析服务 | `rag.document.parsing.enhanced.*`（默认 `mineru` / `PaddleOCR-VL-1.6`） | 外部高精度版面分析与 OCR 服务，通过 HTTP 接口补充或替代内置 `docreader` |
 | JEV 上下文判别重排 | `JevDecisionClient`（`documind-L1-repository`） | 多跳问答时，把首轮已查到的证据作为上下文，对二跳候选做判别式打分 |
-| 外部模型服务 | `OpenAiCompatibleChatAdapter`、`OllamaEmbeddingClient`、`ConfiguredReranker` | 对接 OpenAI 兼容 Chat/VLM、Ollama Embedding 与 Cross-Encoder Rerank 模型 |
+| 外部模型服务 | `OpenAiCompatibleChatAdapter`、`OpenAiEmbeddingClient`、`OllamaEmbeddingClient`、`ConfiguredReranker` | 对接 OpenAI 兼容 Chat/VLM、OpenAI 兼容及 Ollama Embedding 与 Cross-Encoder Rerank 模型 |
 
 > **说明：ParadeDB（PG16）单库选型权衡**
 >
@@ -155,7 +155,7 @@ sequenceDiagram
 ### 检索与流式问答
 
 1. `ChatTaskService` 在同一事务里创建消息和任务。数据库按用户与请求 ID 去重，每个会话只允许一条运行中任务。
-2. `RetrievalPipeline` 统一术语归一化、改写和证据判定。向量与关键词并行检索，按固定顺序融合，重排后检查发布版本。证据不足时最多补查一轮。
+2. `RetrievalPipeline` 统一术语归一化、改写和证据判定。向量与关键词并行检索，按固定顺序融合，重排后检查发布版本。证据不足时扩大召回，再按需规划补查和精读片段。
 3. `RagPromptBuilder` 按预算组装上下文。问答和回放从实际进入提示词的片段生成引用。
 4. `RagChatService` 管理原始生成请求及 SSE 连接。`ChatTaskCluster` 同步进度、处理跨节点接管和取消，回收失去租约的任务。
 

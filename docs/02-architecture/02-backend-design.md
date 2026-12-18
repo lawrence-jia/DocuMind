@@ -13,7 +13,7 @@ Java 后端按 `L0–L4` 七个 Maven 模块分层，内部遵循 Controller、S
 | `documind-L1-doc` | `com.documind.doc` | 纯无状态文档解析路由（`DocumentExtractor`）、块感知自适应分块（`DocumentChunkingService` / `AdaptiveSplitter`）与源码偏移对齐 |
 | `documind-L1-identity` | `com.documind.identity` | Sa-Token 登录认证、角色权限、`AuthServiceImpl`（含 Redis 登录防爆破限流）与 `UserContextInterceptor` |
 | `documind-L2-kb` | `com.documind.kb` | 知识库与文档生命周期、入库状态机与蓝绿发布（`KnowledgeDocumentIndexWriter`）、图片增强、后处理扇出、数据源同步与 `PgKnowledgeVectorSearchService` |
-| `documind-L3-rag` | `com.documind.rag` | 会话历史与摘要、术语归一化与映射管理、查询改写、混合召回与重排（`RagRetrievalService`）、统一检索与一次补查（`RetrievalPipeline`）、跨节点续传（`ChatTaskCluster`）、Prompt 防注入组装、SSE 输出、检索反馈学习、`RagTraceRecorder` 与 Trace 查询接口 |
+| `documind-L3-rag` | `com.documind.rag` | 会话历史与摘要、术语归一化与映射管理、查询改写、混合召回与重排（`RagRetrievalService`）、统一检索、按需规划与工具循环（`RetrievalPipeline`、`MinimalAgent`）、跨节点续传（`ChatTaskCluster`）、Prompt 防注入组装、SSE 输出、检索反馈学习、`RagTraceRecorder` 与 Trace 查询接口 |
 | `documind-L4-app` | `com.documind.app` | 启动入口 `DocumindApplication`、Flyway 数据库迁移脚本（`V1`–`V22`）、初始管理员引导、全局配置、仪表盘统计（Redis 60s 缓存）、运行态探活（`SystemRuntimeService`）、审计日志查询与头像管理 |
 
 ```mermaid
@@ -51,12 +51,12 @@ flowchart TD
     B --> C["Flyway 迁移 (DatabaseMigrations)<br/>校验 baseline 契约后执行 V1–V22 SQL"]
     C --> D["HikariCP / Redisson / RocketMQ 自动装配"]
     D --> E["StorageInitializer (@PostConstruct)<br/>Redisson 加锁创建 3 个 S3 桶"]
-    E --> F["EmbeddingDimensionStartupCheck (ApplicationRunner)<br/>强制校验向量维度=768 及物理列类型 vector(768)"]
+    E --> F["EmbeddingDimensionStartupCheck (ApplicationRunner)<br/>核对模型、配置与两张向量表的维度"]
     F --> G["InitialAdminRunner (ApplicationRunner)<br/>按需初始化默认管理员账号"]
     G --> H["Tomcat 监听 :9090 (/api/documind)<br/>@Scheduled 巡检任务就绪"]
 ```
 
-> 说明：`DatabaseMigrations` 禁用了无条件的 `baselineOnMigrate`，遇到非空但未纳入版本管理的库会拒绝自动接管，除非显式传入 `--adopt-existing` 并通过 `/db/baseline-columns.properties` 列契约与索引检查。`EmbeddingDimensionStartupCheck` 会在启动期校验 `rag.vector.dimension` 与数据库 `t_knowledge_vector.embedding` 物理定义同为 `768` 维，配置不匹配直接阻断启动。
+> 说明：`DatabaseMigrations` 禁用了无条件的 `baselineOnMigrate`，遇到非空但未纳入版本管理的库会拒绝自动接管，除非显式传入 `--adopt-existing` 并通过 `/db/baseline-columns.properties` 列契约与索引检查。`EmbeddingDimensionStartupCheck` 会在启动期校验 `rag.vector.dimension` 与默认模型、`t_knowledge_vector.embedding` 和 `t_retrieval_patch.embedding` 物理定义一致，当前为 `1024` 维，配置不匹配直接阻断启动。
 
 ## 拦截器链与认证上下文
 
@@ -103,7 +103,7 @@ HTTP 请求进入业务 Controller 前，依次经过上传限流过滤器与认
 | 抽象能力 | 核心接口 / 类 | 底层实现与职责 |
 | --- | --- | --- |
 | 对话与视觉模型 | `ChatClient` / `ConfiguredChatClient` | `OpenAiCompatibleChatAdapter` 基于 OkHttp3 + Gson 对接 OpenAI 兼容协议，支持同步调用、SSE 流式回调与 `Call.cancel()` 主动中断；自动解析 `resource://` 图片引用为多模态输入 |
-| 向量模型 | `EmbeddingService` / `ChunkEmbeddingService` | `RoutingEmbeddingService` 结合 `EmbeddingModelRegistry` 按模型名路由到对应客户端（如 `OllamaEmbeddingClient`）；`ChunkEmbeddingService` 提供批量切片向量化 |
+| 向量模型 | `EmbeddingService` / `ChunkEmbeddingService` | `RoutingEmbeddingService` 结合 `EmbeddingModelRegistry` 按模型名路由到对应客户端（`OpenAiEmbeddingClient` 或 `OllamaEmbeddingClient`）。`ChunkEmbeddingService` 提供批量切片向量化 |
 | 重排与多跳判别 | `ConfiguredReranker` / `JevDecisionClient` | `ConfiguredReranker` 调用外部 Cross-Encoder Rerank API；`JevDecisionClient` 在多跳检索时携带先验已获证据对候选做上下文判别打分 |
 | 向量仓储 | `VectorStoreService` / `VectorStoreAdmin` | `PgVectorStoreService` 通过 jOOQ `DSLContext` 批量写入 `t_knowledge_vector`（`?::jsonb` 与 `?::vector` 绑定），强制校验同知识库 `embedding_model_signature` 一致 |
 | 对象存储与受控资源 | `ObjectStorageClient` / `FileStorageService` / `ResourceCatalog` | `S3ObjectStorageClientImpl` 基于 AWS S3 SDK v2 对接 RustFS/MinIO；`ResourceCatalog` 为解析图片和对话附件分配 `resource://<22位句柄>` 并管理所有权与过期清理 |
@@ -144,7 +144,7 @@ erDiagram
 | --- | --- | --- |
 | 知识库与数据源 | `t_knowledge_base`、`t_knowledge_data_source`、`t_knowledge_data_source_run` | 知识库配置（Embedding 模型、集合名 `collection_name`、检索与增强配置）、外部数据源及同步运行记录 |
 | 文档与版本治理 | `t_knowledge_document`、`t_knowledge_document_extraction`、`t_document_index_allocation` | 文档元数据、`chunk_version` 与已发布版本 `published_parse_version`、解析结果独立缓存、存储配额预留账本 |
-| 分块与向量 | `t_knowledge_chunk`、`t_knowledge_vector` | 父子切片正文、`published` 蓝绿标记、码点偏移与 `source_locators`；`vector(768)` 单表向量索引 |
+| 分块与向量 | `t_knowledge_chunk`、`t_knowledge_vector` | 父子切片正文、`published` 蓝绿标记、码点偏移与 `source_locators`；`vector(1024)` 单表向量索引 |
 | 异步阶段与任务 | `t_knowledge_document_chunk_log`、`t_document_processing_stage`、`t_document_image_task`、`t_document_postprocess`、`t_document_enrichment_task` | 文档分块日志与截止时间、各阶段明细、图片增强 Outbox、后处理编排与原子增强子任务 |
 | RAG 会话与反馈 | `t_conversation`、`t_message`、`t_chat_task`、`t_chat_attachment`、`t_message_feedback`、`t_query_term_mapping`、`t_retrieval_patch` | 会话与多轮摘要、消息与来源引用、问答任务状态、对话附件、点踩反馈、术语归一化映射及检索补丁 |
 | 系统、用户与追踪 | `t_user`、`t_stored_resource`、`t_biz_change_log`、`t_rag_trace_run`、`t_rag_trace_node` | 用户表、受控资源目录、操作审计表、RAG 全链路追踪主表与各阶段节点表 |

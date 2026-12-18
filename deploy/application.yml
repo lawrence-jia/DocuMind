@@ -16,7 +16,7 @@ spring:
     password: "${DB_PASSWORD}"
     driver-class-name: org.postgresql.Driver
     hikari:
-      maximum-pool-size: 10
+      maximum-pool-size: 20
       minimum-idle: 5
       connection-timeout: 5000
   data:
@@ -59,16 +59,26 @@ rag:
     grounding-mode: HYBRID_LABELED
     intent-routing-enabled: false
     multihop-expansion-enabled: false
+    retrieval-diagnostics-enabled: true
+    max-output-tokens: 16384
+    max-concurrent-tasks: 8
+    sse-writer-threads: 8
   jev:
     enabled: true
-    protocol: systemone
-    url: https://ai-gateway.edgeone.link/v1/systemone
-    api-key: "${JEV_API_KEY}"
-    model: "@makers/jev"
+    protocol: openai-chat
+    url: http://127.0.0.1:3425/v1/chat/completions
+    api-key: "${CHAT_API_KEY}"
+    model: "workbuddy/deepseek-v4.1-flash"
+    reasoning-effort: ""
     timeout-seconds: 60
     batch-size: 20
   limits:
-    wait-ms: 15000
+    database: 16
+    jev: 8
+    chat: 8
+    embedding: 8
+    queue: 16
+    wait-ms: 30000
   document:
     enrichment:
       summary: false
@@ -97,7 +107,7 @@ rag:
     retrieval-enabled: false
   vector:
     type: pg
-    dimension: 768
+    dimension: 1024
   storage:
     type: s3
     kb-bucket: documind-sources
@@ -112,14 +122,21 @@ rag:
       path-style: true
 
 ai:
+  embedding-ingest-rate-retries: 4
+  embedding-ingest-rpm: 1500
+  embedding-ingest-tpm: 440000
+  embedding-batch-size: 64
+  embedding-batch-max-chars: 64000
   embedding:
-    default-model: embeddinggemma-300m-768
+    default-model: bge-m3-1024
     candidates:
-      - id: embeddinggemma-300m-768
-        provider: ollama
-        model: embeddinggemma:300m-bf16
-        url: http://127.0.0.1:11434
-        dimension: 768
+      - id: bge-m3-1024
+        provider: openai
+        model: "BAAI/bge-m3"
+        url: https://api.siliconflow.cn/v1
+        api-key: "${SILICONFLOW_API_KEY}"
+        dimension: 1024
+        send-dimensions: false
         priority: 1
         enabled: true
   rerank:
@@ -128,9 +145,10 @@ ai:
       - id: bge-reranker-v2-m3
         provider: generic
         model: BAAI/bge-reranker-v2-m3
-        url: http://127.0.0.1:18088/v1/rerank
-        api-key: "${RERANK_API_KEY}"
-        enabled: false
+        url: https://api.siliconflow.cn/v1/rerank
+        api-key: "${SILICONFLOW_API_KEY}"
+        return-documents: true
+        enabled: true
   chat:
     default-model: deepseek-v4.1-flash
     vision-model: ""

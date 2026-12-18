@@ -1,6 +1,11 @@
 package com.documind.rag.retrieval;
 
 import com.documind.kb.service.KnowledgeVectorSearchService.Hit;
+import com.documind.kb.service.KnowledgeVectorSearchService;
+import com.documind.kb.service.KnowledgeBaseCatalog;
+import com.documind.kb.service.RetrievalPatchService;
+import com.documind.repository.chat.ChatRequest;
+import com.documind.repository.embedding.EmbeddingService;
 import com.documind.kb.service.RetrievalPatchService.Kind;
 import com.documind.rag.config.RagChatProperties;
 import com.documind.rag.prompt.RagPromptBuilder;
@@ -13,7 +18,8 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 
 import java.time.OffsetDateTime;
-import java.util.List;
+import java.util.*;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -23,42 +29,230 @@ import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
 
 class RetrievalPipelineTest {
-    final RagRetrievalService retrieval = mock(RagRetrievalService.class);
+    final KnowledgeBaseCatalog catalog = mock(KnowledgeBaseCatalog.class);
+    final KnowledgeVectorSearchService search = mock(KnowledgeVectorSearchService.class);
+    final EmbeddingService embeddings = mock(EmbeddingService.class);
+    final RetrievalPatchService patches = mock(RetrievalPatchService.class);
     final QueryRewriteService rewrite = mock(QueryRewriteService.class);
     final JevDecisionClient judge = mock(JevDecisionClient.class);
     final ResourceLimiter limits = new ResourceLimiter(1, 1, 1, 1, 1, 50, false);
     final RagChatProperties properties = new RagChatProperties();
     final ChatClient client = mock(ChatClient.class);
+    final AiModelProperties models = new AiModelProperties();
+    final RagRetrievalService retrieval = new RagRetrievalService(catalog, embeddings, search, properties,
+            mock(ConfiguredReranker.class), Optional.of(judge), patches, Optional.empty());
     final RetrievalPipeline pipeline = new RetrievalPipeline(retrieval, mock(QueryTermNormalizer.class), rewrite,
-            new RagPromptBuilder(properties, new ObjectMapper()), judge, limits, client, new AiModelProperties(), properties);
+            new RagPromptBuilder(properties, new ObjectMapper()), judge, limits, client, models, properties);
     final Plan plan = new Plan("topic", QueryRewriteService.QueryIntent.KB_SEARCH, List.of("topic"), false);
-    final List<RagEvidence> evidence = List.of(new RagEvidence.Vector(new Hit("a", "d", "kb", "topic", .1, "Book", "txt")));
+    final Hit first = hit("a", "topic");
+    final Hit second = hit("b", "intermediate");
+    final Hit answer = hit("c", "answer");
+    final List<ChatRequest> calls = new ArrayList<>();
+
+    private static Hit hit(String id, String body) {
+        return new Hit(id, "d", "kb", body, .1, "Book", "txt");
+    }
     final OffsetDateTime time = OffsetDateTime.parse("2026-01-01T00:00:00Z");
     final Options options = new Options(null, "draft", 2, time);
-    final RetrievalDiagnostics diagnostics = RetrievalDiagnostics.online(false);
+    final RetrievalDiagnostics diagnostics = new RetrievalDiagnostics();
 
     RetrievalPipelineTest() {
         properties.setFeedbackKinds(List.of(Kind.question));
+        properties.setMultihopExpansionEnabled(false);
+        properties.setQueryExpansionEnabled(false);
+        models.getChat().setDefaultModel("test");
         when(judge.isEnabled()).thenReturn(true);
         when(judge.decide(eq(JevTaskType.EVIDENCE_SUFFICIENCY), anyString(), anyList())).thenReturn(false);
-        when(retrieval.retrieveRouted(anyList(), any(), eq(properties.getFeedbackKinds()), eq("draft"),
-                same(diagnostics), eq(time))).thenReturn(evidence);
+        when(catalog.requireReady("kb")).thenReturn(new KnowledgeBaseCatalog.Scope("kb", "Book", "collection", "vector"));
+        when(embeddings.embed(anyString(), eq("vector"))).thenReturn(List.of(1f));
+        when(search.search(eq("collection"), any(), anyInt(), eq(time))).thenReturn(List.of(first));
+        when(search.expand(eq("collection"), anyList(), eq(time))).thenAnswer(c -> c.getArgument(1));
+        when(search.retainCurrent(eq("collection"), anyList(), eq(time))).thenAnswer(c -> c.getArgument(1));
     }
 
-    @Test void supplementsAtMostOnceWithSameScopeTimeDraftAndBudget() {
+    private void actions(String... responses) {
+        when(client.newCall(any())).thenAnswer(c -> {
+            var response = responses[calls.size()];
+            calls.add(c.getArgument(0));
+            var call = mock(ChatClient.Call.class);
+            doAnswer(execution -> {
+                execution.<ChatClient.DeltaListener>getArgument(0).onDelta(response);
+                return null;
+            }).when(call).execute(any());
+            return call;
+        });
+    }
+
+    private Result run() {
+        return pipeline.search(plan, List.of("kb", "kb"), options, diagnostics, Control.replay());
+    }
+
+    @Test void plansThenReadsAndSearchesInOneScopeWithoutReembeddingOrRejudgingIdenticalEvidence() {
         properties.setMaxSearchQuestions(1);
-        when(rewrite.fillGaps(anyString(), anyList(), any(), any())).thenReturn(List.of("topic", "gap", "extra"));
-        var next = List.of(new RagRetrievalService.Target("kb", List.of("gap"), 2));
-        when(retrieval.retrieveRouted(eq(next), any(), eq(properties.getFeedbackKinds()), eq("draft"),
-                same(diagnostics), eq(time), eq(evidence), eq("topic"))).thenReturn(evidence);
-        var result = pipeline.search(plan, List.of("kb", "kb"), options, diagnostics, Control.replay());
-        assertEquals(List.of("gap"), result.followUp());
+        actions("""
+                {"missing_aspects":["missing name"],"follow_up_queries":["topic","gap","extra"]}
+                """, """
+                {"action":"read","handles":["chunk://2","chunk://99","external-id"]}
+                """, """
+                {"action":"search","queries":["answer"],"keep_evidence_ids":["chunk://1"]}
+                """);
+        when(search.searchKeywords(eq("collection"), eq("gap"), anyInt(), eq(time))).thenReturn(List.of(second));
+        when(search.searchKeywords(eq("collection"), eq("answer"), anyInt(), eq(time))).thenReturn(List.of(answer));
+        when(judge.decide(any(), anyString(), anyList())).thenAnswer(c ->
+                c.<List<String>>getArgument(2).stream().anyMatch(text -> text.contains("answer")));
+        var result = run();
+        assertEquals(List.of("gap", "answer"), result.followUp());
+        assertEquals(Quality.SUFFICIENT, result.quality());
+        assertEquals(List.of("answer", "topic"), result.evidence().stream().map(RagEvidence::content).toList());
+        assertEquals("SUFFICIENT", diagnostics.stopReason());
+        assertEquals(List.of("QUICK", "EXPAND", "PLAN_SEARCH", "READ", "SEARCH"),
+                diagnostics.rounds().stream().map(RetrievalDiagnostics.Round::action).toList());
+        assertEquals(1, diagnostics.rounds().get(3).read().size());
+        assertEquals(List.of("missing name"), diagnostics.rounds().get(2).missing());
+        assertEquals("c", diagnostics.stages().get("followUp/selected").get(0).chunkId());
+        assertEquals("c", pipeline.citations(plan, result).get(0).chunkId());
+        assertEquals(6, calls.get(2).messages().size());
+        verify(catalog).requireReady("kb");
+        verify(embeddings).embed("topic", "vector");
+        verify(judge, times(3)).decide(eq(JevTaskType.EVIDENCE_SUFFICIENCY), eq("topic"), anyList());
+        verify(patches).search("kb", "gap", List.of(Kind.question), "draft", 30, time);
+        verify(patches).positions(eq("kb"), anyList());
+    }
+
+    @Test void followUpExcludesPriorEvidenceBeforeRerankingAndRetainsActualScores() {
+        actions("{\"queries\":[\"gap\"]}", "{\"action\":\"finish\"}");
+        when(search.search(eq("collection"), any(), eq(30), eq(time)))
+                .thenReturn(List.of(first, second), List.of(first, second, answer, hit("d", "alternative")));
+        when(judge.scoreWithContext(eq("topic"), anyList(), eq(List.of()))).thenReturn(List.of(
+                new ConfiguredReranker.Rank(0, .85), new ConfiguredReranker.Rank(1, .75)));
+        when(judge.scoreWithContext(eq("topic\ngap"), anyList(), anyList())).thenReturn(List.of(
+                new ConfiguredReranker.Rank(0, .8), new ConfiguredReranker.Rank(1, .6)));
+        var result = run();
+        verify(judge).scoreWithContext("topic\ngap", List.of(
+                new JevDecisionClient.Candidate("Book", "answer"),
+                new JevDecisionClient.Candidate("Book", "alternative")), List.of(
+                new JevDecisionClient.Evidence("Book", "topic", .85),
+                new JevDecisionClient.Evidence("Book", "intermediate", .75)));
+        assertEquals(List.of("answer", "topic"), result.evidence().stream().map(RagEvidence::content).toList());
+    }
+
+    @Test void staleEvidenceDoesNotBypassStrictGroundingOrLoopForever() {
+        actions("{\"queries\":[\"gap\"]}", "{\"action\":\"search\",\"queries\":[\"new\"]}");
+        var result = run();
+        assertEquals("NO_PROGRESS", diagnostics.stopReason());
         assertEquals(Quality.PARTIAL, result.quality());
         assertTrue(pipeline.citations(plan, result).isEmpty());
         properties.setGroundingMode(RagChatProperties.GroundingMode.HYBRID_LABELED);
         assertEquals("a", pipeline.citations(plan, result).get(0).chunkId());
-        verify(rewrite, times(1)).fillGaps(anyString(), anyList(), any(), any());
-        verify(judge, times(2)).decide(eq(JevTaskType.EVIDENCE_SUFFICIENCY), eq("topic"), anyList());
+        verify(judge).decide(any(), anyString(), anyList());
+    }
+
+    @Test void finishNeverAcceptsAnUnknownHandleOrOverridesTheJudge() {
+        actions("{\"action\":\"finish\",\"selected_handles\":[\"foreign\",\"chunk://41\"]}");
+        var result = run();
+        assertEquals(Quality.PARTIAL, result.quality());
+        assertEquals("AGENT_FINISH", diagnostics.stopReason());
+        assertTrue(pipeline.citations(plan, result).isEmpty());
+    }
+
+    @Test void stopWhenReadAttemptsToLeaveTheRun() {
+        actions("{\"action\":\"read\",\"handles\":[\"external-id\",\"chunk://42\"]}");
+        assertEquals(Quality.PARTIAL, run().quality());
+        assertEquals("NO_NEW_HANDLES", diagnostics.stopReason());
+        assertEquals(1, calls.size());
+    }
+
+    @Test void repeatedQueryOrMalformedPlanCannotTriggerExtraRecall() {
+        actions("{\"action\":\"search\",\"queries\":[\"TOPIC\"]}", "not json");
+        assertEquals(List.of(), run().followUp());
+        assertEquals("NO_NEW_QUERIES", diagnostics.stopReason());
+        var another = new RetrievalDiagnostics();
+        pipeline.search(plan, List.of("kb"), options, another, Control.replay());
+        assertEquals("INVALID_ACTION", another.stopReason());
+    }
+
+    @Test void cancellationDuringToolCallReleasesTheSlotAndStopsRecall() {
+        var active = new AtomicReference<ChatClient.Call>();
+        var stopped = new AtomicBoolean();
+        var call = mock(ChatClient.Call.class);
+        when(client.newCall(any())).thenReturn(call);
+        doAnswer(c -> {
+            assertSame(call, active.get());
+            stopped.set(true);
+            c.<ChatClient.DeltaListener>getArgument(0).onDelta("cancel");
+            return null;
+        }).when(call).execute(any());
+        assertThrows(CancellationException.class, () -> pipeline.search(plan, List.of("kb"), options,
+                diagnostics, new Control(stopped::get, active)));
+        assertNull(active.get());
+        assertEquals(0, limits.chat.pressure());
+        verify(call).cancel();
+        verify(embeddings).embed("topic", "vector");
+    }
+
+    @Test void stepBudgetAndToolSwitchBoundPlanning() {
+        properties.setMinimalAgentMaxSteps(1);
+        actions("{\"queries\":[\"gap\"]}", "{\"action\":\"read\",\"handles\":[\"chunk://1\"]}");
+        run();
+        assertEquals("STEP_LIMIT", diagnostics.stopReason());
+        assertEquals(2, calls.size());
+    }
+
+    @Test void sufficientEvidenceReturnsWithoutExpandingOrPlanning() {
+        when(judge.decide(any(), anyString(), anyList())).thenReturn(true);
+        assertEquals(Quality.SUFFICIENT, run().quality());
+        assertEquals(1, diagnostics.rounds().size());
+        verify(search, never()).searchEntities(anyString(), anyString(), anyInt(), any());
+        verifyNoInteractions(rewrite, client);
+    }
+
+    @Test void rechecksPublishedSourcesAfterJudgingBeforeSendingAnyCitation() {
+        when(judge.decide(any(), anyString(), anyList())).thenReturn(true);
+        when(search.retainCurrent(anyString(), anyList(), eq(time))).thenReturn(List.of(first), List.of());
+        var result = run();
+        assertEquals("SOURCE_CHANGED", diagnostics.stopReason());
+        assertEquals(Quality.EMPTY, result.quality());
+        assertTrue(diagnostics.stages().get("selected").isEmpty());
+        assertTrue(pipeline.citations(plan, result).isEmpty());
+    }
+
+    @Test void disabledToolsStillAllowOnePlannedSearch() {
+        properties.setMinimalAgentEnabled(false);
+        actions("{\"action\":\"search\",\"queries\":[\"gap\"]}");
+        assertEquals(List.of("gap"), run().followUp());
+        assertEquals("AGENT_DISABLED", diagnostics.stopReason());
+        assertEquals(1, calls.size());
+    }
+
+    @Test void optionalChannelOutageRetainsPreviouslyValidatedEvidence() {
+        actions("{\"queries\":[\"gap\"]}");
+        when(embeddings.embed("gap", "vector")).thenThrow(new IllegalStateException("offline"));
+        var result = run();
+        assertEquals("RECALL_UNAVAILABLE", diagnostics.stopReason());
+        assertEquals("topic", result.evidence().get(0).content());
+        assertTrue(diagnostics.rounds().get(2).degraded());
+    }
+
+    @Test void failedDecisionDoesNotBypassStrictGrounding() {
+        when(judge.decide(any(), anyString(), anyList())).thenThrow(new IllegalStateException("offline"));
+        var result = run();
+        assertEquals("JEV_UNAVAILABLE", diagnostics.stopReason());
+        assertFalse(pipeline.usable(result));
+        verifyNoInteractions(client);
+    }
+
+    @Test void newQueriesAreBatchedWithOneEmbeddingAndSearchRequest() {
+        properties.setMinimalAgentEnabled(false);
+        var batch = List.of("gap1", "gap2");
+        when(embeddings.embedQueries(batch, "vector")).thenReturn(List.of(List.of(1f), List.of(2f)));
+        when(search.searchBatch(eq("collection"), anyList(), eq(30), eq(time)))
+                .thenReturn(List.of(List.of(first), List.of(second)));
+        actions("{\"queries\":[\"gap1\",\"gap2\",\"GAP1\"]}");
+        assertEquals(batch, run().followUp());
+        verify(embeddings).embedQueries(batch, "vector");
+        verify(search).searchBatch(eq("collection"), anyList(), eq(30), eq(time));
+        assertEquals(List.of("followUp/fused"), diagnostics.rounds().get(2).stages().stream()
+                .filter(k -> k.endsWith("fused")).toList());
     }
 
     @Test void skipsOptionalWorkWhenResourcesAreSaturated() {
@@ -73,20 +267,21 @@ class RetrievalPipelineTest {
         var result = pipeline.search(fixed, List.of("kb"), options, diagnostics, Control.replay());
         assertEquals(Quality.UNCHECKED, result.quality());
         assertEquals(1, pipeline.citations(fixed, result).size());
-        verify(retrieval).retrieveRouted(eq(List.of(new RagRetrievalService.Target("kb", fixed.queries(), 2))),
-                any(), eq(List.of(Kind.question)), eq("draft"), same(diagnostics), eq(time));
+        verify(patches).search("kb", "controlled", List.of(Kind.question), "draft", 30, time);
+        assertEquals("FIXED_QUERIES", diagnostics.stopReason());
         verifyNoInteractions(judge, rewrite, client);
     }
 
     @Test void cancellationStopsBeforeFirstRecall() {
         var cancelled = new Control(() -> true, new AtomicReference<>());
         assertThrows(CancellationException.class, () -> pipeline.search(plan, List.of("kb"), options, diagnostics, cancelled));
-        verifyNoInteractions(retrieval, judge, rewrite, client);
+        verifyNoInteractions(catalog, embeddings, judge, rewrite, client);
     }
 
     @Test void confidenceShortcutWorksWithTraceCaptureOff() {
         properties.setFastAgreement(.2);
-        diagnostics.compare(evidence, evidence);
+        var diagnostics = RetrievalDiagnostics.online(false);
+        when(search.searchKeywords(eq("collection"), eq("topic"), anyInt(), eq(time))).thenReturn(List.of(first));
         assertEquals(Quality.SUFFICIENT, pipeline.search(plan, List.of("kb"), options, diagnostics, Control.replay()).quality());
         verify(judge, never()).decide(any(), anyString(), anyList());
     }

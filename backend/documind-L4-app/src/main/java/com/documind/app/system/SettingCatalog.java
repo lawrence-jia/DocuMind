@@ -135,8 +135,13 @@ final class SettingCatalog {
                     p.getFeedbackKinds().contains(kind), null, null, List.of()));
         }
         group("自适应检索", "rag.chat", p,
-                "followUpEnabled=证据不足时补查一次 statisticalPassEnabled=统计放行 " +
+                "followUpEnabled=证据不足时按需补查 statisticalPassEnabled=统计放行 " +
+                "skipL1Similarity=跳过深搜相似度下限 skipL1Coverage=跳过深搜覆盖率下限 " +
                 "fastSimilarity=快路径相似度 fastAgreement=快路径一致度 fastCoverage=快路径覆盖率");
+        group("检索智能体", "rag.chat", p,
+                "minimalAgentEnabled=启用工具循环 minimalAgentMaxSteps=最多工具步数 " +
+                "minimalAgentMaxOutputTokens=单步输出Token上限 minimalAgentSnippetMaxChars=证据摘要字符上限 " +
+                "minimalAgentMaxReadPerTurn=单次精读片段上限 minimalAgentOverlapStopThreshold=停止补查重叠率");
         group("查询改写与扩展", "rag.chat", p,
                 "queryRewriteEnabled=查询改写 intentRoutingEnabled=意图路由 maxSearchQuestions=最多检索问题数 " +
                 "queryExpansionEnabled=查询扩展 synonymExpansionEnabled=同义词扩展 preRerankExpansionEnabled=重排前扩展 " +

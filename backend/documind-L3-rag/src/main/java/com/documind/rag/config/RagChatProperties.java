@@ -20,6 +20,14 @@ public class RagChatProperties {
     @Min(1) @Max(8192) private int evidenceTokens = 4096;
     // Conservative benchmark defaults. Disable for uncalibrated embedding spaces.
     private boolean followUpEnabled = true;
+    private boolean minimalAgentEnabled = true;
+    @Min(1) @Max(5) private int minimalAgentMaxSteps = 4;
+    @Min(128) @Max(2048) private int minimalAgentMaxOutputTokens = 256;
+    @Min(80) @Max(1200) private int minimalAgentSnippetMaxChars = 360;
+    @DecimalMin("0.1") @DecimalMax("1.0") private double minimalAgentOverlapStopThreshold = .90;
+    @Min(1) @Max(10) private int minimalAgentMaxReadPerTurn = 3;
+    @DecimalMin("0.0") @DecimalMax("1.0") private double skipL1Similarity = .45;
+    @DecimalMin("0.0") @DecimalMax("1.0") private double skipL1Coverage = .80;
     private boolean statisticalPassEnabled = true;
     private double fastSimilarity = .65;
     private double fastAgreement = .40;

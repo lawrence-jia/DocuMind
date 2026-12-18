@@ -6,7 +6,9 @@ DocuMind 是独立的知识库检索与问答系统。Java 后端负责文档入
 
 ## 问答架构
 
-问答、管理端回放和反馈补丁预览共用 [RetrievalPipeline](backend/documind-L3-rag/src/main/java/com/documind/rag/retrieval/RetrievalPipeline.java)。检索经过向量、关键词、实体和可选反馈通道，加权 RRF 融合后重排并校验原文版本。证据不足时最多生成一轮补查词。复杂 Agent 编排留在独立系统中。
+问答、管理端回放和反馈补丁预览共用 [RetrievalPipeline](backend/documind-L3-rag/src/main/java/com/documind/rag/retrieval/RetrievalPipeline.java)。首轮向量与关键词召回的证据够用时，直接进入回答。证据不足时扩大召回，仍有缺口再由 [MinimalAgent](backend/documind-L3-rag/src/main/java/com/documind/rag/retrieval/MinimalAgent.java) 规划检索词、查找和精读片段。工具只能在当前请求的知识库范围内操作。每一轮都沿用相同的检索实现和原文校验规则。
+
+管理端「检索回放」按当前配置重跑单轮问题。「链路追踪」可按任务 ID 查看历史任务实际执行的步骤、证据变化和停止原因。开启检索诊断后还能逐项核对最终送入模型的引用。
 
 同一请求只在一个节点执行，任一节点都可以接管 SSE 订阅和取消任务。PostgreSQL 保存请求、租约与终态，Redis 保存最新快照和订阅状态。节点离线后保留可恢复的部分文本并标记失败。详见[检索与任务生命周期](docs/02-architecture/04-rag-pipeline.md)和[双实例验证](docs/优化.md)。
 

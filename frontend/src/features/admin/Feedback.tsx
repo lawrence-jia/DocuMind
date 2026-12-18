@@ -5,6 +5,8 @@ import type { Page, Scope, Source } from '../../api/types'
 import { ErrorText, State, Pager } from '../../ui/Common'
 import { Details, Identifier, PageTitle, useListParams } from './Common'
 import { pct } from './Dashboard'
+import { quality, RetrievalRounds, type RetrievalPath } from './RetrievalRounds'
+
 type Candidate = {
   kbId: string
   docId: string
@@ -13,13 +15,7 @@ type Candidate = {
   matched: string[]
   context: string[]
 }
-const quality = {
-  SUFFICIENT: '证据充分',
-  PARTIAL: '证据不足',
-  EMPTY: '未命中',
-  UNCHECKED: '未判定充分性',
-}
-type Replay = {
+type Replay = RetrievalPath & {
   stages: Record<string, Candidate[]>
   sent: Source[]
   positions: unknown[]
@@ -63,7 +59,10 @@ function ReplayForm({ kbId }: { kbId: string }) {
   return (
     <section>
       <h2>检索回放</h2>
-      <p>按当前配置回放单轮问题。可能调用模型改写或补查，不生成最终回答。</p>
+      <p>
+        按当前配置重跑单轮检索，可能调用模型规划和补查。查看历史任务的实际执行步骤，请在
+        <Link to="/admin/traces">链路管理</Link>按任务 ID 查询。
+      </p>
       <State q={kb} />
       {kb.data &&
         (!kb.data.length ? (
@@ -119,6 +118,7 @@ function ReplayForm({ kbId }: { kbId: string }) {
           </p>
           {!!result.queries?.length && <p>检索词 · {result.queries.join('、')}</p>}
           {!!result.followUp?.length && <p>补查词 · {result.followUp.join('、')}</p>}
+          <RetrievalRounds {...result} />
           {result.sent.map((s) => (
             <details key={s.index}>
               <summary>{s.docName || s.docId}</summary>

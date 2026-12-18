@@ -3,6 +3,7 @@ import { Link, useLocation, useParams } from 'react-router-dom'
 import { ArrowLeft, ArrowUpRight, Search } from 'lucide-react'
 import { date, enc, useData } from '../../api/http'
 import { Pager, State, ErrorText } from '../../ui/Common'
+import { RecordedRounds } from './RetrievalRounds'
 import type { Page } from '../../api/types'
 import { Badge, Details, Identifier, ms, PageTitle, useListParams } from './Common'
 
@@ -244,6 +245,7 @@ export function TraceDetail() {
                       {n.nodeType} · +{ms(offset)} · {n.className} {n.methodName}
                     </p>
                     <Identifier value={n.nodeId} />
+                    {n.nodeType === 'RETRIEVAL' && <RecordedRounds data={n.extraData} />}
                     <Details value={n.extraData} />
                   </div>
                 </details>
