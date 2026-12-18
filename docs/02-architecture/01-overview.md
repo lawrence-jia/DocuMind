@@ -2,6 +2,10 @@
 
 用户在问答工作区提问，管理员在管理中心维护资料、检查检索结果和排查失败任务。两个入口共用 React 19 和 Vite 7 前端。Java 17 主服务负责文档生命周期、检索、模型调用和流式输出。Python DocReader 通过 gRPC 解析 PDF、Office 等文档。
 
+## 流程全图
+
+[16 张项目图解](../diagrams/README.md)按系统架构、知识入库、在线问答、并发与运维、诊断与测评五个主题整理。可以从 [03 文档入库与索引](../diagrams/png/03-ingestion.png)和 [07 检索、补查与回答](../diagrams/png/07-retrieval.png)开始。
+
 ## 本机部署
 
 下图使用宿主机端口。`deploy/` 管理本机部署，`docker/` 下的独立组件配置用于隔离开发。端口、构建前提和凭据来源见[部署说明](../../deploy/README.md)。

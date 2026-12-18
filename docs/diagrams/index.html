@@ -1,0 +1,733 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DocuMind · 项目图解</title>
+<style>
+*{box-sizing:border-box}
+:root{--ink:#172a34;--sub:#536672;--rule:#dbe1e4;--jade:#136745;--blue:#105d97}
+body{margin:0;background:white;color:var(--ink);font:14px/1.6 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif}
+button,select,a,input,summary{cursor:pointer;accent-color:var(--jade);color:inherit;font:inherit}
+button,select{border:1px solid var(--rule);border-radius:6px;background:white;padding:5px 11px;line-height:1.6}
+button:hover:not(:disabled),select:hover{background:#f2f6f8;border-color:#9db4bd}
+button:disabled{opacity:.4;cursor:default}
+a{color:var(--blue);text-decoration:none}
+a:hover{text-decoration:underline}
+:focus-visible{outline:3px solid #5196cd;outline-offset:2px}
+header,nav,.tools,footer,.switch,.counter{display:flex;align-items:center;gap:10px}
+header{height:64px;padding:0 22px;border-bottom:1px solid var(--rule);gap:18px}
+.brand{font:bold italic 22px/1.2 "Chalkboard SE","Trebuchet MS",sans-serif;letter-spacing:-.8px}
+.brand::after{content:"";display:block;height:2px;background:var(--ink);transform:rotate(-1.8deg)}
+select{min-width:0;max-width:42vw;color:var(--ink);font-weight:550}
+nav{margin-left:auto;gap:18px;font-size:13px;white-space:nowrap}
+main{display:grid;grid-template-columns:minmax(0,1fr) clamp(300px,24vw,370px);height:calc(100vh - 64px);height:calc(100dvh - 64px)}
+article{position:relative;min-width:0;min-height:0;display:grid;grid-template-rows:1fr auto;background:#edf1f3}
+#viewport{overflow:auto;min-height:0;min-width:0;display:flex;overscroll-behavior:contain;padding:12px}
+#viewport.pan{cursor:grab}
+#viewport.drag{cursor:grabbing}
+#sheet{flex-shrink:0;display:block;margin:auto;align-self:flex-start;box-shadow:0 2px 10px #21334420;user-select:none;-webkit-user-drag:none}
+#mask:not([hidden]){position:absolute;inset:0;display:grid;place-content:center;justify-items:center;gap:18px;background:#f3f7f6;padding:24px;text-align:center}
+#mask p{color:var(--ink);font-size:clamp(16px,2vw,26px);font-weight:600;max-width:23em}
+#mask button,#hide{color:var(--jade);font-weight:550}
+#hide{margin-left:auto;font-size:12px;padding:2px 8px}
+.tools{padding:10px 16px;justify-content:center;background:#f9fbfb;border-top:1px solid var(--rule);gap:6px}
+.tools button{font-size:13px;padding:4px 10px;height:34px}
+#percent{font:13px ui-monospace,monospace;width:48px;text-align:center}
+.hint{font-size:12px;color:var(--sub);margin-left:14px}
+aside{min-height:0;border-left:1px solid var(--rule);display:flex;flex-direction:column}
+#notes{min-height:0;overflow:auto;flex:1;padding:24px 22px}
+.counter{font-size:13px;color:var(--jade);font-weight:600;justify-content:space-between}
+#count{font-variant-numeric:tabular-nums;color:var(--sub)}
+h1{font-size:22px;line-height:1.35;letter-spacing:-.3px;margin:10px 0}
+p{margin:0;line-height:1.8}
+#focus{color:var(--sub)}
+section{border-top:1px solid var(--rule);margin-top:20px;padding-top:16px}
+h2{font-weight:650;font-size:14px;margin:0 0 8px;display:flex;align-items:center;gap:7px}
+h2::before{content:"";display:inline-block;background:var(--jade);border-radius:1px;width:3px;height:14px}
+#question{font-size:15px;font-weight:500}
+summary{color:var(--jade);font-weight:550;margin:8px 0 0}
+details p{margin-top:9px;padding:10px 12px;background:#eff7f3;border-radius:6px}
+#refs{padding:0;list-style:none;margin:0}
+#refs li+li{margin-top:9px}
+#refs li{line-height:1.45}
+#refs a{display:block;width:fit-content;overflow-wrap:anywhere;font:550 12px/1.5 ui-monospace,Menlo,Consolas,monospace}
+#refs span{color:var(--sub);font-size:12px}
+small{display:block;margin-top:16px;font-size:11px;color:#657681}
+footer{margin-top:auto;border-top:1px solid var(--rule);padding:13px 18px;flex-direction:column;align-items:stretch;gap:8px}
+label{display:flex;align-items:center;gap:6px;font-size:13px}
+input{width:16px;height:16px;margin:0}
+#done{margin-left:auto;color:var(--jade);font-variant-numeric:tabular-nums}
+.switch button{flex:1}
+#next:not(:disabled){background:var(--jade);color:white;border-color:var(--jade)}
+#next:hover:not(:disabled){background:#0e553a}
+@media(max-width:1080px){.hint{display:none}}
+@media(max-width:850px){
+ header{height:auto;flex-wrap:wrap;gap:12px;padding:12px 16px}
+ .brand{font-size:19px}
+ nav{font-size:12px;gap:12px}
+ select{max-width:100%;width:100%;order:3}
+ main{height:auto;display:block}
+ article{height:clamp(320px,80vw,70vh)}
+ .tools{padding:8px;gap:4px}
+ #viewport{padding:7px}
+ #notes{padding:20px}
+ aside{border-left:0;border-top:1px solid var(--rule)}
+ #refs a{font-size:13px}
+ footer{background:#fff;padding:12px 18px 18px}
+}
+@media(max-width:365px){nav{gap:8px}.tools button{padding:4px 7px}}
+</style>
+<header>
+  <div class="brand">DocuMind</div>
+  <select id="chapters" aria-label="选择图解"></select>
+  <nav aria-label="其他格式">
+    <a id="original" target="_blank" rel="noopener">高清原图 ↗</a>
+    <a id="pdf" target="_blank" rel="noopener">PDF ↗</a>
+    <a href="DocuMind-RAG.drawio" download>draw.io ↓</a>
+  </nav>
+</header>
+<main>
+  <article aria-label="图解">
+    <div id="viewport" tabindex="0" aria-label="图解，双击放大或还原，放大后可拖动"><img id="sheet" draggable="false" alt=""></div>
+    <div class="tools" role="group" aria-label="缩放图解">
+      <button id="less" aria-label="缩小">−</button>
+      <output id="percent" aria-label="相对全图的缩放比例"></output>
+      <button id="more" aria-label="放大">＋</button>
+      <button id="fit">全图</button>
+      <button id="width">适合宽度</button>
+      <span class="hint">双击缩放 · 拖动查看 · ← → 翻页</span>
+    </div>
+    <div id="mask" hidden><p id="recall"></p><button id="show">回到流程图</button></div>
+  </article>
+  <aside aria-label="学习笔记">
+    <div id="notes">
+      <div class="counter"><span id="part"></span><span id="count"></span></div>
+      <h1 id="heading" aria-live="polite"></h1>
+      <p id="focus"></p>
+      <section>
+        <h2>试着讲一遍<button id="hide" aria-controls="mask">遮住图解</button></h2>
+        <p id="question"></p>
+        <details id="quiz"><summary>对照答案</summary><p id="answer"></p></details>
+      </section>
+      <section>
+        <h2>跟读源码</h2>
+        <ul id="refs"></ul>
+        <small>代码基线 e43a8e2 · 源码链接需保留仓库目录结构。勾选进度只保存在本机浏览器。</small>
+      </section>
+    </div>
+    <footer>
+      <label><input type="checkbox" id="mastered">我能讲清这一页<span id="done"></span></label>
+      <div class="switch"><button id="prev">← 上一页</button><button id="next">下一页 →</button></div>
+    </footer>
+  </aside>
+</main>
+<script>
+'use strict';
+const pages=[
+  {
+    "id": "01-architecture",
+    "title": "01 系统整体架构",
+    "height": 1500,
+    "width": 2240,
+    "section": "系统与部署",
+    "focus": "先沿底部两条路径走一遍，找出管理员上传和用户提问在哪里相遇。",
+    "q": "一份文档已经能下载了，为什么问答仍然找不到它？",
+    "a": "RustFS 收到原件只说明上传成功。解析、分块和向量写入完成后，还要在 PostgreSQL 中发布新版本。检索会检查版本、启用状态和生效时间。",
+    "code": [
+      {
+        "name": "App.tsx",
+        "path": "frontend/src/app/App.tsx",
+        "note": "用户端和管理端入口"
+      },
+      {
+        "name": "pom.xml",
+        "path": "backend/pom.xml",
+        "note": "后端七个模块"
+      },
+      {
+        "name": "DocumindApplication.java",
+        "path": "backend/documind-L4-app/src/main/java/com/documind/app/DocumindApplication.java",
+        "note": "服务启动入口"
+      }
+    ]
+  },
+  {
+    "id": "02-deployment",
+    "title": "02 部署与启动顺序",
+    "height": 1500,
+    "width": 2240,
+    "section": "系统与部署",
+    "focus": "区分宿主机进程与容器，顺着启动顺序找出负责文件解析的进程。",
+    "q": "接口和网页可用，上传 Word 却失败。50051 能连通，下一步应该查什么？",
+    "a": "先用 check_reader.py 通过 gRPC 查询引擎是否支持 DOC 与 DOCX，再用出错文件复现，结合 docreader.log 检查格式转换和 LibreOffice。端口可连接只说明进程在监听。",
+    "code": [
+      {
+        "name": "manage.py",
+        "path": "deploy/manage.py",
+        "note": "启动顺序与健康检查"
+      },
+      {
+        "name": "compose.yaml",
+        "path": "deploy/compose.yaml",
+        "note": "本机依赖和端口"
+      },
+      {
+        "name": "check_reader.py",
+        "path": "deploy/check_reader.py",
+        "note": "核对引擎格式支持"
+      },
+      {
+        "name": "backup.py",
+        "path": "scripts/backup.py",
+        "note": "核对备份范围"
+      }
+    ]
+  },
+  {
+    "id": "03-ingestion",
+    "title": "03 文档入库与索引",
+    "height": 1626,
+    "width": 2528,
+    "section": "知识入库",
+    "focus": "从上传返回的任务跟到最终发布。圈出哪些操作在事务外完成，哪些必须原子提交。",
+    "q": "新版本写入一半时向量服务中断，用户此时会搜到什么？",
+    "a": "写入中的分块还未发布。若旧版仍然有效，查询继续命中旧版。首次上传则暂时没有可用版本。失败任务需要清理暂存数据或重试。",
+    "code": [
+      {
+        "name": "KnowledgeDocumentController.java",
+        "path": "backend/documind-L2-kb/src/main/java/com/documind/kb/controller/KnowledgeDocumentController.java",
+        "note": "上传请求"
+      },
+      {
+        "name": "KnowledgeDocumentServiceImpl.java",
+        "path": "backend/documind-L2-kb/src/main/java/com/documind/kb/service/impl/KnowledgeDocumentServiceImpl.java",
+        "note": "建任务与发消息"
+      },
+      {
+        "name": "KnowledgeDocumentIndexWriter.java",
+        "path": "backend/documind-L2-kb/src/main/java/com/documind/kb/service/impl/KnowledgeDocumentIndexWriter.java",
+        "note": "stageChunks → publish"
+      }
+    ]
+  },
+  {
+    "id": "04-parsing",
+    "title": "04 多模态解析与结构分块",
+    "height": 1500,
+    "width": 2240,
+    "section": "知识入库",
+    "focus": "用图中的 V2 表格追踪一个子块，区分引用原文、检索上下文与页码定位。",
+    "q": "为什么向量检索能搜到带章节名的内容，打开原文却只看到其中一句？",
+    "a": "分块可以给检索正文补上标题、表头或父块上下文。引用仍锚定原始内容及其位置，不能把补充文字当成出自原文的引语。",
+    "code": [
+      {
+        "name": "DocumentExtractor.java",
+        "path": "backend/documind-L1-doc/src/main/java/com/documind/doc/parser/DocumentExtractor.java",
+        "note": "路由到相应解析器"
+      },
+      {
+        "name": "pipeline.py",
+        "path": "backend/docreader/pipeline.py",
+        "note": "解析与 OCR"
+      },
+      {
+        "name": "DocumentChunkingService.java",
+        "path": "backend/documind-L1-doc/src/main/java/com/documind/doc/chunk/blockaware/DocumentChunkingService.java",
+        "note": "splitDocument 分块"
+      },
+      {
+        "name": "WeKnoraParityTest.java",
+        "path": "backend/documind-L1-doc/src/test/java/com/documind/doc/chunk/blockaware/WeKnoraParityTest.java",
+        "note": "对照分块样例"
+      }
+    ]
+  },
+  {
+    "id": "05-lifecycle",
+    "title": "05 知识库与文档生命周期",
+    "height": 1500,
+    "width": 2240,
+    "section": "知识入库",
+    "focus": "比较同一份文档重建索引与另一份文档取代旧规的区别，沿时间轴判断可见版本。",
+    "q": "修订版已上传，约定下月生效。今天查制度就应该用修订版吗？",
+    "a": "要先看发布时间、生效区间和替代关系。新规尚未生效时，仍可检索当时有效的旧规。同一文档重建时则由已发布的解析版本决定可见内容。",
+    "code": [
+      {
+        "name": "KnowledgeDataSourceWorker.java",
+        "path": "backend/documind-L2-kb/src/main/java/com/documind/kb/datasource/KnowledgeDataSourceWorker.java",
+        "note": "scan 与 syncDocument"
+      },
+      {
+        "name": "ScheduleRefreshProcessor.java",
+        "path": "backend/documind-L2-kb/src/main/java/com/documind/kb/schedule/ScheduleRefreshProcessor.java",
+        "note": "定期刷新"
+      },
+      {
+        "name": "DocumentSupersession.java",
+        "path": "backend/documind-L2-kb/src/main/java/com/documind/kb/service/impl/DocumentSupersession.java",
+        "note": "新旧文档替代关系"
+      },
+      {
+        "name": "KnowledgeDocumentIndexWriter.java",
+        "path": "backend/documind-L2-kb/src/main/java/com/documind/kb/service/impl/KnowledgeDocumentIndexWriter.java",
+        "note": "重建版本的提交"
+      }
+    ]
+  },
+  {
+    "id": "06-async",
+    "title": "06 异步任务与一致性",
+    "height": 1500,
+    "width": 2240,
+    "section": "知识入库",
+    "focus": "对照两条异步路径，分别找出主任务和增强任务的可靠记录存在哪里。",
+    "q": "数据库提交后进程退出，Broker 没收到提交确认，分块任务就丢了吗？",
+    "a": "Broker 会回查本地事务。检查器查询任务日志并核对版本，决定提交或回滚半消息。消息可能重复，消费时还要核对任务状态和版本。图片增强另走任务表补发。",
+    "code": [
+      {
+        "name": "DelegatingTransactionListener.java",
+        "path": "backend/documind-L0-foundation/src/main/java/com/documind/foundation/mq/producer/DelegatingTransactionListener.java",
+        "note": "按消息主题分派回查"
+      },
+      {
+        "name": "KnowledgeDocumentChunkTransactionChecker.java",
+        "path": "backend/documind-L2-kb/src/main/java/com/documind/kb/mq/KnowledgeDocumentChunkTransactionChecker.java",
+        "note": "检查本地事务"
+      },
+      {
+        "name": "KnowledgeDocumentChunkConsumer.java",
+        "path": "backend/documind-L2-kb/src/main/java/com/documind/kb/mq/KnowledgeDocumentChunkConsumer.java",
+        "note": "消费与重复投递"
+      },
+      {
+        "name": "ImageEnrichmentService.java",
+        "path": "backend/documind-L2-kb/src/main/java/com/documind/kb/multimodal/ImageEnrichmentService.java",
+        "note": "图片增强任务"
+      }
+    ]
+  },
+  {
+    "id": "07-retrieval",
+    "title": "07 检索、补查与回答",
+    "height": 1824,
+    "width": 2224,
+    "section": "在线问答",
+    "focus": "从中间的编号读起。先讲清证据充足时的最短路径，再加入橙色的补查回路。",
+    "q": "打开动态补查后，每一个知识库问题都需要模型规划吗？",
+    "a": "首轮先做检索并冻结证据。符合条件时可按统计信号直接判定充分，其余情况交给 JEV 判断。证据已充分即可回答。仍有缺口时再根据负载决定是否扩容或规划。",
+    "code": [
+      {
+        "name": "RagChatController.java",
+        "path": "backend/documind-L3-rag/src/main/java/com/documind/rag/controller/RagChatController.java",
+        "note": "流式问答入口"
+      },
+      {
+        "name": "RagChatService.java",
+        "path": "backend/documind-L3-rag/src/main/java/com/documind/rag/service/RagChatService.java",
+        "note": "组织一次完整回答"
+      },
+      {
+        "name": "RetrievalPipeline.java",
+        "path": "backend/documind-L3-rag/src/main/java/com/documind/rag/retrieval/RetrievalPipeline.java",
+        "note": "plan 与 search"
+      }
+    ]
+  },
+  {
+    "id": "08-hybrid",
+    "title": "08 混合检索与数据库索引",
+    "height": 1500,
+    "width": 2240,
+    "section": "在线问答",
+    "focus": "遮住融合名次，按两路权重和排名重算表格，再检查自己有没有把重排和融合混在一起。",
+    "q": "A 在向量通道排第一，B 只排第三，为什么 B 反而能排在 A 前面？",
+    "a": "B 还在关键词通道排第二。它的融合分为 0.7/63 + 0.3/62 ≈ 0.01595，高于只命中向量通道的 A 的 0.7/61 ≈ 0.01148。后续重排仍可改变次序。",
+    "code": [
+      {
+        "name": "ParallelRecall.java",
+        "path": "backend/documind-L3-rag/src/main/java/com/documind/rag/retrieval/ParallelRecall.java",
+        "note": "并行召回与批量查询"
+      },
+      {
+        "name": "PgKnowledgeVectorSearchService.java",
+        "path": "backend/documind-L2-kb/src/main/java/com/documind/kb/service/impl/PgKnowledgeVectorSearchService.java",
+        "note": "向量检索"
+      },
+      {
+        "name": "KnowledgeChunkMapper.java",
+        "path": "backend/documind-L2-kb/src/main/java/com/documind/kb/dao/mapper/KnowledgeChunkMapper.java",
+        "note": "检索 SQL 与过滤"
+      },
+      {
+        "name": "RagRetrievalService.java",
+        "path": "backend/documind-L3-rag/src/main/java/com/documind/rag/retrieval/RagRetrievalService.java",
+        "note": "融合、重排与筛选"
+      }
+    ]
+  },
+  {
+    "id": "09-agent",
+    "title": "09 Agent 规划与动态补查",
+    "height": 1500,
+    "width": 2240,
+    "section": "在线问答",
+    "focus": "把 V1 与 V2 对比题代入工具循环，分别给出一次扩容、一次补查和一次提前退出的理由。",
+    "q": "用户问两个版本的区别，只找到了 V2。把同一批材料反复交给模型有帮助吗？",
+    "a": "若缺的是 V1 事实，应提出包含 V1 的新检索词，保留 V2 的有效证据。已有候选不完整时可按句柄精读。重复查询、没有进展或达到上限都会让循环退出。",
+    "code": [
+      {
+        "name": "RetrievalPipeline.java",
+        "path": "backend/documind-L3-rag/src/main/java/com/documind/rag/retrieval/RetrievalPipeline.java",
+        "note": "judgeEvidence 与 decide"
+      },
+      {
+        "name": "MinimalAgent.java",
+        "path": "backend/documind-L3-rag/src/main/java/com/documind/rag/retrieval/MinimalAgent.java",
+        "note": "next 与工具选择"
+      },
+      {
+        "name": "RetrievalPipelineTest.java",
+        "path": "backend/documind-L3-rag/src/test/java/com/documind/rag/retrieval/RetrievalPipelineTest.java",
+        "note": "观察分支和停止条件"
+      }
+    ]
+  },
+  {
+    "id": "10-evidence",
+    "title": "10 统一证据快照与上下文预算",
+    "height": 1500,
+    "width": 2240,
+    "section": "在线问答",
+    "focus": "从原始片段走到实际发出的提示词。区分证据码点数、估计 token 数和整个请求的字节数。",
+    "q": "重排前五条有正确段落，能否断定回答模型看见了关键句？",
+    "a": "还要核对选择和裁剪。查最后一轮 rendered，比较 snapshotId 与 PROMPT 中的记录，再检查 PROMPT.sent。关键句可能没有进入最终片段。补查改变材料后会生成新快照。",
+    "code": [
+      {
+        "name": "EvidenceBuilder.java",
+        "path": "backend/documind-L3-rag/src/main/java/com/documind/rag/prompt/EvidenceBuilder.java",
+        "note": "fit 与片段裁剪"
+      },
+      {
+        "name": "EvidenceSnapshot.java",
+        "path": "backend/documind-L3-rag/src/main/java/com/documind/rag/prompt/EvidenceSnapshot.java",
+        "note": "冻结证据和快照标识"
+      },
+      {
+        "name": "RagPromptBuilder.java",
+        "path": "backend/documind-L3-rag/src/main/java/com/documind/rag/prompt/RagPromptBuilder.java",
+        "note": "组装最终提示词"
+      }
+    ]
+  },
+  {
+    "id": "11-conversation",
+    "title": "11 多轮会话与临时附件",
+    "height": 1500,
+    "width": 2240,
+    "section": "在线问答",
+    "focus": "跟着一句“那旧版呢”看历史如何参与改写，再把临时附件与知识库文档分开。",
+    "q": "我在会话里上传了一份 PDF，为什么同事在共享知识库里搜不到？",
+    "a": "临时附件属于会话材料，供本次上下文组装使用。共享检索需要把文件正式上传到知识库，等待解析、索引和发布。会话摘要也不会把附件变成共享知识。",
+    "code": [
+      {
+        "name": "RagHistoryStore.java",
+        "path": "backend/documind-L3-rag/src/main/java/com/documind/rag/history/RagHistoryStore.java",
+        "note": "load 与历史窗口"
+      },
+      {
+        "name": "AsyncConversationSummaryDispatcher.java",
+        "path": "backend/documind-L3-rag/src/main/java/com/documind/rag/service/AsyncConversationSummaryDispatcher.java",
+        "note": "异步更新摘要"
+      },
+      {
+        "name": "ChatAttachmentService.java",
+        "path": "backend/documind-L3-rag/src/main/java/com/documind/rag/attachment/ChatAttachmentService.java",
+        "note": "会话附件的范围"
+      },
+      {
+        "name": "ResourceCatalog.java",
+        "path": "backend/documind-L1-repository/src/main/java/com/documind/repository/resource/ResourceCatalog.java",
+        "note": "资源访问与定位"
+      }
+    ]
+  },
+  {
+    "id": "12-cluster",
+    "title": "12 多实例问答与断线接管",
+    "height": 1500,
+    "width": 2240,
+    "section": "并发与运维",
+    "focus": "分别模拟浏览器断网、主动停止与执行节点离线。观察执行权、订阅权和最终状态如何变化。",
+    "q": "A 正在生成，浏览器重连到 B。B 是否也会调用模型？如果 A 退出呢？",
+    "a": "B 只接管订阅，先发快照，再跟随新增文本。A 仍持有执行权。若 A 停止续租并超时，系统尽可能保留部分答案，将任务记为 FAILED / OWNER_LOST，不会自动再生成一次。",
+    "code": [
+      {
+        "name": "ChatTaskService.java",
+        "path": "backend/documind-L3-rag/src/main/java/com/documind/rag/service/ChatTaskService.java",
+        "note": "请求幂等和任务生命周期"
+      },
+      {
+        "name": "ChatTaskCluster.java",
+        "path": "backend/documind-L3-rag/src/main/java/com/documind/rag/service/ChatTaskCluster.java",
+        "note": "leases、follow 与 stop"
+      },
+      {
+        "name": "RagChatService.java",
+        "path": "backend/documind-L3-rag/src/main/java/com/documind/rag/service/RagChatService.java",
+        "note": "模型执行与消息收尾"
+      },
+      {
+        "name": "verify-chat-cluster.py",
+        "path": "scripts/verify-chat-cluster.py",
+        "note": "双实例回归用例"
+      }
+    ]
+  },
+  {
+    "id": "13-batching",
+    "title": "13 模型调用与资源调度",
+    "height": 1500,
+    "width": 2240,
+    "section": "并发与运维",
+    "focus": "沿三条并发请求追踪各自排队、合批和拆分的位置，区分模型请求数与业务请求数。",
+    "q": "两个用户同时问同一问题，向量请求就会合成一次吗？JEV 也会这样做吗？",
+    "a": "不同用户的向量请求属于不同队列。同用户同模型才可能合批，时机也会影响结果。当前 openai-chat 的 JEV 可在一次判断中读取多段证据，不会跨请求合成 SystemOne 批次。",
+    "code": [
+      {
+        "name": "DynamicEmbeddingBatcher.java",
+        "path": "backend/documind-L1-repository/src/main/java/com/documind/repository/embedding/impl/DynamicEmbeddingBatcher.java",
+        "note": "队列键、批量和等待时间"
+      },
+      {
+        "name": "DynamicMicroBatcher.java",
+        "path": "backend/documind-L1-repository/src/main/java/com/documind/repository/batch/DynamicMicroBatcher.java",
+        "note": "调度与结果分发"
+      },
+      {
+        "name": "JevDecisionClient.java",
+        "path": "backend/documind-L1-repository/src/main/java/com/documind/repository/rerank/JevDecisionClient.java",
+        "note": "判断模型与批量能力"
+      },
+      {
+        "name": "ResourceLimiter.java",
+        "path": "backend/documind-L1-repository/src/main/java/com/documind/repository/rerank/ResourceLimiter.java",
+        "note": "并发名额与等待队列"
+      }
+    ]
+  },
+  {
+    "id": "14-operations",
+    "title": "14 身份、审计与配置生效",
+    "height": 1500,
+    "width": 2240,
+    "section": "并发与运维",
+    "focus": "从登录凭证跟到后端角色检查，再把配置保存、申请生效、进程重启和健康检查连起来。",
+    "q": "管理员已保存新配置，为什么进程还在使用旧模型？",
+    "a": "保存先写待生效版本。申请生效时要确认版本匹配，再由 supervisor 切换并重启后端。若健康检查失败，会恢复旧配置。排查时核对当前版本、待生效版本与重启日志。",
+    "code": [
+      {
+        "name": "SaTokenConfig.java",
+        "path": "backend/documind-L1-identity/src/main/java/com/documind/identity/config/SaTokenConfig.java",
+        "note": "登录校验入口"
+      },
+      {
+        "name": "BizChangeLogRecordService.java",
+        "path": "backend/documind-L1-repository/src/main/java/com/documind/repository/audit/service/impl/BizChangeLogRecordService.java",
+        "note": "记录管理操作"
+      },
+      {
+        "name": "RuntimeSettings.java",
+        "path": "backend/documind-L4-app/src/main/java/com/documind/app/system/RuntimeSettings.java",
+        "note": "配置版本与申请生效"
+      },
+      {
+        "name": "supervisor.py",
+        "path": "deploy/supervisor.py",
+        "note": "重启与回滚"
+      }
+    ]
+  },
+  {
+    "id": "15-diagnostics",
+    "title": "15 追踪、回放与索引修复",
+    "height": 1500,
+    "width": 2240,
+    "section": "诊断与测评",
+    "focus": "先定位正确段落在哪个阶段消失，再决定复现在线策略还是只测试一条检索修复。",
+    "q": "回放只传 question 和显式传 queries 有何区别？哪种适合对照补丁？",
+    "a": "只传问题会走在线单轮检索策略，可能改写和补查。显式提供 queries 会固定检索词并跳过自动规划，适合比较补丁前后的变化。要核对当时的真实输入仍需按 taskId 查追踪。",
+    "code": [
+      {
+        "name": "RagTraceRecorder.java",
+        "path": "backend/documind-L3-rag/src/main/java/com/documind/rag/trace/RagTraceRecorder.java",
+        "note": "逐阶段记录"
+      },
+      {
+        "name": "RetrievalFeedbackController.java",
+        "path": "backend/documind-L3-rag/src/main/java/com/documind/rag/controller/RetrievalFeedbackController.java",
+        "note": "回放请求参数"
+      },
+      {
+        "name": "RetrievalMemoryService.java",
+        "path": "backend/documind-L3-rag/src/main/java/com/documind/rag/service/RetrievalMemoryService.java",
+        "note": "归因、草稿与验证"
+      },
+      {
+        "name": "replay-search-feedback.py",
+        "path": "scripts/replay-search-feedback.py",
+        "note": "回放示例"
+      }
+    ]
+  },
+  {
+    "id": "16-evaluation",
+    "title": "16 DM200 测评与失败归因",
+    "height": 1500,
+    "width": 2240,
+    "section": "诊断与测评",
+    "focus": "用原始题数检查每个指标的分母，再分别给检索不足、证据裁剪和回答遗漏提出验证办法。",
+    "q": "DocuMind 的 Recall@5 更高，为何不能推出回答也更好，或直接归因给 Agent？",
+    "a": "召回统计证据命中，回答还依赖多条证据是否齐全、关键句是否保留和模型是否正确使用。180 道有答案题中两者相差 9 题，配对差值的置信区间跨零。应按题比较实际证据和回答，不能用总分锁定单一原因。",
+    "code": [
+      {
+        "name": "measure_dm200.py",
+        "path": "evaluation/measure_dm200.py",
+        "note": "证据映射与指标"
+      },
+      {
+        "name": "judge_dm200.py",
+        "path": "evaluation/judge_dm200.py",
+        "note": "回答判分"
+      },
+      {
+        "name": "report_dm200.py",
+        "path": "evaluation/report_dm200.py",
+        "note": "汇总和配对比较"
+      },
+      {
+        "name": "test_dm200.py",
+        "path": "evaluation/test_dm200.py",
+        "note": "验证指标口径"
+      }
+    ]
+  }
+];
+const el=id=>document.getElementById(id);
+const chapters=el('chapters'), viewport=el('viewport'), sheet=el('sheet');
+const key='documind-atlas-e43a8e2';
+let group, position=0, zoom=1, mode='fit', drag=null, learnt=new Set();
+try{learnt=new Set(JSON.parse(localStorage.getItem(key)||'[]'))}catch{}
+pages.forEach((p,i)=>{
+  if(!group||group.label!==p.section){
+    group=document.createElement('optgroup');
+    group.label=p.section;
+    chapters.append(group);
+  }
+  group.append(new Option(p.title,i));
+});
+function progress(){
+  el('mastered').checked=learnt.has(pages[position].id);
+  el('done').textContent='已掌握 '+learnt.size+' / '+pages.length;
+}
+el('mastered').onchange=()=>{
+  const id=pages[position].id;
+  if(el('mastered').checked)learnt.add(id);else learnt.delete(id);
+  try{localStorage.setItem(key,JSON.stringify([...learnt]))}catch{}
+  progress();
+};
+function size(factor,point){
+  const pic=pages[position], pad=parseFloat(getComputedStyle(viewport).paddingLeft);
+  const w=viewport.clientWidth-2*pad, h=viewport.clientHeight-2*pad;
+  const fit=Math.min(w/pic.width,h/pic.height);
+  const rect=sheet.getBoundingClientRect(), area=viewport.getBoundingClientRect();
+  const x=point?.clientX??area.left+area.width/2, y=point?.clientY??area.top+area.height/2;
+  const rx=(x-rect.left)/rect.width, ry=(y-rect.top)/rect.height;
+  if(factor!==undefined){zoom=Math.min(8,Math.max(1,factor));mode=zoom===1?'fit':'custom'}
+  if(mode==='fit')zoom=1;
+  if(mode==='width')zoom=w/(pic.width*fit);
+  sheet.width=Math.floor(pic.width*fit*zoom);
+  sheet.height=Math.floor(pic.height*fit*zoom);
+  if(mode==='custom'&&rect.width){
+    viewport.scrollLeft=rx*sheet.width-(x-area.left-pad);
+    viewport.scrollTop=ry*sheet.height-(y-area.top-pad);
+  }else viewport.scrollTo(0,0);
+  viewport.classList.toggle('pan',zoom>1.001);
+  el('percent').value=Math.round(100*zoom)+'%';
+  el('less').disabled=zoom<=1.001;
+  el('more').disabled=zoom>=8;
+}
+el('fit').onclick=()=>size(1);
+el('width').onclick=()=>{mode='width';size()};
+el('less').onclick=()=>size(zoom/1.4);
+el('more').onclick=()=>size(zoom*1.4);
+viewport.ondblclick=e=>size(zoom>1.01?1:2.4,e);
+viewport.onpointerdown=e=>{
+  if(e.pointerType!=='mouse'||zoom<=1||e.button!==0)return;
+  drag={x:e.clientX+viewport.scrollLeft,y:e.clientY+viewport.scrollTop};
+  viewport.setPointerCapture(e.pointerId);
+  viewport.classList.add('drag');
+};
+viewport.onpointermove=e=>{
+  if(drag){viewport.scrollLeft=drag.x-e.clientX;viewport.scrollTop=drag.y-e.clientY}
+};
+viewport.onlostpointercapture=()=>{drag=null;viewport.classList.remove('drag')};
+function cover(active){
+  el('mask').hidden=!active;
+  viewport.inert=active;
+  document.querySelector('.tools').inert=active;
+  el('hide').textContent=active?'显示图解':'遮住图解';
+  if(active)el('quiz').open=false;
+}
+el('hide').onclick=()=>cover(el('mask').hidden);
+el('show').onclick=()=>cover(false);
+function display(){
+  const i=Number(location.hash.slice(2))-1;
+  position=Number.isInteger(i)&&pages[i]?i:0;
+  const pic=pages[position], title=pic.title.slice(3);
+  chapters.value=position;
+  document.title=pic.title+' · DocuMind 图解';
+  el('heading').textContent=title;
+  el('part').textContent=pic.section;
+  el('count').textContent=pic.title.slice(0,2)+' / '+pages.length;
+  el('focus').textContent=pic.focus;
+  el('question').textContent=pic.q;
+  el('recall').textContent=pic.q;
+  cover(false);
+  el('answer').textContent=pic.a;
+  el('quiz').open=false;
+  el('refs').replaceChildren(...pic.code.map(ref=>{
+    const row=document.createElement('li'), link=document.createElement('a'), note=document.createElement('span');
+    link.textContent=ref.name;
+    link.href='../../'+ref.path;
+    link.title=ref.path;
+    link.target='_blank';
+    link.rel='noopener';
+    note.textContent=ref.note;
+    row.append(link,note);
+    return row;
+  }));
+  el('original').href='png/'+pic.id+'.png';
+  el('pdf').href='DocuMind-Atlas.pdf#page='+(position+1);
+  sheet.alt=pic.title+'。'+pic.focus;
+  sheet.src=el('original').href;
+  el('prev').disabled=!position;
+  el('next').disabled=position===pages.length-1;
+  el('notes').scrollTop=0;
+  progress();size(1);
+  window.scrollTo(0,0);
+}
+function go(i){if(pages[i])location.hash='p'+pages[i].title.slice(0,2)}
+chapters.onchange=()=>go(Number(chapters.value));
+el('prev').onclick=()=>go(position-1);
+el('next').onclick=()=>go(position+1);
+window.addEventListener('keydown',e=>{
+  if(e.altKey||e.metaKey||e.ctrlKey||e.target===chapters)return;
+  const action={ArrowLeft:'prev',ArrowRight:'next','+':'more','=':'more','-':'less','0':'fit'}[e.key];
+  if(e.key==='Escape')cover(false);
+  if(action){e.preventDefault();el(action).click()}
+});
+window.addEventListener('hashchange',display);
+window.addEventListener('resize',()=>size());
+display();
+</script>
+</html>

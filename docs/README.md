@@ -2,6 +2,8 @@
 
 第一次运行项目，先看[本机部署](../deploy/README.md)和[前端入口](../frontend/README.md)。想了解项目如何演进，可以从[开发复盘](DocuMind开发复盘.md)开始。
 
+[16 张项目图解](diagrams/README.md)从上传文档讲到检索、回答和失败归因。可在本地打开[学习导航](diagrams/index.html)，逐页自测并跟读源码，也可以阅读[带书签的 PDF](diagrams/DocuMind-Atlas.pdf)。
+
 | 想了解什么 | 从这里读 |
 | --- | --- |
 | 请求经过哪些模块，在哪里鉴权和写审计 | [架构总览](02-architecture/01-overview.md) · [后端设计](02-architecture/02-backend-design.md) |
