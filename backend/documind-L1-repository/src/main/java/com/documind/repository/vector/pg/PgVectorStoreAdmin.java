@@ -70,9 +70,10 @@ public class PgVectorStoreAdmin implements VectorStoreAdmin {
     public void requirePhysicalDimension(int expected) {
         var types = dsl.fetch("""
                 SELECT format_type(atttypid,atttypmod) FROM pg_attribute
-                WHERE attrelid='t_knowledge_vector'::regclass AND attname='embedding' AND NOT attisdropped
+                WHERE attrelid IN ('t_knowledge_vector'::regclass, 't_retrieval_patch'::regclass)
+                  AND attname='embedding' AND NOT attisdropped
                 """).into(String.class);
-        if (expected != ragVectorProperties.getDimension() || types.size() != 1 || !types.get(0).equals("vector(" + expected + ")")) {
+        if (expected != ragVectorProperties.getDimension() || types.size() != 2 || types.stream().anyMatch(t -> !t.equals("vector(" + expected + ")"))) {
             throw new com.documind.foundation.exceptions.ServiceException(
                     "实际 embedding 列维度与模型/配置不一致，期望 vector(" + expected + ")，实际 " + types);
         }

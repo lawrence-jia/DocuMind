@@ -18,10 +18,7 @@ public class EmbeddingDimensionStartupCheck implements ApplicationRunner {
 
     @Override
     public void run(ApplicationArguments args) {
-        if (vectors.getDimension() != 768) {
-            throw new IllegalStateException("Embedding 向量维度必须为 768，请检查 rag.vector.dimension");
-        }
         models.resolve(null);
-        store.requirePhysicalDimension(768);
+        store.requirePhysicalDimension(vectors.getDimension());
     }
 }

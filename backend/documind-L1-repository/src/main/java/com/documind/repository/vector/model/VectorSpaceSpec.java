@@ -20,10 +20,10 @@ public class VectorSpaceSpec {
     private VectorSpaceId spaceId;
 
     /**
-     * 向量维度（默认 768）
+     * 向量维度（默认 1024）
      */
     @Builder.Default
-    private int dimension = 768;
+    private int dimension = 1024;
 
     /**
      * 备注说明

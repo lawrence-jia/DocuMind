@@ -17,7 +17,10 @@ import java.util.List;
 @ConfigurationProperties(prefix = "ai")
 public class AiModelProperties {
 
-    /** 每批按条数和 Unicode 字符总量限流；失败不自动重试。 */
+    /** 文档入库可单独开启 429 退避，在线查询不重试。 */
+    private int embeddingIngestRateRetries = 0;
+    private int embeddingIngestRpm = 0;
+    private int embeddingIngestTpm = 0;
     private int embeddingMaxConcurrent = 4;
     private int embeddingBatchSize = 32;
     private int embeddingBatchMaxChars = 32_000;
@@ -74,9 +77,11 @@ public class AiModelProperties {
         private String provider;
         private String model;
         private String url;
-        private Integer dimension = 768;
+        private Integer dimension = 1024;
+        private boolean sendDimensions = true;
         private Integer priority = 1;
         private Boolean enabled = true;
+        private boolean returnDocuments;
         private Boolean supportsThinking = false;
     }
 }

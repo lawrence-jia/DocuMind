@@ -1,6 +1,7 @@
 package com.documind.repository.embedding.impl;
 
 import com.documind.repository.embedding.EmbeddingModelRegistry;
+import com.documind.repository.embedding.EmbeddingClient;
 import com.documind.repository.embedding.EmbeddingService;
 import com.documind.repository.embedding.config.AiModelProperties;
 import com.documind.foundation.context.UserContext;
@@ -25,6 +26,7 @@ public class RoutingEmbeddingService implements EmbeddingService, AutoCloseable 
     private final Semaphore modelSlots;
     private final ResourceLimiter limits;
     private final DynamicEmbeddingBatcher batcher;
+    private final IngestionPacer pacer;
 
     public RoutingEmbeddingService(EmbeddingModelRegistry models, AiModelProperties properties) {
         this(models, properties, (ResourceLimiter) null);
@@ -44,6 +46,7 @@ public class RoutingEmbeddingService implements EmbeddingService, AutoCloseable 
             ResourceLimiter limits) {
         this.models = models;
         this.properties = properties;
+        this.pacer = new IngestionPacer(properties.getEmbeddingIngestRpm(), properties.getEmbeddingIngestTpm());
         this.limits = limits;
         if (properties.getEmbeddingMaxConcurrent() < 1) throw new ClientException("Embedding 并发上限必须大于 0");
         this.modelSlots = new Semaphore(properties.getEmbeddingMaxConcurrent());
@@ -100,10 +103,15 @@ public class RoutingEmbeddingService implements EmbeddingService, AutoCloseable 
 
     @Override
     public List<List<Float>> embedBatch(List<String> texts, String modelId) {
-        return executeEmbedBatch(texts, modelId);
+        return executeEmbedBatch(texts, modelId, true);
     }
 
     private List<List<Float>> executeEmbedBatch(List<String> texts, String modelId) {
+        return executeEmbedBatch(texts, modelId, false);
+    }
+
+    private List<List<Float>> executeEmbedBatch(List<String> texts, String modelId, boolean ingestion) {
+        int retryLimit = ingestion ? Math.min(4, properties.getEmbeddingIngestRateRetries()) : 0;
         var resolved = models.resolve(modelId);
         if (texts == null || texts.isEmpty()) return List.of();
         int maxCount = properties.getEmbeddingBatchSize(), maxChars = properties.getEmbeddingBatchMaxChars();
@@ -114,6 +122,7 @@ public class RoutingEmbeddingService implements EmbeddingService, AutoCloseable 
                 throw new ClientException("Embedding 单块为空或超过单批字符上限，请调整分块大小");
         }
         var result = new java.util.ArrayList<List<Float>>(texts.size());
+        int retries = 0, delaySeconds = 0;
         for (int start = 0; start < texts.size();) {
             int end = start, chars = 0;
             while (end < texts.size() && end - start < maxCount) {
@@ -126,16 +135,29 @@ public class RoutingEmbeddingService implements EmbeddingService, AutoCloseable 
             List<String> slice = texts.subList(start, end);
             boolean acquired = false;
             try {
+                if (delaySeconds > 0) TimeUnit.SECONDS.sleep(delaySeconds);
+                int estimate = ingestion ? pacer.acquire(slice) : 0;
                 acquired = modelSlots.tryAcquire(45, TimeUnit.SECONDS);
                 if (!acquired) throw new ServiceException("Embedding 服务繁忙，本次任务结束");
-                batch = limits != null && limits.embedding != null
-                        ? limits.embedding.call(() -> resolved.client().embedBatch(slice, resolved.candidate()))
-                        : resolved.client().embedBatch(slice, resolved.candidate());
+                java.util.function.Supplier<List<List<Float>>> send = () -> {
+                    if (estimate == 0) return resolved.client().embedBatch(slice, resolved.candidate());
+                    var response = resolved.client().embedWithUsage(slice, resolved.candidate());
+                    pacer.reconcile(estimate, response.tokens());
+                    return response.vectors();
+                };
+                batch = limits != null && limits.embedding != null ? limits.embedding.call(send) : send.get();
+            } catch (EmbeddingClient.RateLimited limited) {
+                if (retries >= retryLimit || limited.retryAfterSeconds > 90) throw limited;
+                delaySeconds = Math.max(limited.retryAfterSeconds, 5 << retries++);
+                org.slf4j.LoggerFactory.getLogger(getClass()).warn(
+                        "Embedding HTTP 429, retry {}/{} in {}s", retries, retryLimit, delaySeconds);
+                continue;
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt(); throw new ServiceException("Embedding 请求已取消");
             } finally { if (acquired) modelSlots.release(); }
             if (batch == null || batch.size() != end - start) throw new ServiceException("Embedding 返回条数与批次不符");
             result.addAll(batch); start = end;
+            retries = delaySeconds = 0;
         }
         return result;
     }

@@ -31,6 +31,17 @@ class AdaptiveSplitterTest {
     }
 
     @Test
+    void strictHeadingSplitsDoNotIndexBlankSeparators() {
+        String text = ("## Passage 1\n\n" + "a".repeat(50) + "\n\n## Passage 2\n\n"
+                + "b".repeat(50) + "\n\n").repeat(8);
+        for (int size : List.of(64, 65, 66, 128)) {
+            var result = split(text, "heading", Map.of("chunkSize",size,"overlapSize",0));
+            assertTrue(result.slices().stream().noneMatch(slice -> slice.content().isBlank()));
+            exact(result);
+        }
+    }
+
+    @Test
     void profileChoosesHeadingAndKeepsBreadcrumbOutOfSource() {
         String text =
                 "# Manual\n\n"

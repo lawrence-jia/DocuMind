@@ -368,7 +368,9 @@ final class WeKnoraSplitter {
         }
         if (strictHeadingBoundary) {
             chunks = splitAtHeadingBoundaries(chunks, text);
-            chunks = budget(chunks, cfg.budget());
+            chunks = budget(chunks, cfg.budget()).stream()
+                    .filter(chunk -> !strip(chunk.content).isEmpty())
+                    .toList();
         }
         return new Pass(
                 chunks,

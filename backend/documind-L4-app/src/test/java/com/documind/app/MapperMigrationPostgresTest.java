@@ -237,9 +237,9 @@ VALUES ('a','k','d',0,'📦cache','u',0,6,NULL,1), ('b','k','d',1,'che72','u',3,
         assertEquals("📦cache72", preview.content());
         assertEquals(List.of("a", "b"), preview.contextChunkIds());
         var input = service.embeddingInput("k", id);
-        var queryVector = new float[768];
+        var queryVector = new float[1024];
         queryVector[0] = 1;
-        var values = new java.util.ArrayList<>(java.util.Collections.nCopies(768, 0f));
+        var values = new java.util.ArrayList<>(java.util.Collections.nCopies(1024, 0f));
         values.set(0, 1f);
         tx.executeWithoutResult(s -> service.saveEmbedding("k", id, input, values));
         tx.executeWithoutResult(s -> service.publish("k", id, true));
@@ -604,7 +604,7 @@ VALUES ('a','k','d',0,'📦cache','u',0,6,NULL,1), ('b','k','d',1,'che72','u',3,
             var parent=com.documind.kb.dao.entity.KnowledgeChunkDO.builder().id("text-parent").kbId("kb").docId("doc").chunkIndex(0).enabled(1).content(result.document().markdown()).contentHash("hash").chunkType("text")
                 .sourceLocators(json.writeValueAsString(source.locators(0,length))).startOffset(0).endOffset(length).parseVersion(event.getTaskVersion()).createdBy("u").build();
             var embedModel=mock(com.documind.repository.embedding.EmbeddingService.class);
-            when(embedModel.embedBatch(anyList(),eq("model"))).thenAnswer(call->{List<String> texts=call.getArgument(0);return texts.stream().map(text->{var vector=new java.util.ArrayList<Float>(java.util.Collections.nCopies(768,0f));vector.set(0,1f);return (List<Float>)vector;}).toList();});
+            when(embedModel.embedBatch(anyList(),eq("model"))).thenAnswer(call->{List<String> texts=call.getArgument(0);return texts.stream().map(text->{var vector=new java.util.ArrayList<Float>(java.util.Collections.nCopies(1024,0f));vector.set(0,1f);return (List<Float>)vector;}).toList();});
             var embedding=new com.documind.repository.embedding.ChunkEmbeddingService(embedModel);
             var vectors=new com.documind.repository.vector.pg.PgVectorStoreService(dsl,json);
             var vectorProperties=new com.documind.repository.vector.config.RagVectorProperties();
@@ -637,8 +637,8 @@ VALUES ('a','k','d',0,'📦cache','u',0,6,NULL,1), ('b','k','d',1,'che72','u',3,
             assertTrue(locations.get(0).has("bbox"));assertEquals(2,locations.get(0).get("page").asInt());assertEquals(sourceHash,locations.get(0).get("source_hash").asText());
             assertEquals("unconfigured",json.readTree(jobMapper.find(job.getId()).getResultJson()).get("caption_status").asText());
             images.process(job.getId());assertEquals(2,jdbc.queryForObject("SELECT count(*) FROM t_knowledge_vector",Integer.class));
-            var hits=chunkMapper.searchVectors("collection","[1"+",0".repeat(767)+"]",10);assertTrue(hits.stream().anyMatch(hit->hit.content().contains("12345") && hit.sourceLocators().contains("bbox")));
-            jdbc.update("UPDATE t_knowledge_chunk SET enabled=0 WHERE id='text-parent'");assertTrue(chunkMapper.searchVectors("collection","[1"+",0".repeat(767)+"]",10).isEmpty());
+            var hits=chunkMapper.searchVectors("collection","[1"+",0".repeat(1023)+"]",10);assertTrue(hits.stream().anyMatch(hit->hit.content().contains("12345") && hit.sourceLocators().contains("bbox")));
+            jdbc.update("UPDATE t_knowledge_chunk SET enabled=0 WHERE id='text-parent'");assertTrue(chunkMapper.searchVectors("collection","[1"+",0".repeat(1023)+"]",10).isEmpty());
             byte[] preview=builtin.renderPage(new java.io.ByteArrayInputStream(bytes),"mixed.pdf",2);assertEquals((byte)0xff,preview[0]);assertEquals((byte)0xd8,preview[1]);
 
         } finally {
@@ -710,7 +710,7 @@ VALUES ('doc','kb','doc','current','txt','u')
                 INSERT INTO t_knowledge_chunk (id, kb_id, doc_id, chunk_index, content, created_by, parse_version)
                 VALUES ('chunk','kb','doc',0,'content','u',0)
                 """);
-        String vector = "[1" + ",0".repeat(767) + "]";
+        String vector = "[1" + ",0".repeat(1023) + "]";
         jdbc.update(
                 """
                 INSERT INTO t_knowledge_vector (id, collection_name, content, metadata, embedding)
@@ -1281,7 +1281,7 @@ VALUES ('doc','kb','doc','current','txt','u')
         adaptiveChunk("small-text","text","![page](resource://AAAAAAAAAAAAAAAAAAAAAA)","big-parent",0);
         adaptiveChunk("ocr-child","image_ocr","recognized equation 12345","small-text",-1);
         var mapper=mapper(KnowledgeChunkMapper.class);var props=new com.documind.repository.vector.config.RagVectorProperties();var search=new com.documind.kb.service.impl.PgKnowledgeVectorSearchService(mapper,props);
-        String vector="[1"+",0".repeat(767)+"]";
+        String vector="[1"+",0".repeat(1023)+"]";
         jdbc.update("INSERT INTO t_knowledge_vector(id,collection_name,content,metadata,embedding) SELECT id,'adaptive',content,'{\"doc_id\":\"adaptive-doc\"}',?::vector FROM t_knowledge_chunk",vector);
         assertEquals(2,mapper.searchVectors("adaptive",vector,10).size()); // Never index/return parent_text.
         var keyword=search.searchKeywords("adaptive","Reference Heading",10);assertEquals(2,keyword.size());assertTrue(keyword.stream().allMatch(h->h.distance()==null && "keyword".equals(h.sourceType())));
@@ -1340,7 +1340,7 @@ VALUES ('doc','kb','doc','current','txt','u')
     }
     private com.documind.kb.service.impl.DocumentPostprocessingService postprocessFixture(com.documind.repository.chat.ChatClient chat,com.documind.kb.service.impl.ChunkEnrichmentProperties props) {
         var embedding=mock(com.documind.repository.embedding.ChunkEmbeddingService.class);
-        when(embedding.embedChunks(anyList(),anyString(),anyInt())).thenAnswer(call->{java.util.List<com.documind.repository.embedding.ChunkEmbeddingService.ChunkItem> items=call.getArgument(0);return items.stream().map(c->new com.documind.repository.vector.model.VectorChunk(c.chunkId(),c.index(),c.content(),c.metadata(),new float[768])).toList();});
+        when(embedding.embedChunks(anyList(),anyString(),anyInt())).thenAnswer(call->{java.util.List<com.documind.repository.embedding.ChunkEmbeddingService.ChunkItem> items=call.getArgument(0);return items.stream().map(c->new com.documind.repository.vector.model.VectorChunk(c.chunkId(),c.index(),c.content(),c.metadata(),new float[1024])).toList();});
         var service=new com.documind.kb.service.impl.DocumentPostprocessingService(mapper(com.documind.kb.dao.mapper.DocumentPostprocessMapper.class),mapper(KnowledgeDocumentMapper.class),mapper(KnowledgeBaseMapper.class),mapper(KnowledgeChunkMapper.class),props,chat,embedding,new com.documind.repository.vector.pg.PgVectorStoreService(dsl,new com.fasterxml.jackson.databind.ObjectMapper()),new com.documind.repository.vector.config.RagVectorProperties(),dsl,new com.fasterxml.jackson.databind.ObjectMapper(),transactions);
         wirePipeline(service,props);
         jdbc.update("UPDATE t_knowledge_document SET chunk_task_id='task' WHERE id='adaptive-doc' AND chunk_task_id IS NULL");
@@ -1418,7 +1418,7 @@ VALUES ('doc','kb','doc','current','txt','u')
         var docs=mapper(KnowledgeDocumentMapper.class);var bases=mapper(KnowledgeBaseMapper.class);var chunks=mapper(KnowledgeChunkMapper.class);var logs=mapper(com.documind.kb.dao.mapper.KnowledgeDocumentChunkLogMapper.class);var tx=new org.springframework.transaction.support.TransactionTemplate(transactions);
         var tasks=new com.documind.kb.service.impl.KnowledgeDocumentTaskService(docs,logs,mapper(com.documind.kb.dao.mapper.KnowledgeDocumentScheduleMapper.class),new com.documind.kb.config.KnowledgeScheduleProperties(),bases,mock(com.documind.kb.schedule.ScheduleStateManager.class),pipelineStages());
         var event=tasks.prepare(docs.selectById("adaptive-doc"),"u");tx.executeWithoutResult(status->tasks.accept(event));
-        var json=new com.fasterxml.jackson.databind.ObjectMapper();var model=mock(com.documind.repository.embedding.EmbeddingService.class);when(model.embedBatch(anyList(),anyString())).thenAnswer(call->{List<String> texts=call.getArgument(0);return texts.stream().map(t->{var v=new java.util.ArrayList<Float>(java.util.Collections.nCopies(768,0f));v.set(0,1f);return (List<Float>)v;}).toList();});
+        var json=new com.fasterxml.jackson.databind.ObjectMapper();var model=mock(com.documind.repository.embedding.EmbeddingService.class);when(model.embedBatch(anyList(),anyString())).thenAnswer(call->{List<String> texts=call.getArgument(0);return texts.stream().map(t->{var v=new java.util.ArrayList<Float>(java.util.Collections.nCopies(1024,0f));v.set(0,1f);return (List<Float>)v;}).toList();});
         var embedding=new com.documind.repository.embedding.ChunkEmbeddingService(model);var vectors=new com.documind.repository.vector.pg.PgVectorStoreService(dsl,json);var imageService=mock(com.documind.kb.multimodal.ImageEnrichmentService.class);var writer=new com.documind.kb.service.impl.KnowledgeDocumentIndexWriter(docs,chunks,vectors,tasks,bases,imageService);
         var enrichment=new com.documind.kb.service.impl.ChunkEnrichmentProperties();wirePipeline(writer,enrichment);org.springframework.test.util.ReflectionTestUtils.setField(writer,"embeddings",embedding);org.springframework.test.util.ReflectionTestUtils.setField(writer,"postprocessing",postprocessFixture(mock(com.documind.repository.chat.ChatClient.class),enrichment));
         var publisher=writer;
@@ -1437,8 +1437,8 @@ VALUES ('doc','kb','doc','current','txt','u')
         var split=new com.documind.doc.chunk.blockaware.DocumentChunkingService(json).splitDocument(extraction,com.documind.doc.chunk.blockaware.AdaptiveOptions.from("recursive",java.util.Map.of("chunkSize",120,"overlapSize",20)));var source=new com.documind.doc.parser.SourceIndex(split.document());var mapper=mapper(KnowledgeChunkMapper.class);var rows=new java.util.ArrayList<com.documind.kb.dao.entity.KnowledgeChunkDO>();
         for(var slice:split.slices()){var row=com.documind.kb.dao.entity.KnowledgeChunkDO.builder().id("table-"+rows.size()).kbId("adaptive-kb").docId("adaptive-doc").chunkType("text").chunkIndex(rows.size()).parseVersion(1L).content(slice.content()).contextBody(slice.contextBody()).contextHeader(slice.contextHeader()).startOffset(slice.start()).endOffset(slice.end()).sourceLocators(json.writeValueAsString(source.locators(slice.start(),slice.end()))).contentHash(cn.hutool.crypto.SecureUtil.sha256(slice.content())).enabled(1).createdBy("u").build();row.buildIndexContent("Reference Title");mapper.insert(row);rows.add(row);}
         var continued=rows.stream().filter(r->!r.getContextBody().isEmpty()).findFirst().orElseThrow();var stored=mapper.selectById(continued.getId());assertFalse(stored.getContent().contains("Item"));assertTrue(stored.getContextBody().contains("Item"));assertTrue(stored.getIndexContent().contains("Item"));assertEquals(stored.getContent(),new String(table.codePoints().toArray(),stored.getStartOffset(),stored.getEndOffset()-stored.getStartOffset()));assertFalse(source.locators(stored.getStartOffset(),stored.getEndOffset()).get(0).get("quote").toString().contains("Item"));
-        var provider=mock(com.documind.repository.embedding.EmbeddingService.class);when(provider.embedBatch(anyList(),anyString())).thenAnswer(call->{List<String> texts=call.getArgument(0);return texts.stream().map(text->{var v=new java.util.ArrayList<Float>(java.util.Collections.nCopies(768,0f));v.set(0,1f);return (List<Float>)v;}).toList();});var embedding=new com.documind.repository.embedding.ChunkEmbeddingService(provider);var props=new com.documind.repository.vector.config.RagVectorProperties();var vectors=new com.documind.repository.vector.pg.PgVectorStoreService(dsl,json);
-        var items=rows.stream().map(row->new com.documind.repository.embedding.ChunkEmbeddingService.ChunkItem(row.getId(),row.getChunkIndex(),row.getContent(),java.util.Map.of("doc_id","adaptive-doc"),row.embeddingContent())).toList();vectors.indexDocumentChunks("adaptive","adaptive-doc",embedding.embedChunks(items,"model",768));
+        var provider=mock(com.documind.repository.embedding.EmbeddingService.class);when(provider.embedBatch(anyList(),anyString())).thenAnswer(call->{List<String> texts=call.getArgument(0);return texts.stream().map(text->{var v=new java.util.ArrayList<Float>(java.util.Collections.nCopies(1024,0f));v.set(0,1f);return (List<Float>)v;}).toList();});var embedding=new com.documind.repository.embedding.ChunkEmbeddingService(provider);var props=new com.documind.repository.vector.config.RagVectorProperties();var vectors=new com.documind.repository.vector.pg.PgVectorStoreService(dsl,json);
+        var items=rows.stream().map(row->new com.documind.repository.embedding.ChunkEmbeddingService.ChunkItem(row.getId(),row.getChunkIndex(),row.getContent(),java.util.Map.of("doc_id","adaptive-doc"),row.embeddingContent())).toList();vectors.indexDocumentChunks("adaptive","adaptive-doc",embedding.embedChunks(items,"model",1024));
         assertEquals(stored.getContent(),jdbc.queryForObject("SELECT content FROM t_knowledge_vector WHERE id=?",String.class,stored.getId()));var search=new com.documind.kb.service.impl.PgKnowledgeVectorSearchService(mapper,props);assertTrue(search.searchKeywords("adaptive","Item",100).stream().anyMatch(hit->hit.chunkId().equals(stored.getId())&&hit.content().contains("Item")));
         var dependencies=new java.util.HashMap<Class<?>,Object>();dependencies.put(KnowledgeChunkMapper.class,mapper);dependencies.put(KnowledgeDocumentMapper.class,mapper(KnowledgeDocumentMapper.class));dependencies.put(KnowledgeBaseMapper.class,mapper(KnowledgeBaseMapper.class));dependencies.put(org.springframework.transaction.PlatformTransactionManager.class,transactions);dependencies.put(com.documind.repository.embedding.ChunkEmbeddingService.class,embedding);dependencies.put(com.documind.repository.vector.config.RagVectorProperties.class,props);dependencies.put(com.documind.repository.vector.VectorStoreService.class,vectors);
         var constructor=com.documind.kb.service.impl.KnowledgeChunkServiceImpl.class.getConstructors()[0];Object[] args=java.util.Arrays.stream(constructor.getParameterTypes()).map(type->dependencies.containsKey(type)?dependencies.get(type):mock(type)).toArray();var service=(com.documind.kb.service.impl.KnowledgeChunkServiceImpl)constructor.newInstance(args);var request=new com.documind.kb.controller.dto.KnowledgeChunkUpdateRequest();request.setContent("Manually edited current content");service.update("adaptive-doc",stored.getId(),request);var edited=mapper.selectById(stored.getId());assertEquals("",edited.getContextBody());assertFalse(edited.getIndexContent().contains("Item"));assertNull(edited.getStartOffset());assertEquals("[]",edited.getSourceLocators());
@@ -1453,7 +1453,7 @@ VALUES ('doc','kb','doc','current','txt','u')
     @Test void sourceChunksAreDurableBeforeEach200ItemEmbeddingWindowAndParentsAreNeverIndexed(){
         adaptiveFixture();var rows=new java.util.ArrayList<com.documind.kb.dao.entity.KnowledgeChunkDO>();rows.add(adaptiveChunk("large-parent","parent_text","parent source",null,0));for(int i=0;i<401;i++)rows.add(adaptiveChunk("window-"+i,"text","source "+i,"large-parent",i));
         var embedding=mock(com.documind.repository.embedding.ChunkEmbeddingService.class);var sizes=new java.util.ArrayList<Integer>();
-        when(embedding.embedChunks(anyList(),anyString(),anyInt())).thenAnswer(call->{List<com.documind.repository.embedding.ChunkEmbeddingService.ChunkItem> items=call.getArgument(0);sizes.add(items.size());assertFalse(org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive());assertEquals(402,jdbc.queryForObject("SELECT count(*) FROM t_knowledge_chunk WHERE published=FALSE AND deleted=0",Integer.class));assertTrue(items.stream().noneMatch(c->c.chunkId().equals("large-parent")));assertTrue(items.stream().allMatch(c->c.embeddingText().startsWith("Reference Title\n")));return items.stream().map(c->{float[] v=new float[768];v[0]=1;return new com.documind.repository.vector.model.VectorChunk(c.chunkId(),c.index(),c.content(),c.metadata(),v);}).toList();});
+        when(embedding.embedChunks(anyList(),anyString(),anyInt())).thenAnswer(call->{List<com.documind.repository.embedding.ChunkEmbeddingService.ChunkItem> items=call.getArgument(0);sizes.add(items.size());assertFalse(org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive());assertEquals(402,jdbc.queryForObject("SELECT count(*) FROM t_knowledge_chunk WHERE published=FALSE AND deleted=0",Integer.class));assertTrue(items.stream().noneMatch(c->c.chunkId().equals("large-parent")));assertTrue(items.stream().allMatch(c->c.embeddingText().startsWith("Reference Title\n")));return items.stream().map(c->{float[] v=new float[1024];v[0]=1;return new com.documind.repository.vector.model.VectorChunk(c.chunkId(),c.index(),c.content(),c.metadata(),v);}).toList();});
         jdbc.update("UPDATE t_knowledge_document SET published_parse_version=0 WHERE id='adaptive-doc'");
         executePipeline(pipelineWriter(embedding),rows);assertEquals(List.of(200,200,1),sizes);assertEquals(401,jdbc.queryForObject("SELECT count(*) FROM t_knowledge_vector",Integer.class));assertEquals("completed",mapper(KnowledgeDocumentMapper.class).selectById("adaptive-doc").getStatus());assertEquals(1,jdbc.queryForObject("SELECT count(*) FROM t_document_index_allocation WHERE status='committed'",Integer.class));
     }
@@ -1464,7 +1464,7 @@ VALUES ('doc','kb','doc','current','txt','u')
     void aFailedSecondIndexWindowKeepsThePublishedVersionSearchable() {
         adaptiveFixture();
         adaptiveChunk("old", "text", "previous source", null, 0);
-        String vector = "[1" + ",0".repeat(767) + "]";
+        String vector = "[1" + ",0".repeat(1023) + "]";
         jdbc.update("""
                 INSERT INTO t_knowledge_vector(id,collection_name,content,metadata,embedding)
                 VALUES ('old','adaptive','previous source','{"doc_id":"adaptive-doc"}',?::vector)
@@ -1486,7 +1486,7 @@ VALUES ('doc','kb','doc','current','txt','u')
                 throw new IllegalStateException("second window offline");
             }
             return items.stream().map(c -> {
-                float[] values = new float[768];
+                float[] values = new float[1024];
                 values[0] = 1;
                 return new com.documind.repository.vector.model.VectorChunk(
                         c.chunkId(), c.index(), c.content(), c.metadata(), values);
@@ -1757,7 +1757,7 @@ VALUES ('doc','kb','doc','current','txt','u')
         var effectiveFrom = java.time.OffsetDateTime.parse("2026-01-01T00:00:00Z");
         jdbc.update("UPDATE t_knowledge_document SET effective_from=? WHERE id='adaptive-doc'", effectiveFrom);
         // A query without eligibility filtering would fill its candidate window with these closer vectors.
-        String closerVec = "[" + String.format("%.4f", 0.99f) + ",0".repeat(767) + "]";
+        String closerVec = "[" + String.format("%.4f", 0.99f) + ",0".repeat(1023) + "]";
         for (int i = 0; i < 85; i++) {
             String id = "disabled-" + i;
             var row =
@@ -1786,7 +1786,7 @@ VALUES ('doc','kb','doc','current','txt','u')
         // Further enabled chunks sit outside the top-80 disabled cluster.
         adaptiveChunk("enabled-target-1", "text", "surviving knowledge evidence one", null, 200);
         adaptiveChunk("enabled-target-2", "text", "surviving knowledge evidence two", null, 201);
-        String fartherVec = "[0.5,0.5" + ",0".repeat(766) + "]";
+        String fartherVec = "[0.5,0.5" + ",0".repeat(1022) + "]";
         jdbc.update(
                 "INSERT INTO t_knowledge_vector(id,collection_name,content,metadata,embedding)"
                     + " SELECT id,'adaptive',content,'{\"doc_id\":\"adaptive-doc\"}',?::vector FROM t_knowledge_chunk"
@@ -1798,7 +1798,7 @@ VALUES ('doc','kb','doc','current','txt','u')
                         mapper(KnowledgeChunkMapper.class),
                         new com.documind.repository.vector.config.RagVectorProperties(),
                         transactions);
-        float[] query = new float[768];
+        float[] query = new float[1024];
         query[0] = 1.0f;
         assertTrue(search.search("adaptive", query, 2, effectiveFrom.minusSeconds(1)).isEmpty());
         var hits = search.search("adaptive", query, 2, effectiveFrom);

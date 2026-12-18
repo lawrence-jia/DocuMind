@@ -39,13 +39,18 @@ class ConfiguredRerankerTest {
             var props = new AiModelProperties();
             var model = new AiModelProperties.ModelCandidate();
             model.setId("r");
-            model.setModel("bge-reranker");
+            model.setModel("BAAI/bge-reranker-v2-m3");
+            model.setReturnDocuments(true);
             model.setUrl("http://127.0.0.1:" + server.getAddress().getPort() + "/rerank");
             model.setApiKey("test-key");
             props.getRerank().setDefaultModel("r");
             props.getRerank().setCandidates(List.of(model));
             var rerank = new ConfiguredReranker(props, json, new OkHttpClient());
             var result = rerank.rank("query", List.of("source alpha", "source beta"));
+            var payload = json.readTree(captured.get(0));
+            assertTrue(payload.path("return_documents").asBoolean());
+            assertEquals(2, payload.path("top_n").asInt());
+            assertEquals(model.getModel(), payload.path("model").asText());
             assertEquals(
                     List.of(1, 0), result.stream().map(ConfiguredReranker.Rank::index).toList());
             assertEquals(

@@ -28,7 +28,7 @@ public class ChunkEmbeddingService {
      *
      * @param chunkItems     分块元数据项 (包含 chunkId, index, content)
      * @param embeddingModel 模型名称或配置 ID
-     * @param expectedDim    期望的向量物理维度 (例如 768)
+     * @param expectedDim    期望的向量物理维度 (例如 1024)
      * @return 携带 float[] 向量的 VectorChunk 列表
      */
     public List<VectorChunk> embedChunks(List<ChunkItem> chunkItems, String embeddingModel, int expectedDim) {

@@ -27,7 +27,7 @@ class PgVectorStoreAdminTest {
     void recognizesBaselineHnswIndexRegardlessOfName() {
         var dsl = mock(DSLContext.class);
         var attrResult = mock(Result.class);
-        when(attrResult.into(String.class)).thenReturn(List.of("vector(768)"));
+        when(attrResult.into(String.class)).thenReturn(List.of("vector(1024)", "vector(1024)"));
         when(dsl.fetch(contains("pg_attribute"))).thenReturn(attrResult);
         var rq = mock(ResultQuery.class);
         when(rq.fetchOne(0, Boolean.class)).thenReturn(true);
@@ -38,7 +38,7 @@ class PgVectorStoreAdminTest {
                 .thenReturn(rq);
 
         var props = new RagVectorProperties();
-        props.setDimension(768);
+        props.setDimension(1024);
         var admin = new PgVectorStoreAdmin(dsl, props);
         admin.ensureVectorSpace(null);
         assertTrue(admin.vectorSpaceExists(new VectorSpaceId("test", null)));
@@ -50,7 +50,7 @@ class PgVectorStoreAdminTest {
     void createsPartialServingHnswIndexWhenMissing() {
         var dsl = mock(DSLContext.class);
         var attrResult = mock(Result.class);
-        when(attrResult.into(String.class)).thenReturn(List.of("vector(768)"));
+        when(attrResult.into(String.class)).thenReturn(List.of("vector(1024)", "vector(1024)"));
         when(dsl.fetch(contains("pg_attribute"))).thenReturn(attrResult);
         var rq = mock(ResultQuery.class);
         when(rq.fetchOne(0, Boolean.class)).thenReturn(false);
@@ -60,7 +60,7 @@ class PgVectorStoreAdminTest {
                 .thenReturn(rq);
 
         var props = new RagVectorProperties();
-        props.setDimension(768);
+        props.setDimension(1024);
         var admin = new PgVectorStoreAdmin(dsl, props);
         admin.ensureVectorSpace(null);
         verify(dsl).execute(

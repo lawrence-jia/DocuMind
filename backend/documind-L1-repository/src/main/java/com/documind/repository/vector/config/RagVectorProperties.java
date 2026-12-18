@@ -18,7 +18,7 @@ public class RagVectorProperties {
     private String type = "pg";
 
     /**
-     * 向量维度，默认 768
+     * 向量维度，默认 1024
      */
-    private int dimension = 768;
+    private int dimension = 1024;
 }

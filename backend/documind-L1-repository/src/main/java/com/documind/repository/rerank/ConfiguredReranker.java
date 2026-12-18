@@ -74,7 +74,7 @@ public class ConfiguredReranker {
                                 "documents",
                                 passages,
                                 "return_documents",
-                                false,
+                                model.isReturnDocuments(),
                                 "top_n",
                                 passages.size());
                 var request =

@@ -1,6 +1,10 @@
 package com.documind.repository.embedding;
 
 import com.documind.repository.embedding.client.OllamaEmbeddingClient;
+import com.documind.repository.embedding.client.OpenAiEmbeddingClient;
+import com.documind.foundation.exceptions.ServiceException;
+import com.google.gson.JsonParser;
+import okio.Buffer;
 import com.documind.repository.embedding.config.AiModelProperties;
 import com.documind.repository.embedding.impl.RoutingEmbeddingService;
 import okhttp3.*;
@@ -11,6 +15,54 @@ import static org.mockito.Mockito.*;
 import static org.mockito.ArgumentMatchers.*;
 
 class EmbeddingContractTest {
+    @Test void bgeUsesNativeDimensionsAndChecksResponseLength() {
+        var model = candidate();
+        model.setUrl("https://api.siliconflow.cn/v1/");
+        model.setApiKey("test-key");
+        model.setModel("BAAI/bge-m3");
+        model.setDimension(1024);
+        model.setSendDimensions(false);
+        var http = new OkHttpClient.Builder().addInterceptor(chain -> {
+            Request request = chain.request();
+            assertEquals("https://api.siliconflow.cn/v1/embeddings", request.url().toString());
+            assertEquals("Bearer test-key", request.header("Authorization"));
+            Buffer buffer = new Buffer();
+            request.body().writeTo(buffer);
+            var body = JsonParser.parseString(buffer.readUtf8()).getAsJsonObject();
+            assertEquals(model.getModel(), body.get("model").getAsString());
+            assertFalse(body.has("dimensions"));
+            assertEquals("float", body.get("encoding_format").getAsString());
+            assertEquals("[\"中文\",\"English\"]", body.get("input").toString());
+            String zeros = ",0".repeat(1023);
+            String json = "{\"usage\":{\"total_tokens\":9},\"data\":[{\"index\":1,\"embedding\":[2" + zeros
+                    + "]},{\"index\":0,\"embedding\":[1" + zeros + "]}]}";
+            return new Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                    .body(ResponseBody.create(json, MediaType.get("application/json"))).build();
+        }).build();
+        var batch = new OpenAiEmbeddingClient(http).embedWithUsage(List.of("中文", "English"), model);
+        assertEquals(9, batch.tokens());
+        var results = batch.vectors();
+        assertEquals(1024, results.get(0).size());
+        assertEquals(1f, results.get(0).get(0));
+        assertEquals(2f, results.get(1).get(0));
+    }
+
+    @Test void openAiRejectsMissingKeysAndDoesNotEchoUpstreamErrors() {
+        var model = candidate();
+        var http = new OkHttpClient.Builder().addInterceptor(chain -> {
+            assertEquals("Bearer test-key", chain.request().header("Authorization"));
+            return new Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(429)
+                    .message("rate limited").body(ResponseBody.create("private input", MediaType.get("text/plain"))).build();
+        }).build();
+        var client = new OpenAiEmbeddingClient(http);
+        assertThrows(ServiceException.class, () -> client.embed("private input", model));
+        model.setApiKey("test-key");
+        var error = assertThrows(ServiceException.class, () -> client.embed("private input", model));
+        assertTrue(error.getMessage().contains("429"));
+        assertFalse(error.getMessage().contains("private input"));
+        assertFalse(error.getMessage().contains("test-key"));
+    }
+
     AiModelProperties.ModelCandidate candidate() {
         var c=new AiModelProperties.ModelCandidate(); c.setDimension(2); c.setModel("test"); c.setUrl("http://localhost"); return c;
     }
