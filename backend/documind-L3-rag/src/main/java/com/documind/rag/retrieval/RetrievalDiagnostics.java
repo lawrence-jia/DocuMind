@@ -1,6 +1,7 @@
 package com.documind.rag.retrieval;
 
 import com.documind.kb.service.RetrievalPatchService;
+import com.documind.rag.prompt.EvidenceSnapshot;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -25,7 +26,8 @@ public class RetrievalDiagnostics {
 
     public record Round(String action, List<String> queries, String ranking, String quality,
                         List<String> added, List<String> dropped, List<String> selected, List<String> read,
-                        List<String> missing, List<String> stages, String assessment, boolean degraded) {}
+                        List<String> missing, List<String> stages, String assessment, boolean degraded,
+                        String snapshotId, List<String> rendered) {}
 
     private final List<Round> rounds = new ArrayList<>();
     private List<String> previous = List.of();
@@ -35,6 +37,16 @@ public class RetrievalDiagnostics {
     private final List<String> stageKeys = new ArrayList<>();
     private boolean degraded;
     private String assessment = "";
+
+    private String snapshotId = "";
+    private List<String> rendered = List.of();
+
+    void snapshot(EvidenceSnapshot snapshot) {
+        if (!capture) return;
+        snapshotId = snapshot.id();
+        rendered = snapshot.citations().stream().map(c -> c.kbId() + "/" + c.chunkId() + "@"
+                + c.publishedParseVersion() + ":" + c.snippet().codePointCount(0, c.snippet().length())).toList();
+    }
 
     void assessment(String value) { assessment = value; }
 
@@ -57,7 +69,7 @@ public class RetrievalDiagnostics {
         var added = ids.stream().filter(id -> !previous.contains(id)).toList();
         var dropped = previous.stream().filter(id -> !ids.contains(id)).toList();
         rounds.add(new Round(action, List.copyOf(queries), ranking, quality, added, dropped, ids, ids(read),
-                missing, List.copyOf(stageKeys), assessment, degraded));
+                missing, List.copyOf(stageKeys), assessment, degraded, snapshotId, rendered));
         stageKeys.clear();
         assessment = "";
         degraded = false;

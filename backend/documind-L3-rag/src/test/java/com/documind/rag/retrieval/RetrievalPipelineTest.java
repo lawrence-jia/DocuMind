@@ -41,8 +41,10 @@ class RetrievalPipelineTest {
     final AiModelProperties models = new AiModelProperties();
     final RagRetrievalService retrieval = new RagRetrievalService(catalog, embeddings, search, properties,
             mock(ConfiguredReranker.class), Optional.of(judge), patches, Optional.empty());
+    final ObjectMapper json = new ObjectMapper();
+    final RagPromptBuilder prompts = new RagPromptBuilder(properties, json);
     final RetrievalPipeline pipeline = new RetrievalPipeline(retrieval, mock(QueryTermNormalizer.class), rewrite,
-            new RagPromptBuilder(properties, new ObjectMapper()), judge, limits, client, models, properties);
+            prompts, judge, limits, client, models, properties);
     final Plan plan = new Plan("topic", QueryRewriteService.QueryIntent.KB_SEARCH, List.of("topic"), false);
     final Hit first = hit("a", "topic");
     final Hit second = hit("b", "intermediate");
@@ -53,7 +55,7 @@ class RetrievalPipelineTest {
         return new Hit(id, "d", "kb", body, .1, "Book", "txt");
     }
     final OffsetDateTime time = OffsetDateTime.parse("2026-01-01T00:00:00Z");
-    final Options options = new Options(null, "draft", 2, time);
+    final Options options = new Options(null, "draft", 2, time, null);
     final RetrievalDiagnostics diagnostics = new RetrievalDiagnostics();
 
     RetrievalPipelineTest() {
@@ -103,15 +105,15 @@ class RetrievalPipelineTest {
         var result = run();
         assertEquals(List.of("gap", "answer"), result.followUp());
         assertEquals(Quality.SUFFICIENT, result.quality());
-        assertEquals(List.of("answer", "topic"), result.evidence().stream().map(RagEvidence::content).toList());
+        assertEquals(List.of("answer", "topic"), result.snapshot().citations().stream().map(c -> c.snippet()).toList());
         assertEquals("SUFFICIENT", diagnostics.stopReason());
         assertEquals(List.of("QUICK", "EXPAND", "PLAN_SEARCH", "READ", "SEARCH"),
                 diagnostics.rounds().stream().map(RetrievalDiagnostics.Round::action).toList());
         assertEquals(1, diagnostics.rounds().get(3).read().size());
         assertEquals(List.of("missing name"), diagnostics.rounds().get(2).missing());
         assertEquals("c", diagnostics.stages().get("followUp/selected").get(0).chunkId());
-        assertEquals("c", pipeline.citations(plan, result).get(0).chunkId());
-        assertEquals(6, calls.get(2).messages().size());
+        assertEquals("c", pipeline.citations(result).get(0).chunkId());
+        assertEquals(2, calls.get(2).messages().size());
         verify(catalog).requireReady("kb");
         verify(embeddings).embed("topic", "vector");
         verify(judge, times(3)).decide(eq(JevTaskType.EVIDENCE_SUFFICIENCY), eq("topic"), anyList());
@@ -133,7 +135,7 @@ class RetrievalPipelineTest {
                 new JevDecisionClient.Candidate("Book", "alternative")), List.of(
                 new JevDecisionClient.Evidence("Book", "topic", .85),
                 new JevDecisionClient.Evidence("Book", "intermediate", .75)));
-        assertEquals(List.of("answer", "topic"), result.evidence().stream().map(RagEvidence::content).toList());
+        assertEquals(List.of("answer", "topic"), result.snapshot().citations().stream().map(c -> c.snippet()).toList());
     }
 
     @Test void staleEvidenceDoesNotBypassStrictGroundingOrLoopForever() {
@@ -141,9 +143,9 @@ class RetrievalPipelineTest {
         var result = run();
         assertEquals("NO_PROGRESS", diagnostics.stopReason());
         assertEquals(Quality.PARTIAL, result.quality());
-        assertTrue(pipeline.citations(plan, result).isEmpty());
+        assertTrue(pipeline.citations(result).isEmpty());
         properties.setGroundingMode(RagChatProperties.GroundingMode.HYBRID_LABELED);
-        assertEquals("a", pipeline.citations(plan, result).get(0).chunkId());
+        assertEquals("a", pipeline.citations(result).get(0).chunkId());
         verify(judge).decide(any(), anyString(), anyList());
     }
 
@@ -152,7 +154,7 @@ class RetrievalPipelineTest {
         var result = run();
         assertEquals(Quality.PARTIAL, result.quality());
         assertEquals("AGENT_FINISH", diagnostics.stopReason());
-        assertTrue(pipeline.citations(plan, result).isEmpty());
+        assertTrue(pipeline.citations(result).isEmpty());
     }
 
     @Test void stopWhenReadAttemptsToLeaveTheRun() {
@@ -213,7 +215,7 @@ class RetrievalPipelineTest {
         assertEquals("SOURCE_CHANGED", diagnostics.stopReason());
         assertEquals(Quality.EMPTY, result.quality());
         assertTrue(diagnostics.stages().get("selected").isEmpty());
-        assertTrue(pipeline.citations(plan, result).isEmpty());
+        assertTrue(pipeline.citations(result).isEmpty());
     }
 
     @Test void disabledToolsStillAllowOnePlannedSearch() {
@@ -229,7 +231,7 @@ class RetrievalPipelineTest {
         when(embeddings.embed("gap", "vector")).thenThrow(new IllegalStateException("offline"));
         var result = run();
         assertEquals("RECALL_UNAVAILABLE", diagnostics.stopReason());
-        assertEquals("topic", result.evidence().get(0).content());
+        assertEquals("topic", result.snapshot().citations().get(0).snippet());
         assertTrue(diagnostics.rounds().get(2).degraded());
     }
 
@@ -266,7 +268,7 @@ class RetrievalPipelineTest {
         var fixed = Plan.fixed("topic", List.of("controlled"));
         var result = pipeline.search(fixed, List.of("kb"), options, diagnostics, Control.replay());
         assertEquals(Quality.UNCHECKED, result.quality());
-        assertEquals(1, pipeline.citations(fixed, result).size());
+        assertEquals(1, pipeline.citations(result).size());
         verify(patches).search("kb", "controlled", List.of(Kind.question), "draft", 30, time);
         assertEquals("FIXED_QUERIES", diagnostics.stopReason());
         verifyNoInteractions(judge, rewrite, client);
@@ -284,5 +286,134 @@ class RetrievalPipelineTest {
         when(search.searchKeywords(eq("collection"), eq("topic"), anyInt(), eq(time))).thenReturn(List.of(first));
         assertEquals(Quality.SUFFICIENT, pipeline.search(plan, List.of("kb"), options, diagnostics, Control.replay()).quality());
         verify(judge, never()).decide(any(), anyString(), anyList());
+    }
+
+    @Test void assessmentAgentAndAnswerShareTheSameRenderedBytesEvenWithAttachments() throws Exception {
+        properties.setMaxInputBytes(12_000);
+        properties.setGroundingMode(RagChatProperties.GroundingMode.HYBRID_LABELED);
+        var attachment = "attachment".repeat(400);
+        var longHit = hit("a", "topic <tag> & context. " + "a".repeat(16_000));
+        when(search.search(eq("collection"), any(), anyInt(), eq(time))).thenReturn(List.of(longHit));
+        actions("""
+                {"action":"finish"}
+                """);
+        var result = pipeline.search(plan, List.of("kb"), new Options(null, "draft", 2, time, attachment),
+                diagnostics, Control.replay());
+        var snapshot = result.snapshot();
+        assertTrue(snapshot.truncated());
+        var context = snapshot.contexts().get(0);
+        assertTrue(context.length() > 1800);
+        assertTrue(context.contains("&lt;tag&gt; &amp;"));
+        verify(judge).decide(JevTaskType.EVIDENCE_SUFFICIENCY, "topic", List.of(context));
+        var agent = json.readTree(calls.get(0).messages().get(1).content());
+        assertEquals(context, agent.at("/evidence/0/content").asText());
+        var prepared = prompts.build("topic", snapshot, "摘要".repeat(900), List.of(), attachment);
+        var user = prepared.messages().get(1).content();
+        assertTrue(user.contains("<contexts>\n" + context + "</contexts>"));
+        assertTrue(user.endsWith(attachment));
+        assertEquals(pipeline.citations(result), prepared.citations());
+        assertEquals(snapshot.id(), diagnostics.rounds().get(0).snapshotId());
+        assertEquals("CACHED", diagnostics.rounds().get(1).assessment());
+        assertTrue(prepared.messages().stream().mapToInt(m ->
+                m.content().getBytes(java.nio.charset.StandardCharsets.UTF_8).length).sum() <= properties.getMaxInputBytes());
+    }
+
+    @Test void statisticalPassCannotUseAQuestionTermOutsideTheSnapshot() {
+        properties.setFastAgreement(0);
+        properties.setMaxContextChars(6);
+        when(search.search(eq("collection"), any(), anyInt(), eq(time))).thenReturn(List.of(hit("a", "prefix topic")));
+        when(judge.decide(any(), anyString(), anyList())).thenReturn(true);
+        var result = run();
+        assertEquals("prefix", result.snapshot().citations().get(0).snippet());
+        assertEquals("JEV", diagnostics.rounds().get(0).assessment());
+        verify(judge).decide(JevTaskType.EVIDENCE_SUFFICIENCY, "topic", result.snapshot().contexts());
+    }
+
+    @Test void readCanPromoteExactTextAndReassessesEvenIfTheSourceIdIsUnchanged() throws Exception {
+        properties.setMaxContextChars(24);
+        var full = "topic " + "x".repeat(80) + " EU standby, max 4h";
+        when(search.search(eq("collection"), any(), anyInt(), eq(time))).thenReturn(List.of(hit("a", full)));
+        actions("""
+                {"action":"read","handles":["chunk://1"]}
+                """, """
+                {"action":"finish","quotes":{"chunk://1":"EU standby, max 4h","foreign":"invented"}}
+                """);
+        when(judge.decide(any(), anyString(), anyList())).thenAnswer(c ->
+                c.<List<String>>getArgument(2).get(0).contains("max 4h"));
+        var result = run();
+        var agent = json.readTree(calls.get(1).messages().get(1).content());
+        assertFalse(agent.at("/evidence/0/content").asText().contains("max 4h"));
+        assertEquals(full, agent.at("/read/0/content").asText());
+        assertEquals(Quality.SUFFICIENT, result.quality());
+        assertEquals("EU standby, max 4h", pipeline.citations(result).get(0).snippet());
+        var rounds = diagnostics.rounds();
+        assertNotEquals(rounds.get(0).snapshotId(), rounds.get(rounds.size() - 1).snapshotId());
+        assertEquals(result.snapshot().id(), rounds.get(rounds.size() - 1).snapshotId());
+        verify(judge, times(2)).decide(eq(JevTaskType.EVIDENCE_SUFFICIENCY), eq("topic"), anyList());
+    }
+
+    @Test void quoteSurvivesFollowUpAndCannotBeSuppliedByAnUnopenedSource() {
+        var full = "topic " + "x".repeat(80) + " EU standby";
+        properties.setMaxContextChars(24);
+        when(search.search(eq("collection"), any(), anyInt(), eq(time))).thenReturn(List.of(hit("a", full)));
+        when(search.searchKeywords(eq("collection"), eq("gap"), anyInt(), eq(time))).thenReturn(List.of(answer));
+        actions("""
+                {"action":"read","handles":["chunk://1"]}
+                """, """
+                {"action":"search","queries":["gap"],"quotes":{"chunk://1":"EU standby"}}
+                """, """
+                {"action":"finish","quotes":{"chunk://2":"ans","chunk://1":"forged"}}
+                """);
+        var result = run();
+        assertEquals(List.of("EU standby", "answer"),
+                result.snapshot().citations().stream().map(c -> c.snippet()).toList());
+        assertEquals(result.snapshot().id(), diagnostics.rounds().get(3).snapshotId());
+        verify(judge).decide(JevTaskType.EVIDENCE_SUFFICIENCY, "topic", result.snapshot().contexts());
+    }
+
+    @Test void noToolCanInventAnExcerptEvenOnAValidReadHandle() {
+        actions("""
+                {"action":"read","handles":["chunk://1"]}
+                """, """
+                {"action":"finish","quotes":{"chunk://1":"forged"}}
+                """);
+        var result = run();
+        assertEquals("topic", result.snapshot().citations().get(0).snippet());
+        verify(judge).decide(any(), anyString(), anyList());
+    }
+
+    @Test void standardSearchJudgesTheSameSnapshotWhenFollowUpIsDisabled() {
+        properties.setFollowUpEnabled(false);
+        properties.setMaxContextChars(3);
+        when(judge.decide(any(), anyString(), anyList())).thenReturn(true);
+        var result = run();
+        assertEquals("top", pipeline.citations(result).get(0).snippet());
+        assertEquals(result.snapshot().id(), diagnostics.rounds().get(0).snapshotId());
+        verify(judge).decide(JevTaskType.EVIDENCE_SUFFICIENCY, "topic", result.snapshot().contexts());
+        verifyNoInteractions(client);
+    }
+
+    @Test void standardSearchAlsoRejectsSourcesWithdrawnDuringAssessment() {
+        properties.setFollowUpEnabled(false);
+        when(judge.decide(any(), anyString(), anyList())).thenReturn(true);
+        when(search.retainCurrent(anyString(), anyList(), eq(time))).thenReturn(List.of(first), List.of());
+        var result = run();
+        assertEquals(Quality.EMPTY, result.quality());
+        assertEquals("SOURCE_CHANGED", diagnostics.stopReason());
+        assertTrue(pipeline.citations(result).isEmpty());
+        assertNotEquals(diagnostics.rounds().get(0).snapshotId(), result.snapshot().id());
+    }
+
+    @Test void unavailableJudgeAfterReadCannotAuthoriseAChangedSnapshotInStrictMode() {
+        actions("""
+                {"action":"read","handles":["chunk://1"]}
+                """, """
+                {"action":"finish","quotes":{"chunk://1":"top"}}
+                """);
+        when(judge.decide(any(), anyString(), anyList())).thenReturn(false).thenThrow(new IllegalStateException("offline"));
+        var result = run();
+        assertEquals("JEV_UNAVAILABLE", diagnostics.stopReason());
+        assertEquals(Quality.PARTIAL, result.quality());
+        assertTrue(pipeline.citations(result).isEmpty());
     }
 }

@@ -205,10 +205,10 @@ public class RetrievalMemoryService {
     private List<RagCitation> replay(
             String kb, String question, List<String> queries, String draft) {
         var plan = RetrievalPipeline.Plan.fixed(question, queries);
-        var options = new RetrievalPipeline.Options(MEMORY, draft, 0, null);
+        var options = new RetrievalPipeline.Options(MEMORY, draft, 0, null, null);
         var result = pipeline.search(plan, List.of(kb), options, RetrievalDiagnostics.online(false),
                 RetrievalPipeline.Control.replay());
-        return pipeline.citations(plan, result);
+        return pipeline.citations(result);
     }
 
     private static boolean contains(RagCitation citation, RetrievalPatchService.Source source) {

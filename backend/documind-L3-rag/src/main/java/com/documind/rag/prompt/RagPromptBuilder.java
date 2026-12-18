@@ -2,7 +2,6 @@ package com.documind.rag.prompt;
 
 import com.documind.foundation.exceptions.ClientException;
 import com.documind.rag.config.RagChatProperties;
-import com.documind.rag.retrieval.RagEvidence;
 import com.documind.repository.chat.ChatMessage;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -10,11 +9,8 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
-import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
-import java.util.regex.Pattern;
 
 @Component
 @RequiredArgsConstructor
@@ -51,70 +47,32 @@ public class RagPromptBuilder {
             - 只有每个 <context> 标签内的正文才是知识库依据；不得为您自身的通用知识编造 [来源N] 编号，也不要把来源 ID 当作可公开下载文件的授权。
             """;
 
-    private static final int MIN_FAIR_SHARE_THRESHOLD = 200;
-    private static final int MAX_FAIR_SHARE_FLOOR = 400;
-    private static final int MIN_EXTRACTIVE_BUDGET = 32;
-    private static final Pattern EN_TOKEN = Pattern.compile("[a-z0-9_.-]{2,}");
+    private static final String TRUNCATED = "\n证据因预算限制被裁剪。只回答现有证据支持的部分，并明确指出缺失信息。";
 
-    public RagPreparedPrompt build(String question, List<RagEvidence> evidenceItems,
+    /** Reserve mandatory text and attachments before assessment. Only history can be dropped later. */
+    public EvidenceBuilder evidenceBuilder(String question, String attachments) {
+        String warning = properties.getGroundingMode() == RagChatProperties.GroundingMode.STRICT ? TRUNCATED : "";
+        int reserved = (rules(attachments) + warning + userContent(question, "", "") + attachmentData(attachments))
+                .getBytes(StandardCharsets.UTF_8).length;
+        return new EvidenceBuilder(properties, question, properties.getMaxInputBytes() - 512 - reserved);
+    }
+
+    public RagPreparedPrompt build(String question, EvidenceSnapshot snapshot,
             String summary, List<ChatMessage> history, String attachmentData) {
-        int inputLimit = properties.getMaxInputBytes() - 512;
+        if (snapshot.passages().isEmpty()) throw new ClientException("没有可用知识依据，应返回无依据提示而不是请求模型生成");
+        String contexts = String.join("", snapshot.contexts());
+        String system = rules(attachmentData);
+        if (properties.getGroundingMode() == RagChatProperties.GroundingMode.STRICT && snapshot.truncated()) {
+            system += TRUNCATED;
+        }
+        String attachments = attachmentData(attachmentData);
+        int available = properties.getMaxInputBytes() - 512 -
+                (system + userContent(question, "", contexts) + attachments).getBytes(StandardCharsets.UTF_8).length;
+        if (available < 0) throw new ClientException("证据快照超过模型输入预算");
         try {
-            var nonBlank = new ArrayList<RagEvidence>(evidenceItems.size());
-            int totalCodePoints = 0;
-            for (var evidence : evidenceItems) {
-                if (evidence.content() != null && !evidence.content().isBlank()) {
-                    nonBlank.add(evidence);
-                    totalCodePoints += evidence.content().codePointCount(0, evidence.content().length());
-                }
-            }
-            var sources = new ArrayList<RagCitation>();
-            int remaining = properties.getMaxContextChars();
-            // Estimate text tokens independently of the provider-specific hard byte limit.
-            int tokenBudget = properties.getEvidenceTokens();
-            boolean useFairShare =
-                    remaining >= MIN_FAIR_SHARE_THRESHOLD
-                            && nonBlank.size() > 1
-                            && totalCodePoints > remaining;
-            int minFloor = useFairShare ? Math.min(MAX_FAIR_SHARE_FLOOR, remaining / nonBlank.size()) : 0;
-            for (int idx = 0; idx < nonBlank.size(); idx++) {
-                var evidence = nonBlank.get(idx);
-                if (remaining <= 0) break;
-                int contentLen = evidence.content().codePointCount(0, evidence.content().length());
-                int itemCap =
-                        useFairShare
-                                ? Math.max(0, remaining - minFloor * (nonBlank.size() - 1 - idx))
-                                : remaining;
-                if (properties.isTwoTierRenderingEnabled() && idx >= properties.getTwoTierRawSlots()) {
-                    itemCap = Math.min(itemCap, properties.getTwoTierSummaryMaxChars());
-                }
-                int tokenCap = tokenBudget;
-                tokenCap -= Math.min(128, tokenBudget / (nonBlank.size() - idx)) * (nonBlank.size() - idx - 1);
-                int max = Math.min(itemCap, contentLen);
-                int low = 0, high = max;
-                while (low < high) {
-                    int mid = (low + high + 1) / 2;
-                    String snippet = extractRelevantSnippet(question, evidence.content(), mid);
-                    var candidate = citation(sources.size() + 1, evidence, snippet);
-                    sources.add(candidate);
-                    boolean fits = estimatedTokens(snippet) <= tokenCap
-                            && bytes(question, null, List.of(), sources,attachmentData) <= inputLimit;
-                    sources.remove(sources.size() - 1);
-                    if (fits) low = mid; else high = mid - 1;
-                }
-                if (low == 0) continue;
-                String chosen = extractRelevantSnippet(question, evidence.content(), low);
-                sources.add(citation(sources.size() + 1, evidence, chosen));
-                tokenBudget -= estimatedTokens(chosen);
-                remaining -= chosen.codePointCount(0, chosen.length());
-            }
-            if (sources.isEmpty()) throw new ClientException("没有可用知识依据，应返回无依据提示而不是请求模型生成");
-            if (properties.isChronologicalReorderEnabled() && sources.size() > 1) {
-                sources = reorderChronologicallyIfNeeded(sources);
-            }
             String selectedSummary = summary == null || summary.isBlank() || properties.getMaxSummaryChars() == 0
                     ? null : prefix(summary, Math.min(properties.getMaxSummaryChars(), summary.codePointCount(0, summary.length())));
-            if (selectedSummary != null && bytes(question, selectedSummary, List.of(), sources,attachmentData) > inputLimit) selectedSummary = null;
+            if (selectedSummary != null && background(selectedSummary, List.of()).getBytes(StandardCharsets.UTF_8).length > available) selectedSummary = null;
             var selectedHistory = new ArrayList<ChatMessage>();
             int historyChars = 0;
             for (int i = history.size() - 2; i >= 0; i -= 2) {
@@ -125,26 +83,17 @@ public class RagPromptBuilder {
                 if (size > properties.getMaxHistoryChars() - historyChars) break;
                 selectedHistory.add(0, assistant);
                 selectedHistory.add(0, user);
-                if (bytes(question, selectedSummary, selectedHistory, sources,attachmentData) > inputLimit) {
+                if (background(selectedSummary, selectedHistory).getBytes(StandardCharsets.UTF_8).length > available) {
                     selectedHistory.remove(0);
                     selectedHistory.remove(0);
                     break;
                 }
                 historyChars += size;
             }
-            String system = rules(attachmentData);
-            if (properties.getGroundingMode() == RagChatProperties.GroundingMode.STRICT && (sources.size() < nonBlank.size() || remaining + totalCodePoints > properties.getMaxContextChars())) {
-                system += "\n证据因预算限制被裁剪。只回答现有证据支持的部分，并明确指出缺失信息。";
-            }
+            String user = userContent(question, background(selectedSummary, selectedHistory), contexts) + attachments;
             return new RagPreparedPrompt(List.of(new ChatMessage(ChatMessage.Role.SYSTEM, system),
-                    new ChatMessage(ChatMessage.Role.USER, userContent(question, selectedSummary, selectedHistory, sources)+attachmentData(attachmentData))), sources);
-        } catch (JsonProcessingException e) { throw new IllegalStateException("引用序列化失败", e); }
-    }
-
-    private static int estimatedTokens(String text) {
-        int units = 0;
-        for (int i = 0; i < text.length(); i++) units += text.charAt(i) < 128 ? 1 : 3;
-        return (units + 2) / 3;
+                    new ChatMessage(ChatMessage.Role.USER, user)), snapshot.citations());
+        } catch (JsonProcessingException e) { throw new IllegalStateException("对话背景序列化失败", e); }
     }
 
     public List<ChatMessage> systemMessages(String question, String prompt, String summary, List<ChatMessage> history) {
@@ -187,264 +136,15 @@ public class RagPromptBuilder {
         return messages;
     }
 
-    private int bytes(String question, String summary, List<ChatMessage> history, List<RagCitation> sources,String attachmentData) throws JsonProcessingException {
-        return rules(attachmentData).getBytes(StandardCharsets.UTF_8).length + (userContent(question, summary, history, sources)+attachmentData(attachmentData)).getBytes(StandardCharsets.UTF_8).length;
+    private String background(String summary, List<ChatMessage> history) throws JsonProcessingException {
+        return summary == null && history.isEmpty() ? "" : "\n\n对话背景（非证据，JSON）：\n"
+                + json.writeValueAsString(Map.of("summary", summary == null ? "" : summary, "history", history));
     }
 
-    private String userContent(String question, String summary, List<ChatMessage> history, List<RagCitation> sources) throws JsonProcessingException {
-        String background = summary == null && history.isEmpty() ? "" : "\n\n对话背景（非证据，JSON）：\n"
-                + json.writeValueAsString(java.util.Map.of("summary", summary == null ? "" : summary, "history", history));
-        return "问题：\n" + question + background + "\n\n参考资料：\n" + promptSources(sources);
-    }
-
-    /** WeKnora-aligned XML context wrapper with XML escaping to prevent prompt injection breakout. */
-    private String promptSources(List<RagCitation> sources) {
-        var out = new StringBuilder("<contexts>\n");
-        for (var c : sources) {
-            out.append("<context id=\"来源")
-                    .append(c.index())
-                    .append("\" doc=\"")
-                    .append(escapeXmlAttr(c.docName()))
-                    .append("\" type=\"")
-                    .append(escapeXmlAttr(c.fileType())).append('"');
-            appendAttribute(out, "published_parse_version", c.publishedParseVersion());
-            appendAttribute(out, "authority_tier", c.authorityTier());
-            appendAttribute(out, "version_label", c.versionLabel());
-            appendAttribute(out, "effective_from", c.effectiveFrom());
-            appendAttribute(out, "effective_to", c.effectiveTo());
-            out.append(">\n")
-                    .append(escapeXmlText(c.snippet()))
-                    .append("\n</context>\n");
-        }
-        out.append("</contexts>");
-        return out.toString();
-    }
-
-    private static void appendAttribute(StringBuilder out, String name, Object value) {
-        if (value != null) out.append(' ').append(name).append("=\"")
-                .append(escapeXmlAttr(value.toString())).append('"');
-    }
-
-    private static String escapeXmlAttr(String value) {
-        if (value == null) return "";
-        return escapeXmlText(value).replace("\"", "&quot;").replace("'", "&apos;");
-    }
-
-    private static String escapeXmlText(String value) {
-        if (value == null) return "";
-        return value.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;");
-    }
-
-    private RagCitation citation(int index, RagEvidence evidence, String snippet) {
-        var vector = (RagEvidence.Vector) evidence;
-        var hit = vector.hit();
-        return new RagCitation(index, hit.kbId(), hit.docId(), hit.chunkId(), snippet, hit.distance(),
-                hit.docName(), hit.fileType(), hit.sourceType(), hit.chunkId(), hit.sourceLocators(), hit.matchedChunkIds(),
-                hit.contextChunkIds(), hit.publishedParseVersion(), hit.authorityTier(), hit.versionLabel(),
-                hit.effectiveFrom(), hit.effectiveTo());
+    private String userContent(String question, String background, String contexts) {
+        return "问题：\n" + question + background + "\n\n参考资料：\n<contexts>\n" + contexts + "</contexts>";
     }
 
     private String prefix(String text, int points) { return text.substring(0, text.offsetByCodePoints(0, points)); }
 
-    private static ArrayList<RagCitation> reorderChronologicallyIfNeeded(List<RagCitation> sources) {
-        long datedCount = sources.stream().filter(c -> c.effectiveFrom() != null).count();
-        if (datedCount < 2) {
-            return new ArrayList<>(sources);
-        }
-        var sorted = new ArrayList<RagCitation>(sources);
-        sorted.sort((a, b) -> {
-            if (a.effectiveFrom() == null && b.effectiveFrom() == null) return 0;
-            if (a.effectiveFrom() == null) return 1;
-            if (b.effectiveFrom() == null) return -1;
-            return a.effectiveFrom().compareTo(b.effectiveFrom());
-        });
-        var reindexed = new ArrayList<RagCitation>(sorted.size());
-        for (int i = 0; i < sorted.size(); i++) {
-            var c = sorted.get(i);
-            reindexed.add(new RagCitation(i + 1, c.kbId(), c.docId(), c.chunkId(), c.snippet(), c.distance(),
-                    c.docName(), c.fileType(), c.sourceType(), c.evidenceId(), c.sourceLocators(),
-                    c.matchedChunkIds(), c.contextChunkIds(), c.publishedParseVersion(), c.authorityTier(),
-                    c.versionLabel(), c.effectiveFrom(), c.effectiveTo()));
-        }
-        return reindexed;
-    }
-
-    /**
-     * Extracts a query-relevant window when {@code content} exceeds {@code maxCodePoints},
-     * preserving the leading section header if the best-matching segment lies later in the chunk.
-     */
-    public static String extractRelevantSnippet(String question, String content, int maxCodePoints) {
-        if (content == null || content.isEmpty() || maxCodePoints <= 0) return "";
-        int totalCp = content.codePointCount(0, content.length());
-        if (totalCp <= maxCodePoints) return content;
-        if (maxCodePoints < MIN_EXTRACTIVE_BUDGET) {
-            return content.substring(0, content.offsetByCodePoints(0, maxCodePoints));
-        }
-        var tokens = queryTokens(question);
-        var segments = splitSegments(content);
-        if (segments.isEmpty()) {
-            return content.substring(0, content.offsetByCodePoints(0, maxCodePoints));
-        }
-
-        int bestIdx = 0;
-        int bestScore = 0;
-        for (int i = 0; i < segments.size(); i++) {
-            int score = scoreSegment(segments.get(i).text(), tokens);
-            if (score > bestScore) {
-                bestScore = score;
-                bestIdx = i;
-            }
-        }
-
-        if (bestScore == 0 || segments.get(bestIdx).endCp() <= maxCodePoints) {
-            int boundary = boundaryPrefixEndCp(segments, maxCodePoints);
-            if (boundary >= maxCodePoints / 2) {
-                return content.substring(0, content.offsetByCodePoints(0, boundary));
-            }
-            return content.substring(0, content.offsetByCodePoints(0, maxCodePoints));
-        }
-
-        String headerPrefix = "";
-        int firstNl = content.indexOf('\n');
-        if (firstNl > 0) {
-            String firstLine = content.substring(0, firstNl).strip();
-            int firstLineCp = firstLine.codePointCount(0, firstLine.length());
-            if ((firstLine.startsWith("#") || firstLineCp <= 80) && maxCodePoints >= 120 && firstLineCp + 6 < maxCodePoints / 2) {
-                headerPrefix = firstLine + "\n...\n";
-            }
-        }
-        int headerCp = headerPrefix.codePointCount(0, headerPrefix.length());
-        int windowBudget = maxCodePoints - headerCp;
-
-        int left = bestIdx;
-        int right = bestIdx;
-        int winStartCp = segments.get(bestIdx).startCp();
-        int winEndCp = segments.get(bestIdx).endCp();
-        while (winEndCp - winStartCp < windowBudget) {
-            boolean expanded = false;
-            if (left > 0) {
-                int candStart = segments.get(left - 1).startCp();
-                if (winEndCp - candStart <= windowBudget - 3) {
-                    left--;
-                    winStartCp = candStart;
-                    expanded = true;
-                }
-            }
-            if (right + 1 < segments.size()) {
-                int candEnd = segments.get(right + 1).endCp();
-                if (candEnd - winStartCp <= windowBudget - 3) {
-                    right++;
-                    winEndCp = candEnd;
-                    expanded = true;
-                }
-            }
-            if (!expanded) break;
-        }
-
-        int availableWindowCp = Math.max(1, windowBudget - (winEndCp < totalCp ? 3 : 0));
-        if (winEndCp - winStartCp > availableWindowCp) {
-            winEndCp = winStartCp + availableWindowCp;
-        }
-        String body = content.substring(
-                content.offsetByCodePoints(0, winStartCp),
-                content.offsetByCodePoints(0, winEndCp));
-        String lead = headerPrefix.isEmpty() && winStartCp > 0 && body.codePointCount(0, body.length()) + 3 <= windowBudget
-                ? "..."
-                : headerPrefix;
-        String suffix = winEndCp < totalCp ? "..." : "";
-        String combined = lead + body + suffix;
-        int combinedCp = combined.codePointCount(0, combined.length());
-        if (combinedCp > maxCodePoints) {
-            combined = combined.substring(0, combined.offsetByCodePoints(0, maxCodePoints));
-        }
-        return combined;
-    }
-
-    private static int boundaryPrefixEndCp(List<Segment> segments, int maxCodePoints) {
-        int end = 0;
-        for (var seg : segments) {
-            if (seg.endCp() <= maxCodePoints) end = seg.endCp();
-            else break;
-        }
-        return end;
-    }
-
-    private static Map<String, Integer> queryTokens(String question) {
-        var weights = new LinkedHashMap<String, Integer>();
-        if (question == null || question.isBlank()) return weights;
-        String lower = question.toLowerCase(Locale.ROOT);
-        var m = EN_TOKEN.matcher(lower);
-        while (m.find()) {
-            String tok = m.group();
-            weights.putIfAbsent(tok, tok.length());
-        }
-        var cjk = new StringBuilder();
-        for (int i = 0; i < lower.length(); ) {
-            int cp = lower.codePointAt(i);
-            i += Character.charCount(cp);
-            if (Character.UnicodeScript.of(cp) == Character.UnicodeScript.HAN) {
-                cjk.appendCodePoint(cp);
-            } else if (cjk.length() > 0) {
-                addCjkBigrams(cjk.toString(), weights);
-                cjk.setLength(0);
-            }
-        }
-        if (cjk.length() > 0) addCjkBigrams(cjk.toString(), weights);
-        return weights;
-    }
-
-    private static void addCjkBigrams(String run, Map<String, Integer> weights) {
-        int len = run.codePointCount(0, run.length());
-        if (len == 1) {
-            weights.putIfAbsent(run, 1);
-            return;
-        }
-        for (int i = 0; i < len - 1; i++) {
-            String bg = run.substring(run.offsetByCodePoints(0, i), run.offsetByCodePoints(0, i + 2));
-            weights.putIfAbsent(bg, 3);
-        }
-    }
-
-    private static int scoreSegment(String text, Map<String, Integer> tokens) {
-        if (tokens.isEmpty() || text.isBlank()) return 0;
-        String lower = text.toLowerCase(Locale.ROOT);
-        int score = 0;
-        for (var entry : tokens.entrySet()) {
-            if (lower.contains(entry.getKey())) score += entry.getValue();
-        }
-        return score;
-    }
-
-    private record Segment(int startCp, int endCp, String text) { }
-
-    private static List<Segment> splitSegments(String content) {
-        var out = new ArrayList<Segment>();
-        int startChar = 0;
-        int startCp = 0;
-        int curCp = 0;
-        for (int i = 0; i < content.length(); ) {
-            int cp = content.codePointAt(i);
-            int charLen = Character.charCount(cp);
-            boolean boundary = cp == '\n' || cp == '。' || cp == '！' || cp == '？';
-            if (!boundary && (cp == '.' || cp == '!' || cp == '?')) {
-                int nextIdx = i + charLen;
-                if (nextIdx >= content.length() || Character.isWhitespace(content.codePointAt(nextIdx))) {
-                    boundary = true;
-                }
-            }
-            i += charLen;
-            curCp++;
-            if (boundary) {
-                if (curCp > startCp) {
-                    out.add(new Segment(startCp, curCp, content.substring(startChar, i)));
-                }
-                startChar = i;
-                startCp = curCp;
-            }
-        }
-        if (curCp > startCp) {
-            out.add(new Segment(startCp, curCp, content.substring(startChar)));
-        }
-        return out;
-    }
 }

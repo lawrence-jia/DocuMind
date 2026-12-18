@@ -586,10 +586,10 @@ public class RagChatService {
                 progress("retrieve");
                 trace.startStage("RETRIEVAL", "混合检索与证据判定", "RetrievalPipeline", "search", Map.of("kbIds", request.kbIds()));
                 var diagnostic = RetrievalDiagnostics.online(properties.isRetrievalDiagnosticsEnabled());
-                var result = pipeline.search(plan, request.kbIds(), new RetrievalPipeline.Options(null, null, 0, null),
+                var result = pipeline.search(plan, request.kbIds(), new RetrievalPipeline.Options(null, null, 0, null, attachmentContext.text()),
                         diagnostic, control);
                 control.check();
-                trace.completeStage(Map.of("evidenceCount", result.evidence().size(), "evidenceStatus", result.quality().name(),
+                trace.completeStage(Map.of("evidenceCount", result.snapshot().passages().size(), "evidenceStatus", result.quality().name(),
                         "followUp", result.followUp(), "stages", diagnostic.stages(), "positions", diagnostic.positions(),
                         "rounds", diagnostic.rounds(), "stopReason", diagnostic.stopReason()));
                 if (!pipeline.usable(result)) {
@@ -620,12 +620,15 @@ public class RagChatService {
 
                 phase = "prompt";
                 trace.startStage("PROMPT", "上下文构建", "RagPromptBuilder",
-                        "build", Map.of("evidenceCount", result.evidence().size()));
-                var prepared = pipeline.prepare(plan, result, summary, historyMessages, attachmentContext.text());
+                        "build", Map.of("evidenceCount", result.snapshot().passages().size()));
+                var prepared = prompts.build(plan.question(), result.snapshot(), summary, historyMessages, attachmentContext.text());
                 sources = prepared.citations();
                 Map<String, Object> promptExtra = new LinkedHashMap<>();
                 promptExtra.put("citationCount", prepared.citations().size());
-                if (properties.isRetrievalDiagnosticsEnabled()) promptExtra.put("sent", prepared.citations());
+                if (properties.isRetrievalDiagnosticsEnabled()) {
+                    promptExtra.put("snapshotId", result.snapshot().id());
+                    promptExtra.put("sent", prepared.citations());
+                }
                 promptExtra.put("messageCount", prepared.messages().size());
                 trace.completeStage(promptExtra);
 

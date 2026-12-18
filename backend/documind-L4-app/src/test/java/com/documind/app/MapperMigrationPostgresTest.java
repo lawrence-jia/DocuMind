@@ -274,7 +274,7 @@ VALUES ('a','k','d',0,'📦cache','u',0,6,NULL,1), ('b','k','d',1,'che72','u',3,
                 retrieval.retrieveRouted(targets, () -> false, List.of(Kind.question), null, diag);
         var sent =
                 new RagPromptBuilder(props, new ObjectMapper())
-                        .build("retention", routed, null, List.of(), null)
+                        .evidenceBuilder("retention", null).build(routed, java.util.Map.of())
                         .citations();
         assertEquals("limit", sent.get(0).snippet());
         assertEquals("c", sent.get(0).chunkId());

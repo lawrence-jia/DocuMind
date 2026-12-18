@@ -91,9 +91,10 @@ class RagRetrievalServiceTest {
         var result = retrieve("kb", "question");
         assertEquals(List.of("strong", "higher", "lower"),
                 hits(result).stream().map(KnowledgeVectorSearchService.Hit::chunkId).toList());
-        var prepared = new com.documind.rag.prompt.RagPromptBuilder(
-                properties, new com.fasterxml.jackson.databind.ObjectMapper())
-                .build("question", result, null, List.of(), null);
+        var prompts = new com.documind.rag.prompt.RagPromptBuilder(
+                properties, new com.fasterxml.jackson.databind.ObjectMapper());
+        var snapshot = prompts.evidenceBuilder("question", null).build(result, java.util.Map.of());
+        var prepared = prompts.build("question", snapshot, null, List.of(), null);
         var citation = prepared.citations().get(1);
         assertEquals(72L, citation.publishedParseVersion());
         assertEquals(1, citation.authorityTier());

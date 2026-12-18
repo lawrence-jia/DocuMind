@@ -107,9 +107,9 @@ public class RetrievalFeedbackController {
                 ? pipeline.plan(replay.question(), List.of(), false, control)
                 : RetrievalPipeline.Plan.fixed(replay.question(), replay.queries());
         var options = new RetrievalPipeline.Options(replay.kinds(), replay.draft(),
-                replay.topK() == null ? 0 : replay.topK(), benchmarkAsOf ? replay.evaluationAsOf() : null);
+                replay.topK() == null ? 0 : replay.topK(), benchmarkAsOf ? replay.evaluationAsOf() : null, null);
         var result = pipeline.search(plan, List.of(kb), options, diagnostics, control);
-        var sent = pipeline.citations(plan, result);
+        var sent = pipeline.citations(result);
         return Results.success(new ReplayResult(diagnostics.stages(), sent, diagnostics.positions(),
                 plan.intent(), plan.queries(), result.quality(), result.followUp(), diagnostics.rounds(), diagnostics.stopReason()));
     }

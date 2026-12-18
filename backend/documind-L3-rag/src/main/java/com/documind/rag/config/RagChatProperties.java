@@ -17,13 +17,12 @@ import java.util.List;
 @Validated
 @ConfigurationProperties(prefix = "rag.chat")
 public class RagChatProperties {
-    @Min(1) @Max(8192) private int evidenceTokens = 4096;
+    @Min(1) @Max(8192) private int evidenceTokens = 8192;
     // Conservative benchmark defaults. Disable for uncalibrated embedding spaces.
     private boolean followUpEnabled = true;
     private boolean minimalAgentEnabled = true;
     @Min(1) @Max(5) private int minimalAgentMaxSteps = 4;
     @Min(128) @Max(2048) private int minimalAgentMaxOutputTokens = 256;
-    @Min(80) @Max(1200) private int minimalAgentSnippetMaxChars = 360;
     @DecimalMin("0.1") @DecimalMax("1.0") private double minimalAgentOverlapStopThreshold = .90;
     @Min(1) @Max(10) private int minimalAgentMaxReadPerTurn = 3;
     @DecimalMin("0.0") @DecimalMax("1.0") private double skipL1Similarity = .45;
@@ -39,7 +38,7 @@ public class RagChatProperties {
     /** 余弦距离越小越相似；对齐 WeKnora vector_threshold=0.20（即 maxDistance=0.80）。 */
     @DecimalMin("0.0") @DecimalMax("2.0") private double maxDistance = 0.80;
     /** 证据正文按 Unicode 码点计预算，不能当成精确 Token 数。 */
-    @Min(1) @Max(100_000) private int maxContextChars = 12000;
+    @Min(1) @Max(100_000) private int maxContextChars = 24_000;
     @Min(1) @Max(32_768) private int maxOutputTokens = 1024;
     @Min(8192) @Max(1_000_000) private int maxInputBytes = 65536;
     @Min(0) @Max(100) private int historyKeepTurns = 8;

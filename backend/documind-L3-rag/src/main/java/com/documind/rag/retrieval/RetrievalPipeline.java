@@ -4,7 +4,8 @@ import com.documind.foundation.exceptions.ClientException;
 import com.documind.kb.service.RetrievalPatchService.Kind;
 import com.documind.kb.service.impl.Sag2LexicalTokenizer;
 import com.documind.rag.config.RagChatProperties;
-import com.documind.rag.prompt.RagPreparedPrompt;
+import com.documind.rag.prompt.EvidenceBuilder;
+import com.documind.rag.prompt.EvidenceSnapshot;
 import com.documind.rag.prompt.RagCitation;
 import com.documind.rag.prompt.RagPromptBuilder;
 import com.documind.rag.service.QueryRewriteService;
@@ -55,9 +56,9 @@ public class RetrievalPipeline {
             return new Plan(question, QueryIntent.KB_SEARCH, queries, true);
         }
     }
-    public record Options(List<Kind> kinds, String draft, int topK, OffsetDateTime asOf) {}
+    public record Options(List<Kind> kinds, String draft, int topK, OffsetDateTime asOf, String attachments) {}
     public enum Quality { EMPTY, PARTIAL, SUFFICIENT, UNCHECKED }
-    public record Result(List<RagEvidence> evidence, Quality quality, List<String> followUp) {}
+    public record Result(EvidenceSnapshot snapshot, Quality quality, List<String> followUp) {}
 
     public Plan plan(String question, List<ChatMessage> turns, boolean attachment, Control control) {
         control.check();
@@ -86,32 +87,30 @@ public class RetrievalPipeline {
         control.check();
         if (plan.intent() != QueryIntent.KB_SEARCH) {
             diagnostics.stop("SKIP_" + plan.intent());
-            return new Result(List.of(), Quality.EMPTY, List.of());
+            return new Result(EvidenceSnapshot.EMPTY, Quality.EMPTY, List.of());
         }
+        var builder = prompts.evidenceBuilder(plan.question(), options.attachments());
         int topK = options.topK() > 0 ? Math.min(options.topK(), 100) : config.getTopK();
         var asOf = options.asOf() == null ? OffsetDateTime.now(ZoneOffset.UTC) : options.asOf();
         var kinds = options.kinds() == null ? config.getFeedbackKinds() : options.kinds();
         var scope = ids.stream().distinct().toList();
-        if (plan.fixed() || !config.isFollowUpEnabled() || !judge.isEnabled()) {
+        if (plan.fixed() || !judge.isEnabled()) {
             var targets = scope.stream().map(id -> new RagRetrievalService.Target(id, plan.queries(), options.topK())).toList();
             var evidence = retrieval.retrieveRouted(targets, control.cancelled(), kinds, options.draft(), diagnostics, asOf);
             control.check();
-            Quality quality = evidence.isEmpty() ? Quality.EMPTY : Quality.UNCHECKED;
-            if (!plan.fixed() && !evidence.isEmpty() && judge.isEnabled()) {
-                diagnostics.assessment("JEV");
-                quality = judgeEvidence(plan.question(), snippets(plan.question(), evidence));
-                if (quality == Quality.UNCHECKED) quality = Quality.PARTIAL;
-            }
+            var snapshot = builder.build(evidence, Map.of());
+            Quality quality = snapshot.passages().isEmpty() ? Quality.EMPTY : Quality.UNCHECKED;
+            diagnostics.snapshot(snapshot);
             diagnostics.round("STANDARD", plan.queries(), quality.name(), evidence, List.of());
             diagnostics.stop(plan.fixed() ? "FIXED_QUERIES" : !config.isFollowUpEnabled() ? "FOLLOW_UP_DISABLED" : "JEV_DISABLED");
             control.check();
-            return new Result(evidence, quality, List.of());
+            return new Result(snapshot, quality, List.of());
         }
         var session = retrieval.open(control.cancelled(), kinds, options.draft(), diagnostics, asOf);
-        return new Run(plan, scope, topK, diagnostics, control, session).execute();
+        return new Run(plan, scope, topK, diagnostics, control, session, builder).execute();
     }
 
-    private enum Step { QUICK, EXPAND, PLAN_SEARCH, SEARCH }
+    private enum Step { STANDARD, QUICK, EXPAND, PLAN_SEARCH, SEARCH }
 
     /** Mutable state lives only for one execution, shared by the planner and the bounded tool loop. */
     @RequiredArgsConstructor
@@ -122,16 +121,23 @@ public class RetrievalPipeline {
         final RetrievalDiagnostics diagnostics;
         final Control control;
         final RagRetrievalService.Session session;
-        final Map<List<String>, Quality> assessments = new HashMap<>();
+        final EvidenceBuilder builder;
+        final Map<RagEvidence, String> quotes = new LinkedHashMap<>();
+        final Map<String, Quality> assessments = new HashMap<>();
         final Set<String> seen = new HashSet<>();
         final Set<String> tried = new LinkedHashSet<>();
         final List<String> followUp = new ArrayList<>();
         List<RagEvidence> evidence = List.of();
+        EvidenceSnapshot snapshot = EvidenceSnapshot.EMPTY;
         Quality quality = Quality.EMPTY;
         boolean skipExpansion;
         double overlap;
 
         Result execute() {
+            if (!config.isFollowUpEnabled()) {
+                search(Step.STANDARD, plan.queries(), List.of());
+                return finish("FOLLOW_UP_DISABLED");
+            }
             tried.addAll(plan.queries());
             search(Step.QUICK, plan.queries(), List.of());
             if (quality == Quality.SUFFICIENT) return finish("SUFFICIENT");
@@ -156,13 +162,14 @@ public class RetrievalPipeline {
                 if (load >= .85 || (step > 0 && load >= .60)) return "LOAD_LIMIT";
                 if (step > 0 && !config.isMinimalAgentEnabled()) return "AGENT_DISABLED";
                 boolean tools = config.isMinimalAgentEnabled() && load < .60;
-                var decision = agent.next(tried, evidence, opened, tools);
+                var decision = agent.next(tried, snapshot, opened, tools);
                 control.check();
                 opened = List.of();
                 diagnostics.missing(decision.missing());
+                quotes.putAll(decision.quotes());
                 switch (decision.action()) {
                     case "finish" -> {
-                        if (!decision.items().isEmpty()) {
+                        if (!decision.items().isEmpty() || !decision.quotes().isEmpty()) {
                             prioritize(decision.items(), false);
                             assess(false);
                         }
@@ -221,7 +228,7 @@ public class RetrievalPipeline {
                 return false;
             }
             if (!quick && evidence.isEmpty() && !previous.isEmpty()) evidence = session.current(previous);
-            if (!keep.isEmpty()) prioritize(keep, true);
+            if (!keep.isEmpty() || !quotes.isEmpty()) prioritize(keep, true);
             var priorIds = previous.stream().map(RagRetrievalService::identity).collect(Collectors.toSet());
             overlap = evidence.isEmpty() ? 0 : evidence.stream().map(RagRetrievalService::identity)
                     .filter(priorIds::contains).count() / (double) evidence.size();
@@ -234,32 +241,39 @@ public class RetrievalPipeline {
 
         void prioritize(List<RagEvidence> items, boolean keepFresh) {
             var ranked = new LinkedHashSet<RagEvidence>();
+            ranked.addAll(quotes.keySet());
             if (keepFresh && !evidence.isEmpty()) ranked.add(evidence.get(0));
             ranked.addAll(items);
             ranked.addAll(evidence);
             evidence = session.current(List.copyOf(ranked)).stream().limit(topK).toList();
         }
 
+        void updateSnapshot() {
+            snapshot = builder.build(evidence, quotes);
+            diagnostics.snapshot(snapshot);
+        }
+
         void assess(boolean quick) {
             control.check();
-            if (evidence.isEmpty()) {
+            updateSnapshot();
+            if (snapshot.passages().isEmpty()) {
                 quality = Quality.EMPTY;
             } else if (quick && fast()) {
                 diagnostics.assessment("STATISTICAL");
                 quality = Quality.SUFFICIENT;
             } else {
-                var snippets = snippets(plan.question(), evidence);
-                diagnostics.assessment(assessments.containsKey(snippets) ? "CACHED" : "JEV");
-                quality = assessments.computeIfAbsent(snippets, passages -> judgeEvidence(plan.question(), passages));
+                var key = snapshot.id();
+                diagnostics.assessment(assessments.containsKey(key) ? "CACHED" : "JEV");
+                quality = assessments.computeIfAbsent(key, ignored -> judgeEvidence(plan.question(), snapshot));
             }
             control.check();
         }
 
         boolean fast() {
             var tokens = Sag2LexicalTokenizer.tokenizeQuery(plan.question());
-            var text = evidence.stream().map(RagEvidence::content).collect(Collectors.joining("\n")).toLowerCase(Locale.ROOT);
+            var text = snapshot.citations().stream().map(RagCitation::snippet).collect(Collectors.joining("\n")).toLowerCase(Locale.ROOT);
             double coverage = tokens.isEmpty() ? 0 : tokens.stream().filter(text::contains).count() / (double) tokens.size();
-            double similarity = evidence.stream().map(item -> ((RagEvidence.Vector) item).hit().distance())
+            double similarity = snapshot.citations().stream().map(RagCitation::distance)
                     .filter(Objects::nonNull).mapToDouble(d -> 1 - d).max().orElse(-1);
             skipExpansion = similarity > -1 && similarity < config.getSkipL1Similarity()
                     && coverage < config.getSkipL1Coverage() && !diagnostics.isDegraded();
@@ -271,11 +285,15 @@ public class RetrievalPipeline {
 
         Result finish(String reason) {
             control.check();
-            if ("JEV_UNAVAILABLE".equals(reason)) quality = Quality.PARTIAL;
+            if (quality == Quality.UNCHECKED) {
+                quality = Quality.PARTIAL;
+                reason = "JEV_UNAVAILABLE";
+            }
             var valid = session.current(evidence);
             if (!valid.equals(evidence)) {
                 evidence = valid;
-                quality = evidence.isEmpty() ? Quality.EMPTY : Quality.PARTIAL;
+                updateSnapshot();
+                quality = snapshot.passages().isEmpty() ? Quality.EMPTY : Quality.PARTIAL;
                 reason = "SOURCE_CHANGED";
                 diagnostics.round("REVALIDATE", List.of(), quality.name(), evidence, List.of());
             }
@@ -283,7 +301,7 @@ public class RetrievalPipeline {
             diagnostics.stop(reason);
             session.resolve();
             control.check();
-            return new Result(evidence, quality, List.copyOf(followUp));
+            return new Result(snapshot, quality, List.copyOf(followUp));
         }
     }
 
@@ -292,21 +310,17 @@ public class RetrievalPipeline {
                 Math.max(limits.database.pressure(), limits.embedding.pressure()));
     }
 
-    public List<RagCitation> citations(Plan plan, Result result) {
-        return usable(result) ? prepare(plan, result, null, List.of(), null).citations() : List.of();
+    public List<RagCitation> citations(Result result) {
+        return usable(result) ? result.snapshot().citations() : List.of();
     }
 
     public boolean usable(Result result) {
-        return !result.evidence().isEmpty() && (result.quality() != Quality.PARTIAL
+        return !result.snapshot().passages().isEmpty() && (result.quality() != Quality.PARTIAL
                 || config.getGroundingMode() != RagChatProperties.GroundingMode.STRICT);
     }
 
-    public RagPreparedPrompt prepare(Plan plan, Result result, String summary, List<ChatMessage> history, String attachments) {
-        return prompts.build(plan.question(), result.evidence(), summary, history, attachments);
-    }
-
-    private Quality judgeEvidence(String question, List<String> snippets) {
-        Boolean enough = decide(JevTaskType.EVIDENCE_SUFFICIENCY, question, snippets);
+    private Quality judgeEvidence(String question, EvidenceSnapshot snapshot) {
+        Boolean enough = decide(JevTaskType.EVIDENCE_SUFFICIENCY, question, snapshot.contexts());
         return enough == null ? Quality.UNCHECKED : enough ? Quality.SUFFICIENT : Quality.PARTIAL;
     }
 
@@ -315,11 +329,6 @@ public class RetrievalPipeline {
         try { return judge.decide(task, question, context); }
         catch (CancellationException cancelled) { throw cancelled; }
         catch (RuntimeException unavailable) { log.warn("JEV {} unavailable", task); return null; }
-    }
-
-    private List<String> snippets(String question, List<RagEvidence> evidence) {
-        return evidence.stream().limit(10).map(e -> e.docName() + "\n" +
-                RagPromptBuilder.extractRelevantSnippet(question, e.content(), 1800)).toList();
     }
 
     private String invoke(ChatRequest request, Control control) {
