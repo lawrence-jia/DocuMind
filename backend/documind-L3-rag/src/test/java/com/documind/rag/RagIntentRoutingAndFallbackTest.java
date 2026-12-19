@@ -11,7 +11,9 @@ import com.documind.rag.controller.dto.RagChatRequest;
 import com.documind.rag.history.RagHistoryStore;
 import com.documind.rag.prompt.RagPromptBuilder;
 import com.documind.rag.retrieval.RagRetrievalService;
+import com.documind.rag.service.AgentChat;
 import com.documind.rag.service.ChatTaskService;
+import com.documind.rag.service.ConversationSummaryDispatcher;
 import com.documind.rag.service.QueryRewriteService;
 import com.documind.rag.service.QueryTermNormalizer;
 import com.documind.rag.service.RagChatService;
@@ -24,6 +26,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
+import java.util.Optional;
 import java.util.concurrent.Executors;
 
 import static org.mockito.ArgumentMatchers.*;
@@ -88,7 +91,7 @@ class RagIntentRoutingAndFallbackTest {
 
         var scheduler = Executors.newSingleThreadScheduledExecutor();
         var service = chat(tasks, retrieval, prompts, history, terms, rewrite, client, models, properties, scheduler,
-                attachments, traceMapper, mock(JevDecisionClient.class));
+                attachments, traceMapper, mock(JevDecisionClient.class), mock(ConversationSummaryDispatcher.class), null);
         return new Harness(service, tasks, retrieval, history, terms, rewrite, attachments, client, traceMapper, properties, scheduler);
     }
 
@@ -96,12 +99,12 @@ class RagIntentRoutingAndFallbackTest {
                                 RagHistoryStore history, QueryTermNormalizer terms, QueryRewriteService rewrite,
                                 ChatClient client, AiModelProperties models, RagChatProperties properties,
                                 java.util.concurrent.ScheduledExecutorService scheduler, ChatAttachmentService attachments,
-                                RagTraceMapper traceMapper, JevDecisionClient judge) {
+                                RagTraceMapper traceMapper, JevDecisionClient judge, ConversationSummaryDispatcher summaries, AgentChat agent) {
         var limits = new ResourceLimiter(4,4,4,4,8,1500,false);
         var pipeline = new RetrievalPipeline(retrieval, terms, rewrite, prompts, judge, limits, client, models, properties);
         return new RagChatService(tasks, pipeline, prompts, history, client, models, properties, Runnable::run, Runnable::run,
                 scheduler, attachments, new RagTraceRecorder(traceMapper, new ObjectMapper(), TestIds.create()),
-                mock(com.documind.rag.service.ConversationSummaryDispatcher.class), limits, java.util.Optional.empty(), java.util.Optional.empty());
+                summaries, limits, Optional.empty(), Optional.ofNullable(agent));
     }
 
     private RagChatService withRetrieval(Harness h, KnowledgeBaseCatalog catalog, KnowledgeVectorSearchService search,
@@ -111,7 +114,25 @@ class RagIntentRoutingAndFallbackTest {
         var service = new RagRetrievalService(catalog, embeddings, search, h.properties(), mock(ConfiguredReranker.class),
                 java.util.Optional.of(jev), null, java.util.Optional.empty());
         return chat(h.tasks(), service, new RagPromptBuilder(h.properties(), new ObjectMapper()), h.history(), h.terms(),
-                h.rewrite(), h.client(), models, h.properties(), h.scheduler(), h.attachments(), h.traceMapper(), jev);
+                h.rewrite(), h.client(), models, h.properties(), h.scheduler(), h.attachments(), h.traceMapper(), jev,
+                mock(ConversationSummaryDispatcher.class), null);
+    }
+
+    @Test void agentSkipsBothLocalHistoryAndSummaryDispatches() {
+        var request = new RagChatRequest("查手册", List.of("kb"), null, "k", List.of(), null, RagChatRequest.Mode.AGENT);
+        try (var h = newHarness(request, "", List.of())) {
+            var summaries = mock(ConversationSummaryDispatcher.class);
+            var agent = mock(AgentChat.class);
+            var call = mock(AgentChat.Call.class);
+            when(agent.open(any())).thenReturn(call);
+            when(call.execute(any())).thenReturn(new AgentChat.Reply("answer", List.of(), "snapshot", "run", List.of()));
+            var service = chat(h.tasks(), h.retrieval(), new RagPromptBuilder(h.properties(), new ObjectMapper()),
+                    h.history(), h.terms(), h.rewrite(), h.client(), new AiModelProperties(), h.properties(),
+                    h.scheduler(), h.attachments(), h.traceMapper(), mock(JevDecisionClient.class), summaries, agent);
+            service.start("user1", request);
+            verify(h.tasks()).complete("user1", "task", "answer", List.of());
+            verifyNoInteractions(h.history(), summaries, h.retrieval(), h.rewrite(), h.client());
+        }
     }
 
     @Test void disabledAgentCannotFallThroughOrCreateAnEmptyConversation() {

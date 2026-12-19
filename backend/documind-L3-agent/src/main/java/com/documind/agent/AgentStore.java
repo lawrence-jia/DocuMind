@@ -1,10 +1,10 @@
 package com.documind.agent;
 
-import cn.hutool.crypto.digest.DigestUtil;
 import com.documind.rag.service.AgentChat.Turn;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.keel.hook.ExecutionContext;
+import org.jooq.DSLContext;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.script.DefaultRedisScript;
 
@@ -13,20 +13,23 @@ import java.util.List;
 import java.util.concurrent.CancellationException;
 import java.util.function.Supplier;
 
+import static com.documind.jooq.Tables.T_CONVERSATION;
+
 /** Callbacks can land on any replica. Never revive an expired/cancelled task or overwrite a newer step. */
 final class AgentStore {
-    private static final Duration SESSION_TTL = Duration.ofDays(30);
     private static final DefaultRedisScript<Long> REPLACE = new DefaultRedisScript<>("""
             if redis.call('get',KEYS[1]) ~= ARGV[1] then return 0 end
             redis.call('set',KEYS[1],ARGV[2],'KEEPTTL')
             return 1
             """, Long.class);
+    private final DSLContext db;
     private final StringRedisTemplate redis;
     private final ObjectMapper json;
     private final String agent;
     private final String prefix;
 
-    AgentStore(StringRedisTemplate redis, ObjectMapper json, String agent) {
+    AgentStore(DSLContext db, StringRedisTemplate redis, ObjectMapper json, String agent) {
+        this.db = db;
         this.redis = redis;
         this.json = json;
         this.agent = agent;
@@ -34,13 +37,18 @@ final class AgentStore {
     }
 
     String session(Turn turn, Supplier<String> create) {
-        String key = prefix + "conversation:" + DigestUtil.sha256Hex(turn.userId() + "\n" + turn.conversationId());
-        var values = redis.opsForValue();
-        String session = values.getAndExpire(key, SESSION_TTL);
-        if (session != null) return session;
+        var c = T_CONVERSATION;
+        var owned = c.USER_ID.eq(turn.userId()).and(c.CONVERSATION_ID.eq(turn.conversationId()))
+                .and(c.DELETED.eq((short) 0));
+        var binding = db.select(c.AGENT_ID, c.AGENT_SESSION_ID).from(c).where(owned).fetchSingle();
+        if (agent.equals(binding.value1())) return binding.value2();
+
+        // Admission allows one running task per conversation. Do not hold a database lock across RPC.
         String id = create.get();
-        if (Boolean.TRUE.equals(values.setIfAbsent(key, id, SESSION_TTL))) return id;
-        return java.util.Objects.requireNonNull(values.get(key));
+        int changed = db.update(c).set(c.AGENT_ID, agent).set(c.AGENT_SESSION_ID, id)
+                .where(owned).and(c.AGENT_ID.isNotDistinctFrom(binding.value1())).execute();
+        if (changed != 1) throw new CancellationException("会话已变更");
+        return id;
     }
 
     void open(AgentTask task) {
@@ -53,9 +61,9 @@ final class AgentStore {
     }
 
     AgentTask forHook(ExecutionContext ctx, boolean start) {
-        var task = load(ctx.getRequestId().replaceFirst("-final$", ""));
+        var task = load(ctx.getRequestId());
         if (!agent.equals(ctx.getAgentId()) || !task.turn.userId().equals(ctx.getUserId())
-                || !task.session.equals(ctx.getSessionId()) || !task.requestId().equals(ctx.getRequestId())
+                || !task.session.equals(ctx.getSessionId())
                 || ctx.getRunId().isBlank() || task.approved != null
                 || (start ? task.run != null : !ctx.getRunId().equals(task.run)))
             throw new IllegalStateException("推理上下文不匹配");

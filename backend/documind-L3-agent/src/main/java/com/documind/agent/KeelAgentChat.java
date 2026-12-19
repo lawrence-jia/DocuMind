@@ -9,7 +9,6 @@ import com.keel.protocol.RunResult;
 import com.keel.protocol.RunStatus;
 import lombok.extern.slf4j.Slf4j;
 
-import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
@@ -36,24 +35,13 @@ record KeelAgentChat(KeelClient client, AgentStore store, String agentId, Object
             check();
             String session = store.session(turn, () -> client.createSession(turn.userId(), agentId));
             var task = new AgentTask(input, session);
-            var runs = new ArrayList<String>();
             store.open(task);
             try {
-                var result = query(task, progress);
-                runs.add(result.getRunId());
-                task = verified(result);
-                if (task.needsAnswer) {
-                    // One explicit business hand-off, no second tool loop.
-                    task.prepareAnswer();
-                    store.save(task);
-                    progress.accept("verify");
-                    result = query(task, progress);
-                    runs.add(result.getRunId());
-                    task = verified(result);
-                }
+                var result = query(session, progress);
+                var saved = verified(result);
                 check();
-                return new Reply(result.getAnswer(), List.copyOf(task.sources), task.snapshot,
-                        List.copyOf(runs), List.copyOf(task.tools));
+                return new Reply(result.getAnswer(), List.copyOf(saved.sources), saved.snapshot,
+                        result.getRunId(), List.copyOf(saved.tools));
             } finally {
                 try { store.close(turn.taskId()); }
                 catch (RuntimeException e) { log.warn("Agent task {} will expire by TTL", turn.taskId()); }
@@ -68,9 +56,9 @@ record KeelAgentChat(KeelClient client, AgentStore store, String agentId, Object
             return saved;
         }
 
-        private RunResult query(AgentTask task, Consumer<String> progress) {
+        private RunResult query(String session, Consumer<String> progress) {
             check();
-            var events = client.query(turn.userId(), agentId, task.session, turn.question(), task.requestId());
+            var events = client.query(turn.userId(), agentId, session, turn.question(), turn.taskId());
             RunResult result = null;
             try {
                 while (events.hasNext()) {
@@ -83,7 +71,8 @@ record KeelAgentChat(KeelClient client, AgentStore store, String agentId, Object
                     check();
                     if (event.getType().equals("progress")) {
                         String stage = json.readTree(event.getDataJson()).path("stage").asText();
-                        progress.accept(task.finishOnly ? "answer" : switch (stage) {
+                        progress.accept(switch (stage) {
+                            case "understand" -> "understand";
                             case "tool" -> "research";
                             case "reason" -> "reason";
                             default -> "plan";

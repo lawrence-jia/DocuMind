@@ -31,7 +31,7 @@ record AgentAttachments(ChatAttachmentService attachments, ChatClient client, Re
                 parts.addObject().put("file", "图片附件").put("content", describe(context, active, check));
             var text = new ChatAttachmentService.Context(json.writeValueAsString(parts), List.of());
             return new Turn(turn.taskId(), turn.conversationId(), turn.userId(), turn.question(), turn.kbIds(),
-                    turn.summary(), turn.history(), text, turn.deadline());
+                    text, turn.deadline());
         } catch (IOException e) {
             throw new IllegalStateException("附件内容无效", e);
         }

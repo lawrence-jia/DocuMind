@@ -28,7 +28,7 @@ class AgentBoundaryTest {
         var redis = mock(StringRedisTemplate.class);
         ValueOperations<String,String> values = mock(ValueOperations.class);
         when(redis.opsForValue()).thenReturn(values);
-        var store = new AgentStore(redis, json, "agent");
+        var store = new AgentStore(mock(org.jooq.DSLContext.class), redis, json, "agent");
         var task = new AgentTask(turn, "session");
         task.run = "run";
         when(values.get("documind:agent:agent:task:task")).thenReturn(json.writeValueAsString(task));
@@ -37,8 +37,7 @@ class AgentBoundaryTest {
         assertEquals(turn, store.forHook(ctx, false).turn);
         assertThrows(IllegalStateException.class, () -> store.forHook(ctx, true));
         for (var altered : List.of(ctx.toBuilder().setUserId("peer"), ctx.toBuilder().setSessionId("other"),
-                ctx.toBuilder().setAgentId("other"), ctx.toBuilder().setRunId("other"),
-                ctx.toBuilder().setRequestId("task-final")))
+                ctx.toBuilder().setAgentId("other"), ctx.toBuilder().setRunId("other")))
             assertThrows(IllegalStateException.class, () -> store.forHook(altered.build(), false));
         assertThrows(CancellationException.class, () -> store.forHook(ctx.toBuilder().setRequestId("other").build(), false));
     }
@@ -81,7 +80,7 @@ class AgentBoundaryTest {
         var original = new ChatAttachmentService.Context("""
                 [{"file":"Manual","content":"200 ms","resource":"private-ref","truncated":"true"}]
                 """, List.of("s3://private"));
-        var withImages = new AgentChat.Turn("task","conv","user","latency",List.of("kb"),null,List.of(),
+        var withImages = new AgentChat.Turn("task","conv","user","latency",List.of("kb"),
                 original,turn.deadline());
         var clean = prepare.prepare(withImages, new AtomicReference<>(), () -> {});
         assertTrue(clean.attachments().imageRefs().isEmpty());

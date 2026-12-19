@@ -4,17 +4,14 @@ import com.documind.rag.attachment.ChatAttachmentService;
 import com.documind.repository.chat.ChatClient;
 import com.documind.repository.rerank.ResourceLimiter;
 import com.documind.rag.config.RagChatProperties;
-import com.documind.rag.prompt.RagPromptBuilder;
 import com.documind.rag.retrieval.RagRetrievalService;
 import com.documind.rag.retrieval.RetrievalPipeline;
 import com.documind.rag.service.AgentChat;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.keel.client.*;
-import com.keel.hook.Action;
-import com.keel.hook.Facts;
-import com.keel.hook.HookReply;
 import io.grpc.ManagedChannel;
 import io.grpc.ManagedChannelBuilder;
+import org.jooq.DSLContext;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Bean;
@@ -38,8 +35,8 @@ class KeelAgentConfiguration {
     }
 
     @Bean
-    AgentStore agentStore(StringRedisTemplate redis, ObjectMapper json, @Value("${keel.hooks.agent-id}") String agent) {
-        return new AgentStore(redis, json, agent);
+    AgentStore agentStore(DSLContext db, StringRedisTemplate redis, ObjectMapper json, @Value("${keel.hooks.agent-id}") String agent) {
+        return new AgentStore(db, redis, json, agent);
     }
 
     @Bean
@@ -50,19 +47,14 @@ class KeelAgentConfiguration {
 
     @Bean
     AgentHooks docuMindHooks(AgentStore store, RagRetrievalService retrieval, RetrievalPipeline pipeline,
-                            RagPromptBuilder prompts, RagChatProperties config, ObjectMapper json) {
-        return new AgentHooks(store, new AgentEvidence(retrieval, pipeline, prompts, config), json);
+                            RagChatProperties config, ObjectMapper json) {
+        return new AgentHooks(store, new AgentEvidence(retrieval, pipeline, config), json);
     }
 
     @Bean OnRunStartHook agentStart(AgentHooks hooks) { return hooks::start; }
-    @Bean BeforeRecallHook agentRecall() {
-        // DocuMind supplies one canonical transcript including turns from both modes.
-        return (ctx, question) -> HookReply.newBuilder().setAction(Action.SKIP).setFacts(Facts.getDefaultInstance()).build();
-    }
     @Bean BuildContextHook agentContext(AgentHooks hooks) { return hooks::context; }
     @Bean ExecuteToolHook searchTool(AgentHooks hooks) { return hooks.tool("search"); }
     @Bean ExecuteToolHook readTool(AgentHooks hooks) { return hooks.tool("read"); }
     @Bean ExecuteToolHook assessTool(AgentHooks hooks) { return hooks.tool("assess"); }
-    @Bean AfterLLMHook agentInspect(AgentHooks hooks) { return hooks::inspect; }
     @Bean FinalizeAnswerHook agentFinish(AgentHooks hooks) { return hooks::finish; }
 }

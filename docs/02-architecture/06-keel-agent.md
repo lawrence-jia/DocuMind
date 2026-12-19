@@ -5,7 +5,7 @@
 | 模式 | 请求如何执行 |
 | --- | --- |
 | 快速问答 `QUICK` | 沿用现有的直接对话、附件和[知识库问答](04-rag-pipeline.md)流程，包括已有的检索补查。不会调用 Keel。 |
-| 智能推理 `AGENT` | 选定 1 至 6 个知识库，可附带文件。Keel 运行 ReAct 循环和模型，按需回调 DocuMind 的检索、精读、证据判定工具。 |
+| 智能推理 `AGENT` | 选定 1 至 6 个知识库，可附带文件。Keel 管理会话、记忆和 ReAct 循环，按需回调 DocuMind 的检索、精读、证据判定工具。 |
 
 ## 接入
 
@@ -42,12 +42,25 @@ java -jar documind-L4-app/target/documind-L4-app-0.0.1-SNAPSHOT.jar \
 {"question":"两版手册里的延迟目标有何变化？","kbIds":["kb1","kb2"],"mode":"AGENT","requestId":"example-1"}
 ```
 
-1. DocuMind 校验登录、会话、选库和附件，沿用现有任务去重、排队、截止时间及消息存储。图片先由 DocuMind 配置的视觉模型转为文字，文件存储地址不交给 Keel。
-2. 第一次使用智能推理时调用 Keel 的 `CreateSession`。Redis 按 Agent、用户和 DocuMind 会话缓存 `sessionId`，每次使用续期 30 天，失效后重新申请。`Query` 只发 `userId`、`agentId`、`sessionId` 和原问题，`x-request-id` 使用服务端任务 ID。
-3. [Hook](../../backend/documind-L3-agent/src/main/java/com/documind/agent/AgentHooks.java) 按本次任务注入指令和工具。上下文使用 DocuMind 的历史、摘要和本轮工具结果，避免重复引入 Keel 历史。临时上下文由多个实例通过 Redis 共享，绑定用户、Agent、会话、请求及运行 ID，结束时删除，超时自动过期。
-4. `search(query)` 仅搜索本轮已选库，后续检索合并证据。`read(source, focus)` 仅精读模型已看到的编号，`assess()` 复用证据充分性判定。模型无法指定额外的库或文件。结果按输入预算生成带编号的证据快照。
-5. 一次工具循环最多 4 步、合计 6 次工具调用。模型直接猜答时先触发检索。到达工具上限或引用需要修正时，最多追加一次同会话、无工具的收尾请求。最终核对来源有效性、快照和引用编号。没有证据、严格模式判定不足或修正失败时，返回无依据提示。回调缺失或执行失败时拒绝发布未经校验的回答。
-6. SSE 先推送阶段进度，校验后一次发送完整回答和来源。停止、断线续传、原文查看和多实例接管复用现有接口。管理员可用 `taskId` 查询 `AGENT` 链路节点，核对 Keel 运行 ID、工具顺序及引用数。打开检索诊断后可比对来源快照。
+### 会话与记忆
+
+- **会话关联**　首次使用智能推理时，DocuMind 通过 `CreateSession` 向 Keel 申请 `sessionId`。[V25 迁移](../../backend/documind-L4-app/src/main/resources/db/migration/V25__bind_agent_session.sql) 给 `t_conversation` 增加 `agent_id` 和 `agent_session_id`。同一用户在该会话继续使用同一 Agent 时复用关联，切换 Agent 后重新申请。旧版仅存于 Redis 的关联不会自动导入。
+- **短期记忆**　`Query` 只发送 `userId`、`agentId`、`sessionId` 和原问题。`x-request-id` 使用 DocuMind 任务 ID。一个问题只发起一次 Keel 运行。Keel 负责选择有效历史、裁剪输入、管理工具消息和提交成功轮次。
+- **长期记忆**　Keel 默认召回该用户在该 Agent 下已确认的事实。用户明确要求记住偏好时，模型可调用 Keel 内置的 `propose_memory`。提案经 Keel 管理员确认后才成为长期事实。DocuMind 不另存偏好或执行记忆检索。
+- **切换模式**　页面仍展示两种模式的完整对话和引用。快速问答沿用本地历史与摘要。智能推理不读取这份历史、不触发本地摘要，也不会把快速问答自动复制到 Keel。若问题依赖刚才的快速问答，请在本轮问题中明确相关信息。
+
+### 业务回调
+
+DocuMind 校验登录、会话、选库和附件。图片先由 DocuMind 的视觉模型转为文字。回调实例通过 Redis 共享本轮业务数据，校验用户、Agent、会话、请求及运行 ID，任务结束后删除，超时自动过期。
+
+| [Hook](../../backend/documind-L3-agent/src/main/java/com/documind/agent/AgentHooks.java) | DocuMind 的职责 |
+| --- | --- |
+| `OnRunStart` | 提供知识库问答规则、三个业务工具，并启用基座内置的记忆提案工具。 |
+| `BuildContext` | 只给当前问题补充附件文字和编号证据。保留 Keel 的历史、长期事实、工具消息及顺序。无资料时直接继续。 |
+| `ExecuteTool` | `search` 只搜索已选库，`read` 按当前编号精读，`assess` 判断证据充分性。 |
+| `FinalizeAnswer` | 重新核对来源、快照和编号。无有效依据或引用越界时返回固定提示，回调缺失或失败时拒绝发布。 |
+
+SSE 先推送进度，校验后一次发送回答和来源。停止、断线续传与原文查看沿用原接口。管理端 `AGENT` 节点记录 Keel 运行 ID、业务工具顺序和引用数。启用检索诊断后可查看来源快照。
 
 ## 回归验证
 
@@ -57,4 +70,4 @@ java -jar documind-L4-app/target/documind-L4-app-0.0.1-SNAPSHOT.jar \
 python3 scripts/verify-chat-cluster.py --keel-jar /path/to/keel-server-0.1.0.jar
 ```
 
-脚本启动两台临时 DocuMind 实例、独立 Keel 进程及临时 PostgreSQL、Redis 和对象存储。使用可控模型响应，验证真实 gRPC 调用、跨实例回调、请求去重、跨库隔离、引用、取消、续传和 Keel 停机时的快速问答。运行结束自动清理。
+脚本启动两台临时 DocuMind 实例、独立 Keel 进程及临时 PostgreSQL、Redis 和对象存储。使用可控模型响应，验证真实 gRPC 调用、跨实例续问、长期提案确认与撤销、用户与知识库隔离、引用、去重、取消、续传和 Keel 停机时的快速问答。运行结束自动清理。

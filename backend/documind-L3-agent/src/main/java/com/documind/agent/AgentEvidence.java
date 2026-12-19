@@ -3,7 +3,6 @@ package com.documind.agent;
 import com.documind.rag.config.RagChatProperties;
 import com.documind.rag.prompt.EvidenceBuilder;
 import com.documind.rag.prompt.EvidenceSnapshot;
-import com.documind.rag.prompt.RagPromptBuilder;
 import com.documind.rag.retrieval.RagEvidence;
 import com.documind.rag.retrieval.RagEvidence.Vector;
 import com.documind.rag.retrieval.RagRetrievalService;
@@ -18,11 +17,10 @@ import static com.documind.rag.retrieval.RagRetrievalService.identity;
 
 /** A tool may refine a search or inspect a previously shown passage, never choose a KB or document ID. */
 record AgentEvidence(RagRetrievalService retrieval, RetrievalPipeline pipeline,
-                     RagPromptBuilder prompts, RagChatProperties properties) {
+                     RagChatProperties properties) {
     private static final int MAX_HITS = 16;
 
     String execute(AgentTask task, String name, JsonNode args) {
-        if (task.finishOnly) throw new IllegalStateException("本阶段只允许回答");
         task.tools.add(name);
         return switch (name) {
             case "search" -> search(task, args.path("query").asText().strip());
@@ -90,9 +88,9 @@ record AgentEvidence(RagRetrievalService retrieval, RetrievalPipeline pipeline,
         }
         valid.sort(Comparator.comparing(e -> !quotes.containsKey(e)));
         var turn = task.turn;
-        var builder = prompts.evidenceBuilder(turn.question(), turn.attachments().text());
-        // Reserve room for rendered background, tool schemas and their JSON encoding in Keel.
-        int budget = Math.min(builder.byteBudget(), task.evidenceBytes);
+        // Bound only the business material. Keel budgets the complete model input.
+        int attachmentBytes = turn.attachments().text().getBytes(java.nio.charset.StandardCharsets.UTF_8).length;
+        int budget = Math.max(4096, Math.min(32_000, properties.getMaxInputBytes()) - attachmentBytes);
         return new EvidenceBuilder(properties, turn.question(), budget).build(valid, quotes);
     }
 

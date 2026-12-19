@@ -539,6 +539,10 @@ public class RagChatService {
         void execute() {
             if (ended.get()) return;
             try {
+                if (request.agent()) {
+                    answerWithAgent();
+                    return;
+                }
                 // 【业务节点 1: 会话历史加载与多轮摘要压缩】
                 // 读取近期对话历史，若超出 Token 预算则异步/增量触发摘要压缩
                 phase = "history";
@@ -551,10 +555,6 @@ public class RagChatService {
                 trace.completeStage(Map.of("turns", context.turns().size(), "summarized", summary != null, "summaryScheduled", summaryScheduled));
                 String question = request.question();
                 var attachmentContext=attachments.context(userId,registration.conversationId(),registration.userMessageId());
-                if (request.agent()) {
-                    answerWithAgent(summary, historyMessages, attachmentContext);
-                    return;
-                }
                 if (request.kbIds().isEmpty()) {
                     if (attachmentContext.present()) {
                         answerAttachments(attachmentContext, summary, historyMessages);
@@ -671,12 +671,13 @@ public class RagChatService {
             }
         }
 
-        private void answerWithAgent(String summary, List<ChatMessage> history, ChatAttachmentService.Context context) {
+        private void answerWithAgent() {
             phase = "agent";
             progress("plan");
             trace.startStage("AGENT", "智能推理", "AgentChat", "execute", Map.of("kbIds", request.kbIds()));
+            var context = attachments.context(userId, registration.conversationId(), registration.userMessageId());
             var call = agent.open(new AgentChat.Turn(registration.taskId(), registration.conversationId(), userId,
-                    request.question(), request.kbIds(), summary, history, context, deadlineMillis));
+                    request.question(), request.kbIds(), context, deadlineMillis));
             agentCall = call;
             if (ended.get() || requested.get() != null) {
                 call.cancel();
@@ -686,7 +687,7 @@ public class RagChatService {
             if (ended.get() || requested.get() != null) return;
             sources = reply.sources();
             var detail = new LinkedHashMap<String, Object>();
-            detail.put("runs", reply.runs());
+            detail.put("runs", List.of(reply.runId()));
             detail.put("tools", reply.tools());
             detail.put("snapshotId", reply.snapshotId());
             detail.put("citationCount", sources.size());
@@ -830,7 +831,7 @@ public class RagChatService {
                 }
                 if (oldGrace != null) oldGrace.cancel(false);
                 scheduleFlush();
-                if ("SUCCESS".equals(status)) {
+                if (!request.agent() && "SUCCESS".equals(status)) {
                     summaryDispatcher.dispatchPostTurn(userId, registration.conversationId(), registration.taskId());
                 }
             } finally {

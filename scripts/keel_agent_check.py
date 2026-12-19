@@ -17,29 +17,33 @@ withdrawn = threading.Event()
 def model_reply(body):
     """Control model decisions while running real gRPC, retrieval, callbacks and persistence."""
     messages = body['messages']
-    data = json.JSONDecoder().raw_decode(messages[1]['content'])[0]
-    question = data['question']
-    if question == 'mixed':
-        assert [m['content'] for m in data['history']] == ['latency', 'XXXXXX']
-    if question == 'handoff':
-        assert [m['content'] for m in data['history']] == ['latency', '200 ms [来源1]']
+    current = max(i for i, m in enumerate(messages) if m['role'] == 'user')
+    question, _, evidence = messages[current]['content'].partition('\n<contexts>')
+    before = messages[1:current]
+    if question == 'follow-up':
+        assert [(m['role'], m['content']) for m in before] == [('user', 'latency'), ('assistant', '200 ms [来源1]')]
+    elif question == 'confirmed':
+        assert len(before) == 1 and before[0]['role'] == 'system'
+        assert json.loads(before[0]['content'].split('\n', 1)[1]) == {'format': 'bullets'}
+    elif question in ('mixed', 'pending', 'different-user', 'revoked'):
+        assert not before, before
     if question == 'stop':
         planning.set()
         assert release.wait(18)
         return None
     calls = [msg['name'] for msg in messages if msg['role'] == 'tool']
+    assert {t['function']['name'] for t in body['tools']} == {'search', 'read', 'assess', 'propose_memory'}
+    sequence = [('search', {'query': 'latency'})]
+    if question == 'latency':
+        sequence.extend([('read', {'source': 1, 'focus': 'ms'}), ('assess', {})])
+    if question == 'remember format bullets and check latency':
+        sequence.append(('propose_memory', {'key': 'format', 'value': 'bullets'}))
+    if len(calls) < len(sequence):
+        name, args = sequence[len(calls)]
+        return {'content': '', 'tool_calls': [{'id': 'op' + str(len(calls)), 'type': 'function',
+                'function': {'name': name, 'arguments': json.dumps(args)}}]}
     if question == 'uncited':
         return {'content': 'No evidence [来源99]'}
-    if body.get('tools'):
-        assert {t['function']['name'] for t in body['tools']} == {'search', 'read', 'assess'}
-        sequence = [('search', {'query': 'latency'}), ('read', {'source': 1, 'focus': 'ms'}), ('assess', {})]
-        if question == 'handoff':
-            sequence.append(('search', {'query': 'more'}))
-        if len(calls) < len(sequence):
-            name, args = sequence[len(calls)]
-            return {'content': '', 'tool_calls': [{'id': 'op' + str(len(calls)), 'type': 'function',
-                    'function': {'name': name, 'arguments': json.dumps(args)}}]}
-    evidence = messages[1]['content'].split('<contexts>')[-1]
     assert ('200 ms' in evidence) == (question != 'second-kb')
     assert ('120 ms' in evidence) == (question in ('second-kb', 'both'))
     if question == 'withdraw':
@@ -110,11 +114,11 @@ def verify(h, stack, work, jar, pg, db_port, password, settings, sql, model_port
     def rows(query):
         return h.docker('exec', '-i', pg, 'psql', '-XAtq', '-U', 'postgres', '-d', 'keel', sql=query)
 
-    def chat(text, rid, conversation=None, ids=('kb',), mode='AGENT'):
+    def chat(text, rid, conversation=None, ids=('kb',), mode='AGENT', port=a, token=user):
         body = dict(question=text, kbIds=ids, requestId=rid, mode=mode)
         if conversation:
             body['conversationId'] = conversation
-        return h.request(a, '/rag/v3/chat', user, body, timeout=65)
+        return h.request(port, '/rag/v3/chat', token, body, timeout=65)
 
     with h.chat(a, user, 'latency', 'fast', kb=True) as response:
         fast = list(h.frames(response))
@@ -141,6 +145,7 @@ def verify(h, stack, work, jar, pg, db_port, password, settings, sql, model_port
         runs = h.api(b, '/rag/traces/runs?taskId=' + meta['taskId'], user)['records']
         if runs and runs[0]['status'] == 'SUCCESS':
             nodes = h.api(b, '/rag/traces/runs/' + runs[0]['traceId'] + '/nodes', user)
+            assert not any(n['nodeType'] == 'HISTORY' for n in nodes)
             trace = next(json.loads(n['extraData']) for n in nodes if n['nodeType'] == 'AGENT')
             assert trace['tools'] == ['search', 'read', 'assess'] and trace['sent'] == dict(reply)['sources']['sources']
             assert trace['runs'] == [rows('select id from t_keel_run')]
@@ -149,20 +154,50 @@ def verify(h, stack, work, jar, pg, db_port, password, settings, sql, model_port
     else:
         raise AssertionError('Missing completed agent trace')
     print('PASS real Keel → remote search/read/assess, shared trace, citations and SSE replay', flush=True)
-    with chat('handoff', 'second', meta['conversationId']) as r:
-        result = list(h.frames(r))
-    assert result[-1][0] == 'finish' and dict(result)['message']['delta'] == '200 ms [来源1]', result
+    session = rows('select conversation_id from t_keel_run')
+    assert sql("select agent_session_id from t_conversation where agent_id='" + agent + "'") == session
+    # Editing the UI copy must not change what reaches the next model call.
+    sql(f"update t_message set content='display only' where conversation_id='{meta['conversationId']}'")
+    with chat('follow-up', 'second', meta['conversationId'], port=b) as r:
+        result = dict(h.frames(r))
+        assert 'finish' in result and result['message']['delta'] == '200 ms [来源1]', result
     assert rows('select count(*) from t_keel_session') == '1'
-    assert rows('select count(*) from t_keel_run') == '3'
-    print('PASS bounded answer-only handoff, same Keel session', flush=True)
+    assert rows('select count(*) from t_keel_context_turn') == '2'
+    print('PASS Keel supplies short-term history across replicas; one committed turn per question', flush=True)
     with chat('mixed', 'from-quick', dict(fast)['meta']['conversationId']) as r:
         mixed = dict(h.frames(r))
         assert 'finish' in mixed and mixed['meta']['conversationId'] == dict(fast)['meta']['conversationId']
-    print('PASS QUICK to AGENT carries over one canonical conversation history', flush=True)
+    print('PASS switching modes keeps the UI conversation without copying QUICK into Keel', flush=True)
+
+    with chat('remember format bullets and check latency', 'remember') as r:
+        proposed = dict(h.frames(r))
+        assert 'finish' in proposed, proposed
+    rid = proposed['meta']['taskId']
+    scope, sid = rows(f"select scope,conversation_id from t_keel_run where request_id='{rid}'").split('|')
+    memory = keel('/admin/memory?scope=' + scope)
+    assert not memory['facts'] and memory['pendingProposals'][0]['requestId'] == rid
+    with chat('pending', 'pending') as r:
+        assert 'finish' in dict(h.frames(r))
+    approved = keel('/admin/memory/confirm', 'POST', dict(scope=scope, conversationId=sid, requestId=rid))
+    with chat('confirmed', 'confirmed', port=b) as r:
+        recalled = dict(h.frames(r))
+        assert 'finish' in recalled, recalled
+    h.api(a, '/users', user, dict(username='reader', password=password, role='user'))
+    reader = h.api(a, '/auth/login', body=dict(username='reader', password=password))['token']
+    with chat('different-user', 'isolated', token=reader) as r:
+        assert 'finish' in dict(h.frames(r))
+    keel(f"/admin/memory?scope={scope}&key=format&expected={approved['revision']}", 'DELETE')
+    with chat('revoked', 'revoked', recalled['meta']['conversationId']) as r:
+        assert 'finish' in dict(h.frames(r))
+    print('PASS Keel proposal, confirmation, cross-session recall, user isolation and dependency invalidation', flush=True)
+
     with chat('uncited', 'bad-ref') as r:
         result = dict(h.frames(r))
         assert 'finish' in result and '99' not in result['message']['delta'] and not result['sources']['sources'], result
-    print('PASS unknown references are never published', flush=True)
+    invalid = result['meta']['conversationId']
+    bound = sql(f"select agent_session_id from t_conversation where conversation_id='{invalid}'")
+    assert rows(f"select count(*) from t_keel_run where conversation_id='{bound}'") == '1'
+    print('PASS invalid references rejected without an extra Keel run', flush=True)
     with chat('stop', 'stop') as r:
         frames = h.frames(r)
         task = h.until(frames, 'meta')['taskId']

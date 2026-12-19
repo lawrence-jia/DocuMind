@@ -140,6 +140,36 @@ public class TConversationRecord extends UpdatableRecordImpl<TConversationRecord
         return (Short) get(7);
     }
 
+    /**
+     * Setter for <code>public.t_conversation.agent_id</code>.
+     */
+    public TConversationRecord setAgentId(String value) {
+        set(8, value);
+        return this;
+    }
+
+    /**
+     * Getter for <code>public.t_conversation.agent_id</code>.
+     */
+    public String getAgentId() {
+        return (String) get(8);
+    }
+
+    /**
+     * Setter for <code>public.t_conversation.agent_session_id</code>.
+     */
+    public TConversationRecord setAgentSessionId(String value) {
+        set(9, value);
+        return this;
+    }
+
+    /**
+     * Getter for <code>public.t_conversation.agent_session_id</code>.
+     */
+    public String getAgentSessionId() {
+        return (String) get(9);
+    }
+
     // -------------------------------------------------------------------------
     // Primary key information
     // -------------------------------------------------------------------------
@@ -163,7 +193,7 @@ public class TConversationRecord extends UpdatableRecordImpl<TConversationRecord
     /**
      * Create a detached, initialised TConversationRecord
      */
-    public TConversationRecord(String id, String conversationId, String userId, String title, LocalDateTime lastTime, LocalDateTime createTime, LocalDateTime updateTime, Short deleted) {
+    public TConversationRecord(String id, String conversationId, String userId, String title, LocalDateTime lastTime, LocalDateTime createTime, LocalDateTime updateTime, Short deleted, String agentId, String agentSessionId) {
         super(TConversation.T_CONVERSATION);
 
         setId(id);
@@ -174,6 +204,8 @@ public class TConversationRecord extends UpdatableRecordImpl<TConversationRecord
         setCreateTime(createTime);
         setUpdateTime(updateTime);
         setDeleted(deleted);
+        setAgentId(agentId);
+        setAgentSessionId(agentSessionId);
         resetChangedOnNotNull();
     }
 }

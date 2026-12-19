@@ -25,11 +25,8 @@ final class AgentTask {
     public List<String> tools = new ArrayList<>();
     public List<String> shown = List.of();
     public String snapshot;
-    public int evidenceBytes = 32_000;
     public String assessed;
     public Quality quality;
-    public boolean finishOnly;
-    public boolean needsAnswer;
     public String approved;
     public List<RagCitation> sources = List.of();
     @JsonIgnore String previous;
@@ -40,14 +37,5 @@ final class AgentTask {
         this.turn = turn;
         this.session = session;
         asOf = OffsetDateTime.now(ZoneOffset.UTC);
-    }
-
-    String requestId() { return turn.taskId() + (finishOnly ? "-final" : ""); }
-
-    void prepareAnswer() {
-        finishOnly = true;
-        needsAnswer = false;
-        approved = null;
-        run = null;
     }
 }

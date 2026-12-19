@@ -3,7 +3,6 @@ package com.documind.agent;
 import com.documind.kb.service.KnowledgeVectorSearchService.Hit;
 import com.documind.rag.attachment.ChatAttachmentService;
 import com.documind.rag.config.RagChatProperties;
-import com.documind.rag.prompt.RagPromptBuilder;
 import com.documind.rag.retrieval.RagEvidence;
 import com.documind.rag.retrieval.RagRetrievalService;
 import com.documind.rag.retrieval.RetrievalPipeline;
@@ -25,14 +24,14 @@ class AgentHooksTest {
     private final RagChatProperties config = new RagChatProperties();
     private final RagRetrievalService retrieval = mock(RagRetrievalService.class);
     private final RetrievalPipeline pipeline = mock(RetrievalPipeline.class);
-    private final AgentEvidence evidence = new AgentEvidence(retrieval, pipeline, new RagPromptBuilder(config, json), config);
+    private final AgentEvidence evidence = new AgentEvidence(retrieval, pipeline, config);
     private final AgentHooks hooks = new AgentHooks(store, evidence, json);
     private final ExecutionContext ctx = ExecutionContext.newBuilder().setStep(1).setRunId("run").build();
     private final AgentTask task = new AgentTask(turn(), "session");
 
     static AgentChat.Turn turn() {
         return new AgentChat.Turn("task", "conversation", "user", "latency", List.of("a", "b", "a"),
-                null, List.of(), new ChatAttachmentService.Context("", List.of()), System.currentTimeMillis() + 60000);
+                new ChatAttachmentService.Context("", List.of()), System.currentTimeMillis() + 60000);
     }
 
     private RagEvidence.Vector hit(String kb, String body) {
@@ -65,7 +64,7 @@ class AgentHooksTest {
     @Test void closeReadingOnlyAcceptsPresentedReferencesAndVerbatimExcerpts() throws Exception {
         var body = "a".repeat(3000) + "needle" + "b".repeat(3000);
         task.hits.add(hit("a", body));
-        hooks.context(ctx, Messages.getDefaultInstance());
+        hooks.context(ctx, question());
         evidence.execute(task, "read", json.readTree("{\"source\":2}"));
         evidence.execute(task, "read", json.readTree("{\"source\":1,\"focus\":\"invented\"}"));
         assertTrue(task.excerpts.isEmpty());
@@ -79,62 +78,63 @@ class AgentHooksTest {
         verify(pipeline).judgeEvidence("latency", snapshot);
     }
 
-    @Test void oldKeelHistoryIsRemovedAndCurrentToolCallsRemainPaired() throws Exception {
+    private Messages question() {
+        return Messages.newBuilder().addItems(ChatMessage.newBuilder()
+                .setRole(ChatMessage.Role.USER).setContent(turn().question())).build();
+    }
+
+    @Test void noBusinessMaterialLeavesKeelInControl() {
+        var start = hooks.start(ctx, Question.newBuilder().setQuery("latency").build());
+        var builtin = start.getToolsList().stream().filter(t -> t.getName().equals("propose_memory")).findFirst().orElseThrow();
+        assertTrue(builtin.getSchemaJson().isEmpty());
+        assertEquals(Action.CONTINUE, hooks.context(ctx, question()).getAction());
+        assertEquals(config.getFallbackFixedMessage(), hooks.finish(ctx, "guess [来源1]").getAnswer());
+    }
+
+    @Test void hooksOnlyEnrichTheCurrentUserMessage() {
         var original = Messages.newBuilder()
-                .addItems(ChatMessage.newBuilder().setRole(ChatMessage.Role.USER).setContent("old history"))
-                .addItems(ChatMessage.newBuilder().setRole(ChatMessage.Role.ASSISTANT).setContent("old response"))
-                .addItems(ChatMessage.newBuilder().setRole(ChatMessage.Role.USER).setContent("latency"))
-                .addItems(ChatMessage.newBuilder().setRole(ChatMessage.Role.ASSISTANT).setContent("private scratch")
+                .addItems(ChatMessage.newBuilder().setRole(ChatMessage.Role.SYSTEM).setContent("instructions"))
+                .addItems(ChatMessage.newBuilder().setRole(ChatMessage.Role.USER).setContent("earlier".repeat(2000)))
+                .addItems(ChatMessage.newBuilder().setRole(ChatMessage.Role.ASSISTANT).setContent("prior answer"))
+                .addItems(ChatMessage.newBuilder().setRole(ChatMessage.Role.SYSTEM).setContent("[长期记忆]\n{\"语言\":\"中文\"}"))
+                .addItems(question().getItems(0))
+                .addItems(ChatMessage.newBuilder().setRole(ChatMessage.Role.ASSISTANT)
                         .addToolCalls(Call.newBuilder().setId("op").setName("search")))
                 .addItems(ChatMessage.newBuilder().setRole(ChatMessage.Role.TOOL).setToolCallId("op").setContent("found"))
                 .build();
+        var files = new ChatAttachmentService.Context("[{\"file\":\"audit.txt\",\"content\":\"176 ms\"}]", List.of());
+        task.turn = new AgentChat.Turn("task","conv","user","latency",List.of("a"),files,turn().deadline());
+        task.hits.add(hit("a", "latency 200 ms"));
         var messages = hooks.context(ctx, original).getMessages();
-        assertFalse(messages.toString().contains("old history") || messages.toString().contains("private scratch"));
-        assertEquals("op", messages.getItems(2).getToolCalls(0).getId());
-        assertEquals("op", messages.getItems(3).getToolCallId());
+        assertEquals(original, messages.toBuilder().setItems(4, original.getItems(4)).build());
+        String content = messages.getItems(4).getContent();
+        assertTrue(content.startsWith("latency\n") && content.contains("176 ms") && content.contains("200 ms"));
+        assertFalse(content.contains("prior answer") || content.contains("长期记忆"));
+        assertEquals(messages, hooks.context(ctx, original).getMessages());
     }
 
-    @Test void longHistoryCannotDisplaceTheCurrentQuestionOrDetachCitations() throws Exception {
-        var original = turn();
-        var huge = "stale".repeat(8000);
-        var pair = List.of(new com.documind.repository.chat.ChatMessage(com.documind.repository.chat.ChatMessage.Role.USER, huge),
-                new com.documind.repository.chat.ChatMessage(com.documind.repository.chat.ChatMessage.Role.ASSISTANT, huge));
-        task.turn = new AgentChat.Turn("task","conversation","user","latency",original.kbIds(),huge,
-                pair,original.attachments(),original.deadline());
-        config.setMaxInputBytes(12000);
+    @Test void onlyThePresentedSnapshotCanBeCited() {
         task.hits.add(hit("a", "latency 200 ms ".repeat(1800)));
-        var input = hooks.context(ctx, Messages.getDefaultInstance()).getMessages();
-        assertTrue(input.getSerializedSize() < 12000);
-        assertFalse(input.toString().contains("stale"));
+        var input = hooks.context(ctx, question()).getMessages();
         var snapshot = evidence.snapshot(task);
         assertEquals(task.snapshot, snapshot.id());
-        assertTrue(input.getItems(1).getContent().contains(snapshot.contexts().get(0)));
+        assertTrue(input.getItems(0).getContent().contains(snapshot.contexts().get(0)));
         assertTrue(AgentHooks.cited("200 ms [来源1]", snapshot));
         for (var answer : List.of("[来源1]", "200", "200 [来源0]", "200 [来源1][来源2]", "200 [来源1]【来源72】"))
             assertFalse(AgentHooks.cited(answer, snapshot), answer);
+        task.hits.clear();
+        task.hits.add(hit("b", "new evidence"));
+        assertEquals(config.getFallbackFixedMessage(), hooks.finish(ctx, "stale [来源1]").getAnswer());
+        assertTrue(task.sources.isEmpty());
     }
 
     @Test void deletedSourcesAreRejectedAtFinalization() throws Exception {
         task.hits.add(hit("a", "old"));
-        hooks.context(ctx, Messages.getDefaultInstance());
+        hooks.context(ctx, question());
         when(retrieval.revalidate(anyList(), anyList(), any(), any())).thenReturn(List.of());
         var result = hooks.finish(ctx, "stale [来源1]");
         assertEquals(config.getFallbackFixedMessage(), result.getAnswer());
         assertTrue(task.sources.isEmpty());
         assertTrue(task.hits.isEmpty());
-        assertFalse(task.needsAnswer);
-    }
-
-    @Test void noEarlyAnswerAndNoLoopAfterTheLastToolRound() throws Exception {
-        var skip = hooks.inspect(ctx, ModelResult.newBuilder().setContent("I know").build());
-        assertEquals("search", skip.getModel().getToolCalls(0).getName());
-        var last = ctx.toBuilder().setStep(3).build();
-        assertEquals(Action.CONTINUE, hooks.inspect(last, ModelResult.newBuilder().setContent("guess").build()).getAction());
-        assertEquals(Action.TERMINATE, hooks.inspect(last, skip.getModel()).getAction());
-        assertTrue(task.needsAnswer);
-        task.prepareAnswer();
-        assertEquals("task-final", task.requestId());
-        assertEquals(0, hooks.start(ctx, Question.newBuilder().setQuery("latency").build()).getToolsCount());
-        assertThrows(IllegalStateException.class, () -> evidence.execute(task, "read", json.createObjectNode()));
     }
 }
