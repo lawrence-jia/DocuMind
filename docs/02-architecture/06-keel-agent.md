@@ -34,6 +34,21 @@ java -jar documind-L4-app/target/documind-L4-app-0.0.1-SNAPSHOT.jar \
 
 普通 Maven 构建不包含 Keel SDK。即使打包了模块，省略 `keel.hooks.port` 也只提供快速问答。已启用但连接失败时，智能推理会明确报错，用户可自行切换模式。
 
+### 可选的 Jev 首轮路由
+
+已有原生 `rag.jev` 配置时可直接使用。部署配置也会读取本机 `~/.config/documind/jev.properties`。例如以下配置通过环境变量提供服务地址和密钥。使用服务实际返回的模型名，密钥只放在本机。
+
+```properties
+rag.jev.enabled=true
+rag.jev.protocol=systemone
+rag.jev.url=${JEV_URL}
+rag.jev.api-key=${JEV_API_KEY}
+rag.jev.model=jev-1.16
+rag.jev.agent-routing-enabled=true
+```
+
+首轮路由默认随原生协议启用。可在「系统诊断 → JEV 证据判定 → 智能推理首轮路由」单独关闭，按[运行配置流程](../../deploy/README.md)应用。也可在文件中设置 `rag.jev.agent-routing-enabled=false` 并重启 DocuMind。管理端已应用的覆盖项优先。关闭后仍保留候选重排和 `assess`。`openai-chat` 兼容模式不额外发起生成请求来模拟原生路由。没有原生 Jev 仍可使用智能推理。详见[判断条件和对照结果](07-jev-agent.md)。
+
 ## 一次请求
 
 登录后调用 `GET /api/documind/rag/v3/modes` 查看当前实例启用的模式。`POST /api/documind/rag/v3/chat` 沿用原有鉴权与 SSE，新增可选 `mode`。省略或传 `QUICK` 保持旧请求指纹。续问带上第一次 `meta` 返回的 `conversationId`，每个新问题使用新 `requestId`。
@@ -55,12 +70,12 @@ DocuMind 校验登录、会话、选库和附件。图片先由 DocuMind 的视�
 
 | [Hook](../../backend/documind-L3-agent/src/main/java/com/documind/agent/AgentHooks.java) | DocuMind 的职责 |
 | --- | --- |
-| `OnRunStart` | 提供知识库问答规则、三个业务工具，并启用基座内置的记忆提案工具。 |
-| `BuildContext` | 只给当前问题补充附件文字和编号证据。保留 Keel 的历史、长期事实、工具消息及顺序。无资料时直接继续。 |
+| `OnRunStart` | 按需初查与 Jev 判定。证据充分时保留 `search`、`read`，其余路径同时提供 `assess`。仅有部分证据时，初查片段须在完整检索后才能引用。所有路径保留 Keel 内置记忆提案工具。 |
+| `BuildContext` | 只给当前问题补充附件文字和编号证据。保留 Keel 的历史、长期事实、工具消息及顺序。续问首步缺少本轮资料时，提醒先明确指代并重新检索。 |
 | `ExecuteTool` | `search` 只搜索已选库，`read` 按当前编号精读，`assess` 判断证据充分性。 |
 | `FinalizeAnswer` | 重新核对来源、快照和编号。无有效依据或引用越界时返回固定提示，回调缺失或失败时拒绝发布。 |
 
-SSE 先推送进度，校验后一次发送回答和来源。停止、断线续传与原文查看沿用原接口。管理端 `AGENT` 节点记录 Keel 运行 ID、业务工具顺序和引用数。启用检索诊断后可查看来源快照。
+SSE 先推送进度，校验后一次发送回答和来源。停止、断线续传与原文查看沿用原接口。管理端 `AGENT` 节点记录 Keel 运行 ID、业务工具顺序和引用数。尝试初查时，`extraData.jev` 记录路径、候选数和初查至判定的总毫秒数。启用检索诊断后可查看来源快照。
 
 ## 回归验证
 
@@ -70,4 +85,4 @@ SSE 先推送进度，校验后一次发送回答和来源。停止、断线续�
 python3 scripts/verify-chat-cluster.py --keel-jar /path/to/keel-server-0.1.0.jar
 ```
 
-脚本启动两台临时 DocuMind 实例、独立 Keel 进程及临时 PostgreSQL、Redis 和对象存储。使用可控模型响应，验证真实 gRPC 调用、跨实例续问、长期提案确认与撤销、用户与知识库隔离、引用、去重、取消、续传和 Keel 停机时的快速问答。运行结束自动清理。
+脚本启动两台临时 DocuMind 实例、独立 Keel 进程及临时 PostgreSQL、Redis 和对象存储。使用可控模型响应，验证 Jev 单请求路由、证据不足时补查、异常回退、真实 gRPC 调用、跨实例续问、长期提案确认与撤销、用户与知识库隔离、引用、去重、取消、续传和 Keel 停机时的快速问答。运行结束自动清理。

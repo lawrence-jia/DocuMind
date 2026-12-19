@@ -3,6 +3,7 @@ package com.documind.agent;
 import com.documind.rag.prompt.RagCitation;
 import com.documind.rag.retrieval.RagEvidence.Vector;
 import com.documind.rag.retrieval.RetrievalPipeline.Quality;
+import com.documind.rag.service.AgentChat.JevDecision;
 import com.documind.rag.service.AgentChat.Turn;
 import com.fasterxml.jackson.annotation.JsonIgnore;
 
@@ -25,6 +26,7 @@ final class AgentTask {
     public List<String> tools = new ArrayList<>();
     public List<String> shown = List.of();
     public String snapshot;
+    public JevDecision jev;
     public String assessed;
     public Quality quality;
     public String approved;

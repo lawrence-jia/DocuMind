@@ -7,7 +7,9 @@ server:
 
 spring:
   config:
-    import: "file:../deploy/.env[.properties]"
+    import:
+      - "file:../deploy/.env[.properties]"
+      - "optional:file:${user.home}/.config/documind/jev.properties"
   application:
     name: DocuMind
   datasource:

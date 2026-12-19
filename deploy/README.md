@@ -35,7 +35,7 @@
 | RocketMQ | 127.0.0.1:9876 / 10909 / 10911 / 10912 | NameServer 及 Broker |
 | 向量服务 | `https://api.siliconflow.cn/v1/embeddings` | `BAAI/bge-m3`，1,024 维 |
 | 文本重排 | `https://api.siliconflow.cn/v1/rerank` | `BAAI/bge-reranker-v2-m3` |
-| JEV 证据判定 | `127.0.0.1:3425/v1/chat/completions` | `openai-chat` 协议，使用 `workbuddy-ai/deepseek-v4.1-flash` |
+| JEV 证据判定 | 默认 `127.0.0.1:3425/v1/chat/completions` | 默认 `openai-chat` 兼容模式，原生 `systemone` 可单独配置 |
 | 对话和工具规划 | `127.0.0.1:3425/v1` | `workbuddy-ai/deepseek-v4.1-flash` |
 
 `compose.yaml` 定义中间件，`application.yml` 定义 Spring、检索、模型和存储。两者读取同一份私有 `deploy/.env`。新工作区需根据 [变量模板](.env.example) 填写现有服务凭据并设置文件权限为 600。已有数据库以库中密码为准，修改 `APP_ADMIN_PASSWORD` 不会重置管理员密码。请勿分享凭据、日志或包含变量展开结果的 Compose 配置。
@@ -44,7 +44,9 @@
 
 ### 模型与并发
 
-在私有 `deploy/.env` 中设置 `SILICONFLOW_API_KEY`。向量和重排接口共用该密钥。证据判定与回答经本机网关调用，读取 `CHAT_API_KEY`。请求会将待处理的查询或文本发送给外部服务，批量导入前需确认语料可外发并核对费用。
+在私有 `deploy/.env` 中设置 `SILICONFLOW_API_KEY`。向量和重排接口共用该密钥。默认兼容模式的证据判定与回答经本机网关调用，读取 `CHAT_API_KEY`。请求会将待处理的查询或文本发送给外部服务，批量导入前需确认语料可外发并核对费用。
+
+原生 Jev 通过 `~/.config/documind/jev.properties` 指定协议、模型、服务地址和独立密钥。该文件会覆盖共享的 `rag.jev` 配置，对两种模式的重排与证据判定都生效。[智能推理的首轮路由](../docs/02-architecture/06-keel-agent.md#可选的-jev-首轮路由)只作用于 `AGENT`，会向同一 Jev 服务发送原问题和已选库的候选片段。所有实例使用一致的配置，文件权限设为 `600`。
 
 - 默认向量模型为 `bge-m3-1024`。客户端向 `/v1/embeddings` 发送文本数组，使用模型原生 1,024 维浮点输出。服务不接受 `dimensions` 参数，因此保留 `send-dimensions: false`。客户端仍逐条校验向量长度和数值。
 - 文档向量化每批最多 64 条、64,000 个字符。单实例按 `ai.embedding-ingest-rpm` 和 `ai.embedding-ingest-tpm` 平滑发出请求，分别设为 1,500 次和 440,000 token 每分钟。先按文本的 UTF-8 字节数估算用量，再用响应中的 `usage` 修正下一批发送时间。缺少用量时沿用估算。设置为 0 可关闭对应限制。

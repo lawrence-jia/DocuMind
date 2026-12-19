@@ -123,6 +123,23 @@ public class JevDecisionClient implements AutoCloseable {
         return properties.isConfigured();
     }
 
+    public boolean canRouteAgent() {
+        return isEnabled() && properties.isAgentRoutingEnabled()
+                && "systemone".equalsIgnoreCase(properties.getProtocol())
+                && limits.jev.pressure() < 1 && limits.embedding.pressure() < 1 && limits.database.pressure() < 1;
+    }
+
+    /** One native multi-question request. Never enqueue speculative work behind normal ranking. */
+    public JsonNode select(Map<String, ?> state, Map<String, ?> questions, long timeoutMs) {
+        if (timeoutMs <= 0 || !canRouteAgent()) throw new IllegalStateException("JEV 路由不可用");
+        String model = properties.getModel();
+        var payload = Map.<String, Object>of("model", model, "state", state, "questions", questions);
+        var result = limits.jev.call(0, () -> send(payload, timeoutMs));
+        if (!model.equals(result.path("model").textValue()) || !result.path("answers").isObject())
+            throw new IllegalStateException("JEV 路由响应无效");
+        return result.get("answers");
+    }
+
     /** One decision per question or evidence set, never one per passage. */
     public boolean decide(JevTaskType task, String query, List<String> context) {
         if (!isEnabled()) throw new IllegalStateException("JEV 未配置");
@@ -499,7 +516,7 @@ public class JevDecisionClient implements AutoCloseable {
         long start = System.nanoTime();
         boolean success = false;
         try {
-            var response = limits.jev.call(() -> send(payload));
+            var response = limits.jev.call(() -> send(payload, 0));
             success = true;
             return response;
         } finally {
@@ -508,7 +525,7 @@ public class JevDecisionClient implements AutoCloseable {
         }
     }
 
-    private JsonNode send(Map<String, Object> payload) {
+    private JsonNode send(Map<String, Object> payload, long timeoutMs) {
         try {
             var builder =
                     new Request.Builder()
@@ -520,7 +537,9 @@ public class JevDecisionClient implements AutoCloseable {
             if (properties.getApiKey() != null && !properties.getApiKey().isBlank()) {
                 builder.header("Authorization", "Bearer " + properties.getApiKey());
             }
-            try (var response = http.newCall(builder.build()).execute()) {
+            var call = http.newCall(builder.build());
+            if (timeoutMs > 0) call.timeout().timeout(Math.min(timeoutMs, http.callTimeoutMillis()), TimeUnit.MILLISECONDS);
+            try (var response = call.execute()) {
                 if (!response.isSuccessful() || response.body() == null) {
                     throw new IllegalStateException("JEV 请求失败: HTTP " + response.code());
                 }

@@ -689,6 +689,7 @@ public class RagChatService {
             var detail = new LinkedHashMap<String, Object>();
             detail.put("runs", List.of(reply.runId()));
             detail.put("tools", reply.tools());
+            if (reply.jev() != null) detail.put("jev", reply.jev());
             detail.put("snapshotId", reply.snapshotId());
             detail.put("citationCount", sources.size());
             if (properties.isRetrievalDiagnosticsEnabled()) detail.put("sent", sources);

@@ -62,13 +62,17 @@ class Model(http.server.BaseHTTPRequestHandler):
 
     def do_POST(self):
         body = self.rfile.read(int(self.headers['Content-Length']))
-        if self.path == '/keel':
-            from keel_agent_check import model_reply
-            message = model_reply(json.loads(body))
-            if message is None:  # The active model call was cancelled by the stop test.
-                self.close_connection = True
-                return
-            payload = json.dumps({'choices': [{'message': message}]}).encode()
+        if self.path in ('/keel', '/v1/systemone'):
+            from keel_agent_check import jev_reply, model_reply
+            if self.path == '/v1/systemone':
+                result = jev_reply(json.loads(body))
+            else:
+                message = model_reply(json.loads(body))
+                if message is None:  # The active model call was cancelled by the stop test.
+                    self.close_connection = True
+                    return
+                result = {'choices': [{'message': message}]}
+            payload = json.dumps(result).encode()
             self.send_response(200)
             self.send_header('Content-Type', 'application/json')
             self.send_header('Content-Length', str(len(payload)))
@@ -450,7 +454,9 @@ def main():
         values = ['DB_PASSWORD', 'REDIS_PASSWORD', 'RUSTFS_SECRET_KEY', 'APP_ADMIN_PASSWORD',
                   'SILICONFLOW_API_KEY', 'DOCREADER_API_KEY', 'CHAT_API_KEY']
         (deploy / '.env').write_text('RUSTFS_ACCESS_KEY=cluster-test\n' + ''.join(f'{k}={password}\n' for k in values))
+        # Never import local model credentials or send test fixtures to a configured provider.
         config = (ROOT / 'deploy/application.yml').read_text()
+        config = '\n'.join(line for line in config.splitlines() if '.config/documind/jev.properties' not in line) + '\n'
         config = config.replace('5433/documind_bench1000', db_port + '/postgres').replace('port: 6380', 'port: ' + redis)
         config = config.replace('127.0.0.1:9010', '127.0.0.1:' + store).replace('bench1000', 'chat-verification')
         config = config.replace('https://api.siliconflow.cn/v1', f'http://127.0.0.1:{model.server_port}/v1')

@@ -609,6 +609,15 @@ public class RagRetrievalService {
         return selected;
     }
 
+    /** A bounded dense + lexical pass for Agent routing. No expansion, reranking or follow-up. */
+    public List<RagEvidence> preview(List<String> kbIds, String query, int limit,
+                                     BooleanSupplier cancelled, OffsetDateTime asOf) {
+        int topK = Math.min(properties.getTopK(), limit);
+        var targets = kbIds.stream().map(id -> new Target(id, List.of(query), topK)).toList();
+        return open(cancelled, properties.getFeedbackKinds(), null, null, asOf)
+                .search(targets, true, null, List.of()).stream().limit(topK).toList();
+    }
+
     Session open(BooleanSupplier cancelled, List<Kind> kinds, String draft,
                  RetrievalDiagnostics diagnostics, OffsetDateTime evaluationAsOf) {
         return new Session(cancelled, kinds, draft, diagnostics,

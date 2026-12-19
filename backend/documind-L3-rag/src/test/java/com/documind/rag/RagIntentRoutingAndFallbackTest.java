@@ -125,7 +125,7 @@ class RagIntentRoutingAndFallbackTest {
             var agent = mock(AgentChat.class);
             var call = mock(AgentChat.Call.class);
             when(agent.open(any())).thenReturn(call);
-            when(call.execute(any())).thenReturn(new AgentChat.Reply("answer", List.of(), "snapshot", "run", List.of()));
+            when(call.execute(any())).thenReturn(new AgentChat.Reply("answer", List.of(), "snapshot", "run", List.of(), null));
             var service = chat(h.tasks(), h.retrieval(), new RagPromptBuilder(h.properties(), new ObjectMapper()),
                     h.history(), h.terms(), h.rewrite(), h.client(), new AiModelProperties(), h.properties(),
                     h.scheduler(), h.attachments(), h.traceMapper(), mock(JevDecisionClient.class), summaries, agent);

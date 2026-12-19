@@ -41,7 +41,7 @@ record KeelAgentChat(KeelClient client, AgentStore store, String agentId, Object
                 var saved = verified(result);
                 check();
                 return new Reply(result.getAnswer(), List.copyOf(saved.sources), saved.snapshot,
-                        result.getRunId(), List.copyOf(saved.tools));
+                        result.getRunId(), List.copyOf(saved.tools), saved.jev);
             } finally {
                 try { store.close(turn.taskId()); }
                 catch (RuntimeException e) { log.warn("Agent task {} will expire by TTL", turn.taskId()); }

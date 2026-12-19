@@ -1,5 +1,7 @@
+import io
 import unittest
 
+from compare_agent import observation, read_reply
 from judge_dm200 import payload, validate
 from measure_dm200 import normalize, windows
 from prepare_judge import tool_evidence
@@ -45,6 +47,26 @@ class EvaluationTest(unittest.TestCase):
         self.assertEqual("abc", normalize("## Passage 1245\n\n A Ｂ c"))
         self.assertEqual([], list(windows("abc", 32)))
         self.assertEqual(["abc"], list(windows("abc", 3)))
+
+    def test_agent_measurement_uses_only_published_answers(self):
+        events = (b'event:message\ndata:{"delta":"draft"}\n\n'
+                  b'event:snapshot\ndata:{"content":"final "}\n\n'
+                  b'event:message\ndata:{"delta":"[2]"}\n\n'
+                  b'event:sources\ndata:{"sources":[]}\n\n')
+        for end in (b'', b'event:error\ndata:{}\n\n', b'event:cancel\ndata:{}\n\n'):
+            self.assertEqual((None, []), read_reply(io.BytesIO(events + end)))
+        reply = read_reply(io.BytesIO(events + b'event:finish\ndata:{"status":"SUCCESS"}\n\n'))
+        self.assertEqual(("final [2]", []), reply)
+
+    def test_agent_measurement_distinguishes_present_and_cited_sources(self):
+        item = dict(qid=1, pids=[12])
+        sources = [dict(docName="A", snippet="some text", index=i) for i in (1, 2)]
+        case = observation("candidate", item, 100, "final [来源2]【2】", sources)
+        self.assertEqual({2}, case["refs"])
+        self.assertEqual(2, len(case["evidence"]))
+        self.assertEqual("no-citation", observation("candidate", item, 1, "unknown", [])["result"])
+        with self.assertRaises(ValueError):
+            observation("candidate", item, 1, "answer [3]", sources)
 
     def test_pairing_and_quantiles(self):
         self.assertEqual(190, quantile(range(1, 201), .95))

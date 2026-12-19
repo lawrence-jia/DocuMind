@@ -12,15 +12,47 @@ planning = threading.Event()
 release = threading.Event()
 answer_ready = threading.Event()
 withdrawn = threading.Event()
+routed = {'one-step', 'confirmed', 'uncited', 'first-kb', 'second-kb', 'both', 'withdraw'}
+selections = []
+
+
+def jev_reply(body):
+    """The peer uses the real native request format. Only the decisions are controlled."""
+    assert body['model'] == 'jev-test'
+    questions = body['questions']
+    answers = {key: {'type': 'noul', 'noul': .98} for key in questions}
+    if 'select' in questions:
+        count = len(body['state']['passages'])
+        assert set(questions) == {'select', 'enough'} | {f'fit_{i + 1}' for i in range(count)}
+        assert set(questions['select']['criteria']) == {'answer', 'research'}
+        assert questions['enough']['type'] == 'noul'
+        state = body['state']
+        assert set(state) == {'query', 'passages'} and 0 < len(state['passages']) <= 4
+        question = state['query']
+        selections.append(question)
+        direct = question in routed or question in ('weak', 'invalid')
+        probabilities = {'answer': .99, 'research': .01} if direct else {'answer': .01, 'research': .99}
+        answers['select'] = dict(type='choice', choice='answer' if direct else 'research',
+                                 confidence=.95, probabilities=probabilities)
+        if question == 'partial':
+            answers['enough']['noul'] = .05
+        if question == 'weak':
+            answers['enough']['noul'] = .51
+        if question == 'invalid':
+            answers['select']['choice'] = 'unknown'
+    return {'model': 'jev-test', 'answers': answers}
 
 
 def model_reply(body):
     """Control model decisions while running real gRPC, retrieval, callbacks and persistence."""
     messages = body['messages']
     current = max(i for i, m in enumerate(messages) if m['role'] == 'user')
-    question, _, evidence = messages[current]['content'].partition('\n<contexts>')
+    prompt, _, evidence = messages[current]['content'].partition('\n<contexts>')
+    question, _, reminder = prompt.partition('\n')
     before = messages[1:current]
     if question == 'follow-up':
+        if not evidence:
+            assert 'search' in reminder and '[来源1]' not in reminder
         assert [(m['role'], m['content']) for m in before] == [('user', 'latency'), ('assistant', '200 ms [来源1]')]
     elif question == 'confirmed':
         assert len(before) == 1 and before[0]['role'] == 'system'
@@ -32,8 +64,15 @@ def model_reply(body):
         assert release.wait(18)
         return None
     calls = [msg['name'] for msg in messages if msg['role'] == 'tool']
-    assert {t['function']['name'] for t in body['tools']} == {'search', 'read', 'assess', 'propose_memory'}
-    sequence = [('search', {'query': 'latency'})]
+    tools = {t['function']['name'] for t in body['tools']}
+    if question in routed:
+        assert tools == {'search', 'read', 'propose_memory'} and evidence and not calls
+        sequence = []
+    else:
+        assert tools == {'search', 'read', 'assess', 'propose_memory'}
+        if not calls:
+            assert not evidence
+        sequence = [('search', {'query': 'latency'})]
     if question == 'latency':
         sequence.extend([('read', {'source': 1, 'focus': 'ms'}), ('assess', {})])
     if question == 'remember format bullets and check latency':
@@ -107,7 +146,10 @@ def verify(h, stack, work, jar, pg, db_port, password, settings, sql, model_port
     base = [*settings, f'--keel.port={grpc}']
     a, _ = h.launch(stack, work, 'owner', [*base, '--keel.hooks.port=0'])
     sql(h.seed())
-    b, _ = h.launch(stack, work, 'peer', [*base, f'--keel.hooks.port={hook}'])
+    native = [s for s in base if not s.startswith('--rag.jev.protocol=')]
+    b, _ = h.launch(stack, work, 'peer', [*native, f'--keel.hooks.port={hook}', '--rag.jev.protocol=systemone',
+                                        f'--rag.jev.url=http://127.0.0.1:{model_port}/v1/systemone',
+                                        '--rag.jev.model=jev-test'])
     user = h.api(a, '/auth/login', body={'username': 'admin', 'password': password})['token']
     assert h.api(a, '/rag/v3/modes', user) == ['QUICK', 'AGENT']
 
@@ -141,18 +183,19 @@ def verify(h, stack, work, jar, pg, db_port, password, settings, sql, model_port
     assert h.Model.plans == 0
     with h.resume(b, user, meta['taskId']) as r:
         assert dict(h.frames(r))['sources'] == dict(reply)['sources']
-    for _ in range(60):
-        runs = h.api(b, '/rag/traces/runs?taskId=' + meta['taskId'], user)['records']
-        if runs and runs[0]['status'] == 'SUCCESS':
-            nodes = h.api(b, '/rag/traces/runs/' + runs[0]['traceId'] + '/nodes', user)
-            assert not any(n['nodeType'] == 'HISTORY' for n in nodes)
-            trace = next(json.loads(n['extraData']) for n in nodes if n['nodeType'] == 'AGENT')
-            assert trace['tools'] == ['search', 'read', 'assess'] and trace['sent'] == dict(reply)['sources']['sources']
-            assert trace['runs'] == [rows('select id from t_keel_run')]
-            break
-        time.sleep(.1)
-    else:
+    def agent_trace(task):
+        for _ in range(60):
+            runs = h.api(b, '/rag/traces/runs?taskId=' + task, user)['records']
+            if runs and runs[0]['status'] == 'SUCCESS':
+                nodes = h.api(b, '/rag/traces/runs/' + runs[0]['traceId'] + '/nodes', user)
+                assert not any(n['nodeType'] == 'HISTORY' for n in nodes)
+                return next(json.loads(n['extraData']) for n in nodes if n['nodeType'] == 'AGENT')
+            time.sleep(.1)
         raise AssertionError('Missing completed agent trace')
+
+    trace = agent_trace(meta['taskId'])
+    assert trace['tools'] == ['search', 'read', 'assess'] and trace['sent'] == dict(reply)['sources']['sources']
+    assert trace['runs'] == [rows('select id from t_keel_run')]
     print('PASS real Keel → remote search/read/assess, shared trace, citations and SSE replay', flush=True)
     session = rows('select conversation_id from t_keel_run')
     assert sql("select agent_session_id from t_conversation where agent_id='" + agent + "'") == session
@@ -190,6 +233,17 @@ def verify(h, stack, work, jar, pg, db_port, password, settings, sql, model_port
     with chat('revoked', 'revoked', recalled['meta']['conversationId']) as r:
         assert 'finish' in dict(h.frames(r))
     print('PASS Keel proposal, confirmation, cross-session recall, user isolation and dependency invalidation', flush=True)
+
+    for question, route_name in [('one-step', 'ANSWER'), ('partial', 'SUPPLEMENT'),
+                                 ('weak', 'ABSTAIN'), ('invalid', 'INVALID')]:
+        with chat(question, question) as r:
+            checked = dict(h.frames(r))
+            assert checked['message']['delta'] == '200 ms [来源1]' and 'finish' in checked
+        assert selections.count(question) == 1
+        detail = agent_trace(checked['meta']['taskId'])
+        assert detail['jev']['route'] == route_name
+        assert detail['tools'] == ([] if question == 'one-step' else ['search'])
+    print('PASS one Jev request per run, first-step answer, partial evidence, uncertain and invalid selections', flush=True)
 
     with chat('uncited', 'bad-ref') as r:
         result = dict(h.frames(r))

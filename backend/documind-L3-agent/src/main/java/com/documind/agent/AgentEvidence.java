@@ -78,8 +78,17 @@ record AgentEvidence(RagRetrievalService retrieval, RetrievalPipeline pipeline,
         return valid;
     }
 
+    EvidenceSnapshot preview(AgentTask task) {
+        var turn = task.turn;
+        var hits = retrieval.preview(turn.kbIds(), turn.question(), 4, cancelled(task), task.asOf);
+        return render(task, hits, Map.of());
+    }
+
     EvidenceSnapshot snapshot(AgentTask task) {
         if (task.hits.isEmpty()) return EvidenceSnapshot.EMPTY;
+        // Keep useful leads for merging, but never allow an incomplete preview to justify a first-step answer.
+        if (task.queries.isEmpty() && task.jev != null && "SUPPLEMENT".equals(task.jev.route()))
+            return EvidenceSnapshot.EMPTY;
         var valid = new ArrayList<>(current(task));
         var quotes = new HashMap<RagEvidence, String>();
         for (var item : valid) {
@@ -87,6 +96,10 @@ record AgentEvidence(RagRetrievalService retrieval, RetrievalPipeline pipeline,
             if (excerpt != null) quotes.put(item, excerpt);
         }
         valid.sort(Comparator.comparing(e -> !quotes.containsKey(e)));
+        return render(task, valid, quotes);
+    }
+
+    private EvidenceSnapshot render(AgentTask task, List<RagEvidence> valid, Map<RagEvidence, String> quotes) {
         var turn = task.turn;
         // Bound only the business material. Keel budgets the complete model input.
         int attachmentBytes = turn.attachments().text().getBytes(java.nio.charset.StandardCharsets.UTF_8).length;
@@ -103,7 +116,7 @@ record AgentEvidence(RagRetrievalService retrieval, RetrievalPipeline pipeline,
         return task.quality;
     }
 
-    private static BooleanSupplier cancelled(AgentTask task) {
+    static BooleanSupplier cancelled(AgentTask task) {
         Context rpc = Context.current();
         return () -> rpc.isCancelled() || Thread.currentThread().isInterrupted()
                 || task.turn.deadline() <= System.currentTimeMillis();

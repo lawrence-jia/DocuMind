@@ -15,8 +15,10 @@ public interface AgentChat {
         }
     }
 
+    record JevDecision(String route, int passages, long elapsedMs) {}
+
     record Reply(String answer, List<RagCitation> sources, String snapshotId,
-                 String runId, List<String> tools) {}
+                 String runId, List<String> tools, JevDecision jev) {}
 
     interface Call {
         Reply execute(Consumer<String> progress);

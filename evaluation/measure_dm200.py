@@ -20,13 +20,13 @@ def windows(text, size):
         yield text[i:i + size]
 
 
-def passage_hits(cases):
+def passage_hits(cases, data_dir=DATA):
     """Require a continuous, unique body match in the same uploaded file. A title alone never suffices."""
     slots = defaultdict(list)
     for case in cases:
         for index, item in enumerate(case["evidence"], 1):
             slots[item["doc"]].append((case, index, item))
-    with sqlite3.connect((DATA / "dm200.sqlite").as_uri() + "?mode=ro", uri=True) as db:
+    with sqlite3.connect((data_dir / "dm200.sqlite").as_uri() + "?mode=ro", uri=True) as db:
         for part, candidates in slots.items():
             bodies = {pid: normalize(body) for pid, body in db.execute(
                 "select pid,body from passages where part=? order by pid", (part,))}

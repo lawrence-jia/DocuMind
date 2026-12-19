@@ -2,6 +2,7 @@ package com.documind.agent;
 
 import com.documind.rag.attachment.ChatAttachmentService;
 import com.documind.repository.chat.ChatClient;
+import com.documind.repository.rerank.JevDecisionClient;
 import com.documind.repository.rerank.ResourceLimiter;
 import com.documind.rag.config.RagChatProperties;
 import com.documind.rag.retrieval.RagRetrievalService;
@@ -47,8 +48,8 @@ class KeelAgentConfiguration {
 
     @Bean
     AgentHooks docuMindHooks(AgentStore store, RagRetrievalService retrieval, RetrievalPipeline pipeline,
-                            RagChatProperties config, ObjectMapper json) {
-        return new AgentHooks(store, new AgentEvidence(retrieval, pipeline, config), json);
+                            RagChatProperties config, JevDecisionClient jev, ObjectMapper json) {
+        return new AgentHooks(store, new AgentEvidence(retrieval, pipeline, config), new JevRouter(jev), json);
     }
 
     @Bean OnRunStartHook agentStart(AgentHooks hooks) { return hooks::start; }
