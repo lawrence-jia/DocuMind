@@ -28,6 +28,7 @@ import java.util.concurrent.atomic.*;
 @Service
 @Slf4j
 public class RagChatService {
+    private final AgentChat agent;
     private final ChatTaskCluster cluster;
     private final RetrievalPipeline pipeline;
     private final ResourceLimiter limits;
@@ -56,7 +57,8 @@ public class RagChatService {
                           @Qualifier("ragChatDeadlines") ScheduledExecutorService deadlines,
                           ChatAttachmentService attachments, RagTraceRecorder traceRecorder,
                           ConversationSummaryDispatcher summaryDispatcher, ResourceLimiter limits,
-                          Optional<ChatTaskCluster> cluster) {
+                          Optional<ChatTaskCluster> cluster, Optional<AgentChat> agent) {
+        this.agent = agent.orElse(null);
         this.cluster = cluster.orElse(null);
         this.tasks = tasks;
         this.pipeline = pipeline;
@@ -75,7 +77,18 @@ public class RagChatService {
         slots = new Semaphore(properties.getMaxConcurrentTasks() + properties.getMaxQueuedTasks());
     }
 
+    public boolean agentEnabled() { return agent != null; }
+
     public Start start(String userId, RagChatRequest request) {
+        if (request.agent()) {
+            if (!agentEnabled()) {
+                var existing = tasks.existing(userId, request);
+                if (existing != null) return new Start(existing, null);
+                throw new ClientException("智能推理未接入，请切换至快速问答");
+            }
+            if (request.kbIds().isEmpty() || Boolean.TRUE.equals(request.directChat()))
+                throw new ClientException("智能推理需要选择知识库");
+        }
         if (closed.get()) throw new ClientException("服务正在关闭，请稍后重试");
         if (!slots.tryAcquire()) {
             var existing = tasks.existing(userId, request);
@@ -246,6 +259,7 @@ public class RagChatService {
         final long deadlineMillis;
         final AtomicBoolean ended = new AtomicBoolean();
         final AtomicReference<Ending> requested = new AtomicReference<>();
+        volatile AgentChat.Call agentCall;
         final AtomicReference<ChatClient.Call> modelCall = new AtomicReference<>();
         final Object stateLock = new Object();
         final StringBuilder answer = new StringBuilder();
@@ -537,6 +551,10 @@ public class RagChatService {
                 trace.completeStage(Map.of("turns", context.turns().size(), "summarized", summary != null, "summaryScheduled", summaryScheduled));
                 String question = request.question();
                 var attachmentContext=attachments.context(userId,registration.conversationId(),registration.userMessageId());
+                if (request.agent()) {
+                    answerWithAgent(summary, historyMessages, attachmentContext);
+                    return;
+                }
                 if (request.kbIds().isEmpty()) {
                     if (attachmentContext.present()) {
                         answerAttachments(attachmentContext, summary, historyMessages);
@@ -643,13 +661,40 @@ public class RagChatService {
                 var ending = requested.get();
                 if (ending == null) {
                     log.warn("RAG task {} failed at {} ({})", registration.taskId(), phase, failure.getClass().getSimpleName());
-                    String message = "model".equals(phase)
+                    String message = "agent".equals(phase) ? "智能推理失败，请稍后重试或切换至快速问答"
+                            : "model".equals(phase)
                             ? "模型调用失败，请检查 API 地址、密钥、模型名或稍后重试"
                             : "知识库检索或证据准备失败，请检查知识库与向量模型";
                     ending = new Ending("FAILED", ChatTaskService.Failure.GENERATION_FAILED, message);
                 }
                 requestEnd(ending);
             }
+        }
+
+        private void answerWithAgent(String summary, List<ChatMessage> history, ChatAttachmentService.Context context) {
+            phase = "agent";
+            progress("plan");
+            trace.startStage("AGENT", "智能推理", "AgentChat", "execute", Map.of("kbIds", request.kbIds()));
+            var call = agent.open(new AgentChat.Turn(registration.taskId(), registration.conversationId(), userId,
+                    request.question(), request.kbIds(), summary, history, context, deadlineMillis));
+            agentCall = call;
+            if (ended.get() || requested.get() != null) {
+                call.cancel();
+                return;
+            }
+            var reply = call.execute(this::progress);
+            if (ended.get() || requested.get() != null) return;
+            sources = reply.sources();
+            var detail = new LinkedHashMap<String, Object>();
+            detail.put("runs", reply.runs());
+            detail.put("tools", reply.tools());
+            detail.put("snapshotId", reply.snapshotId());
+            detail.put("citationCount", sources.size());
+            if (properties.isRetrievalDiagnosticsEnabled()) detail.put("sent", sources);
+            trace.completeStage(detail);
+            progress("answer");
+            delta(reply.answer());
+            succeed();
         }
 
         private void answerDirect(String system, String summary, List<ChatMessage> historyMessages) {
@@ -732,6 +777,8 @@ public class RagChatService {
 
         void requestEnd(Ending ending) {
             requested.compareAndSet(null, ending);
+            var activeAgent = agentCall;
+            if (activeAgent != null) activeAgent.cancel();
             var call = modelCall.get();
             if (call != null) call.cancel();
             finish(requested.get());

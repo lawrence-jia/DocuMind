@@ -674,7 +674,21 @@ public class RagRetrievalService {
         }
     }
 
-    static String identity(RagEvidence item) {
+    /** Validate previously selected hits again when a later tool runs on another instance. */
+    public List<RagEvidence> revalidate(List<String> allowed, List<? extends RagEvidence> evidence,
+                                        OffsetDateTime asOf, BooleanSupplier cancelled) {
+        var scopes = new LinkedHashMap<String, KnowledgeBaseCatalog.Scope>();
+        var ranked = new ArrayList<ScoredEvidence>();
+        for (var item : evidence) {
+            checkCancelled(cancelled);
+            if (!allowed.contains(item.kbId())) throw new ClientException("证据不在本轮知识库范围内");
+            scopes.computeIfAbsent(item.kbId(), catalog::requireReady);
+            ranked.add(new ScoredEvidence(item, 0, 0));
+        }
+        return retainCurrent(scopes, ranked, null, asOf, cancelled).stream().map(ScoredEvidence::evidence).toList();
+    }
+
+    public static String identity(RagEvidence item) {
         return slot(((RagEvidence.Vector) item).hit());
     }
 

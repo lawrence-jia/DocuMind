@@ -46,6 +46,21 @@ class RagFrameworkWebTest {
                 .andExpect(jsonPath("$.data[0].collectionName").doesNotExist())
                 .andExpect(jsonPath("$.data[0].embeddingModel").doesNotExist());
     }
+    @Test void availableModesAndRequestFingerprintStayBackwardCompatible() throws Exception {
+        mvc.perform(get("/rag/v3/modes")).andExpect(jsonPath("$.data.length()").value(1))
+                .andExpect(jsonPath("$.data[0]").value("QUICK"));
+        when(chat.agentEnabled()).thenReturn(true);
+        mvc.perform(get("/rag/v3/modes")).andExpect(jsonPath("$.data[1]").value("AGENT"));
+
+        var json = new ObjectMapper();
+        String original = "{\"question\":\"问题\",\"kbIds\":[\"kb\"],\"conversationId\":null,\"requestId\":\"same\"}";
+        var quick = json.readValue(original.replace("}", ",\"mode\":\"QUICK\"}"), RagChatRequest.class);
+        var smart = json.readValue(original.replace("}", ",\"mode\":\"AGENT\"}"), RagChatRequest.class);
+        assertEquals(original, json.writeValueAsString(quick));
+        assertNotEquals(original, json.writeValueAsString(smart));
+        assertTrue(smart.agent());
+    }
+
     @Test void validChatStartsSseThroughTheOrchestrationBoundary() throws Exception {
         var result = mvc.perform(post("/rag/v3/chat").contentType(MediaType.APPLICATION_JSON)
                 .content("{\"question\":\"问题\",\"kbIds\":[\"kb1\",\"kb2\"],\"requestId\":\"request1\"}"))
@@ -167,7 +182,7 @@ class RagFrameworkWebTest {
                     mock(com.documind.repository.rerank.JevDecisionClient.class), limits, client, models, properties);
             var service = new RagChatService(tasks, pipeline, prompts, history, client, models, properties,
                     Runnable::run, Runnable::run, scheduler, attachments, new RagTraceRecorder(traceMapper, json, TestIds.create()),
-                    mock(com.documind.rag.service.ConversationSummaryDispatcher.class), limits, java.util.Optional.empty());
+                    mock(com.documind.rag.service.ConversationSummaryDispatcher.class), limits, java.util.Optional.empty(), java.util.Optional.empty());
             service.start("user1", request);
             if (expectedTargets.isEmpty()) {
                 verifyNoInteractions(retrieval, terms, rewrite);
@@ -224,7 +239,7 @@ class RagFrameworkWebTest {
                     new com.documind.repository.embedding.config.AiModelProperties(), properties, executor, Runnable::run,
                     scheduler, mock(ChatAttachmentService.class), new RagTraceRecorder(mock(RagTraceMapper.class), json, TestIds.create()),
                     mock(com.documind.rag.service.ConversationSummaryDispatcher.class),
-                    new com.documind.repository.rerank.ResourceLimiter(4,4,4,4,8,1500,false), java.util.Optional.empty());
+                    new com.documind.repository.rerank.ResourceLimiter(4,4,4,4,8,1500,false), java.util.Optional.empty(), java.util.Optional.empty());
             service.start("user1", request);
             assertEquals(1, executor.getQueueSize());
             service.stop("user1", "task");

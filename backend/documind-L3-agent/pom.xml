@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0">
+    <modelVersion>4.0.0</modelVersion>
+    <parent>
+        <groupId>com.documind</groupId>
+        <artifactId>documind-backend</artifactId>
+        <version>0.0.1-SNAPSHOT</version>
+    </parent>
+    <artifactId>documind-L3-agent</artifactId>
+    <description>Optional Keel adapter and knowledge-base tools</description>
+    <dependencies>
+        <dependency>
+            <groupId>com.documind</groupId>
+            <artifactId>documind-L3-rag</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>com.keel</groupId>
+            <artifactId>keel-client</artifactId>
+            <version>0.1.0</version>
+        </dependency>
+    </dependencies>
+</project>

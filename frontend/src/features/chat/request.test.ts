@@ -20,3 +20,25 @@ it('uses Unicode code points and validates scope and attachments before sending'
   expect(() => request({ ...draft, attachments: [{ ...file, status: 'failed' }] })).toThrow()
   expect(() => request({ ...draft, attachments: Array(6).fill(file) })).toThrow()
 })
+
+it('keeps quick requests compatible and requires a KB for agent tools', () => {
+  expect(JSON.parse(JSON.stringify(request({ ...draft, mode: 'QUICK' })))).not.toHaveProperty(
+    'mode',
+  )
+  expect(request({ ...draft, mode: 'AGENT' }, 'conversation')).toMatchObject({
+    mode: 'AGENT',
+    conversationId: 'conversation',
+    kbIds: ['1'],
+  })
+  expect(() => request({ ...draft, mode: 'AGENT', ids: [], direct: true })).toThrow(
+    '需要选择知识库',
+  )
+  expect(() =>
+    request({
+      ...draft,
+      mode: 'AGENT',
+      ids: [],
+      attachments: [{ id: 'attachment', name: 'note.txt', status: 'ready' }],
+    }),
+  ).toThrow('需要选择知识库')
+})

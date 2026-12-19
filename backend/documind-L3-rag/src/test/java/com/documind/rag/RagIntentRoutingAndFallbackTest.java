@@ -101,7 +101,7 @@ class RagIntentRoutingAndFallbackTest {
         var pipeline = new RetrievalPipeline(retrieval, terms, rewrite, prompts, judge, limits, client, models, properties);
         return new RagChatService(tasks, pipeline, prompts, history, client, models, properties, Runnable::run, Runnable::run,
                 scheduler, attachments, new RagTraceRecorder(traceMapper, new ObjectMapper(), TestIds.create()),
-                mock(com.documind.rag.service.ConversationSummaryDispatcher.class), limits, java.util.Optional.empty());
+                mock(com.documind.rag.service.ConversationSummaryDispatcher.class), limits, java.util.Optional.empty(), java.util.Optional.empty());
     }
 
     private RagChatService withRetrieval(Harness h, KnowledgeBaseCatalog catalog, KnowledgeVectorSearchService search,
@@ -112,6 +112,16 @@ class RagIntentRoutingAndFallbackTest {
                 java.util.Optional.of(jev), null, java.util.Optional.empty());
         return chat(h.tasks(), service, new RagPromptBuilder(h.properties(), new ObjectMapper()), h.history(), h.terms(),
                 h.rewrite(), h.client(), models, h.properties(), h.scheduler(), h.attachments(), h.traceMapper(), jev);
+    }
+
+    @Test void disabledAgentCannotFallThroughOrCreateAnEmptyConversation() {
+        var request = new RagChatRequest("查手册", List.of("kb"), null, "k", List.of(), null, RagChatRequest.Mode.AGENT);
+        try (var h = newHarness(request, "", List.of())) {
+            org.junit.jupiter.api.Assertions.assertThrows(com.documind.foundation.exceptions.ClientException.class,
+                    () -> h.service().start("user1", request));
+            verify(h.tasks(), never()).begin(anyString(), any());
+            verifyNoInteractions(h.retrieval(), h.client());
+        }
     }
 
     @Test

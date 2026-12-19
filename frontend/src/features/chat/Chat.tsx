@@ -10,6 +10,12 @@ import Composer from './Composer'
 import Answer from '../citations/Answer'
 import { request } from './request'
 const stages: Record<string, string> = {
+  plan: '拆解问题',
+  research: '查阅资料',
+  reason: '分析证据',
+  verify: '核对引用',
+  vision: '读取图片',
+  understand: '理解问题',
   retrieve: '检索资料',
   retrieval: '检索资料',
   rerank: '整理来源',
@@ -125,8 +131,10 @@ function Session({ start, client, drafts }: { start: string; client: string; dra
         (s) => {
           last = s
           if (s.conversationId && !id.current) {
+            const current = drafts.get('')
             drafts.delete('')
             id.current = s.conversationId
+            if (current) drafts.set(id.current, current)
             nav('/chat/' + enc(id.current), { replace: true, state: { client } })
             refresh('/conversations?')
           }
@@ -231,9 +239,11 @@ function Session({ start, client, drafts }: { start: string; client: string; dra
           </div>
           <h1>今天想了解什么？</h1>
           <p>
-            {draft.direct
-              ? '直接向模型提问，本轮不检索资料。'
-              : '选择知识库或添加附件，回答中可回查原文。'}
+            {draft.mode === 'AGENT'
+              ? '适合跨文档比较、核对版本和需要多步查证的问题。'
+              : draft.direct
+                ? '直接向模型提问，本轮不检索资料。'
+                : '选择知识库或添加附件，回答中可回查原文。'}
           </p>
         </div>
         {content}
@@ -297,7 +307,11 @@ function Session({ start, client, drafts }: { start: string; client: string; dra
               )}
               {interrupted && (
                 <button onClick={() => run(live)}>
-                  {live.status === 'replaced' ? '接管订阅' : live.taskId ? '恢复回答' : '重试原请求'}
+                  {live.status === 'replaced'
+                    ? '接管订阅'
+                    : live.taskId
+                      ? '恢复回答'
+                      : '重试原请求'}
                 </button>
               )}
             </article>

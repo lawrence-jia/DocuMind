@@ -319,7 +319,8 @@ public class RetrievalPipeline {
                 || config.getGroundingMode() != RagChatProperties.GroundingMode.STRICT);
     }
 
-    private Quality judgeEvidence(String question, EvidenceSnapshot snapshot) {
+    public Quality judgeEvidence(String question, EvidenceSnapshot snapshot) {
+        if (snapshot.passages().isEmpty()) return Quality.EMPTY;
         Boolean enough = decide(JevTaskType.EVIDENCE_SUFFICIENCY, question, snapshot.contexts());
         return enough == null ? Quality.UNCHECKED : enough ? Quality.SUFFICIENT : Quality.PARTIAL;
     }

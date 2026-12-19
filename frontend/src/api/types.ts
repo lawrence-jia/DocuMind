@@ -70,7 +70,9 @@ export interface Document {
   lifecycleStatus: string
   updateTime: string
 }
+export type AnswerMode = 'QUICK' | 'AGENT'
 export interface Draft {
+  mode?: AnswerMode
   question: string
   direct: boolean
   ids: string[]

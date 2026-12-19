@@ -9,6 +9,7 @@
 | 请求经过哪些模块，在哪里鉴权和写审计 | [架构总览](02-architecture/01-overview.md) · [后端设计](02-architecture/02-backend-design.md) |
 | 文档怎样解析、分块、发布，任务失败如何恢复 | [文档入库](02-architecture/03-document-pipeline.md) · [异步任务](02-architecture/05-async-tasks.md) |
 | 检索何时补查，模型最终看到了什么 | [问答链路与证据快照](02-architecture/04-rag-pipeline.md) · [RAG 检索笔记](RAG检索笔记.md) |
+| 如何接入 Keel，按问题切换快速问答和智能推理 | [智能推理接入与回调](02-architecture/06-keel-agent.md) |
 | 如何用原文定位漏召回、预览和撤回修复 | [反馈索引](反馈索引.md) |
 | 断线接管、取消和节点退出是否符合预期 | [双实例与批处理验证](优化.md) |
 | 如何解读 200 题结果、复核失败案例 | [DM200 评测](../evaluation/README.md) · [开发复盘](DocuMind开发复盘.md) |

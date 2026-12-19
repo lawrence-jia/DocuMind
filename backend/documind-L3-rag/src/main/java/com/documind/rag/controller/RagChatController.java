@@ -27,6 +27,12 @@ public class RagChatController {
         return Results.success(catalog.listReady().stream().map(kb -> new KnowledgeBaseOption(kb.id(), kb.name())).toList());
     }
 
+    @GetMapping("/rag/v3/modes")
+    public Result<List<String>> modes() {
+        UserContext.requireUser();
+        return Results.success(chat.agentEnabled() ? List.of("QUICK", "AGENT") : List.of("QUICK"));
+    }
+
     @PostMapping(value = "/rag/v3/chat", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
     public SseEmitter chat(@Valid @RequestBody RagChatRequest request, HttpServletResponse response) {
         var started = chat.start(UserContext.requireUser().getUserId(), request);
