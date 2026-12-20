@@ -79,6 +79,53 @@ class JevDecisionClientBatchTest {
     }
 
     @Test
+    void nativeSelectionIsOneIsolatedPostAndRejectsAWrongModel() throws Exception {
+        var requests = new AtomicInteger();
+        List<JsonNode> payloads = new CopyOnWriteArrayList<>();
+        var properties = new JevProperties();
+        properties.setEnabled(true);
+        properties.setUrl(startServer(requests, payloads));
+        properties.setModel("jev-test");
+        properties.setCrossUserBatchEnabled(true);
+        properties.setIsolationDomain("shared");
+        var limits = new ResourceLimiter(1, 1, 1, 1, 1, 30000, false);
+        var state = Map.of("query", "question", "passages", List.of("first"));
+        var questions = Map.of("select", Map.of("type", "choice"), "enough", Map.of("type", "noul"));
+        try (var client = new JevDecisionClient(properties, json, new OkHttpClient(), limits)) {
+            assertTrue(client.canRouteAgent());
+            assertEquals(2, client.select(state, questions, 2000).size());
+            assertEquals(1, requests.get());
+            assertEquals(json.valueToTree(state), payloads.get(0).get("state"));
+            assertEquals(json.valueToTree(questions), payloads.get(0).get("questions"));
+
+            properties.setModel("different-model");
+            assertThrows(IllegalStateException.class, () -> client.select(state, questions, 2000));
+            assertFalse(limits.jev.call(client::canRouteAgent));
+            properties.setAgentRoutingEnabled(false);
+            assertFalse(client.canRouteAgent());
+            properties.setAgentRoutingEnabled(true);
+            properties.setProtocol("openai-chat");
+            assertThrows(IllegalStateException.class, () -> client.select(state, questions, 2000));
+            assertEquals(2, requests.get());
+        }
+    }
+
+    @Test
+    void aSlowSelectorReleasesItsPermitWithoutWaitingForTheNormalRankingTimeout() throws Exception {
+        var properties = new JevProperties();
+        properties.setEnabled(true);
+        properties.setUrl(startServerWithDelay(new AtomicInteger(), new CopyOnWriteArrayList<>(), 500));
+        properties.setModel("jev-test");
+        var limits = new ResourceLimiter(1, 1, 1, 1, 1, 30000, false);
+        try (var client = new JevDecisionClient(properties, json, new OkHttpClient(), limits)) {
+            assertThrows(IllegalStateException.class, () -> client.select(Map.of(), Map.of(), 50));
+            assertTrue(client.canRouteAgent());
+            assertEquals(1, limits.jev.active().availablePermits());
+            assertEquals(2, limits.jev.admission().availablePermits());
+        }
+    }
+
+    @Test
     void coalescesConcurrentScoreWithContextCallsWithSharedState() throws Exception {
         AtomicInteger reqCount = new AtomicInteger();
         List<JsonNode> payloads = new CopyOnWriteArrayList<>();

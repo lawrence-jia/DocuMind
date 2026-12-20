@@ -10,6 +10,7 @@ spring:
     import:
       - "file:../deploy/.env[.properties]"
       - "optional:file:${user.home}/.config/documind/jev.properties"
+      - "optional:file:${user.home}/.config/documind/keel.properties"
   application:
     name: DocuMind
   datasource:
@@ -69,6 +70,8 @@ rag:
     max-output-tokens: 16384
     max-concurrent-tasks: 8
     sse-writer-threads: 8
+  agent:
+    grounding-mode: OPEN
   jev:
     enabled: true
     protocol: openai-chat

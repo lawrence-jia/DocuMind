@@ -50,9 +50,11 @@ class RuntimeSettingsTest {
         var env = environment();
         var settings = start(env);
         var draft = settings.save("initial", Map.of("rag.jev.apiKey", json.valueToTree("replacement"),
+                "rag.jev.agentRoutingEnabled", json.valueToTree(false),
                 "rag.jev.batchSize", json.valueToTree(13), "rag.chat.topK", json.valueToTree(11),
                 "ai.chat.alpha.model", json.valueToTree("updated")));
         assertThat(json.writeValueAsString(draft)).doesNotContain("test-original", "replacement", "another-key");
+        assertThat(Binder.get(env).bindOrCreate("rag.jev", JevProperties.class).isAgentRoutingEnabled()).isTrue();
         assertThat(Binder.get(env).bindOrCreate("rag.jev", JevProperties.class).getBatchSize()).isEqualTo(20);
         assertThatThrownBy(() -> settings.discard("initial")).isInstanceOf(ClientException.class);
         assertThat(settings.apply(draft.revision()).applying()).isTrue();
@@ -63,6 +65,7 @@ class RuntimeSettingsTest {
         var started = start(next);
         var binder = Binder.get(next);
         assertThat(binder.bindOrCreate("rag.jev", JevProperties.class).getApiKey()).isEqualTo("replacement");
+        assertThat(binder.bindOrCreate("rag.jev", JevProperties.class).isAgentRoutingEnabled()).isFalse();
         assertThat(binder.bindOrCreate("rag.jev", JevProperties.class).getBatchSize()).isEqualTo(13);
         assertThat(binder.bindOrCreate("rag.chat", RagChatProperties.class).getTopK()).isEqualTo(11);
         var candidates = binder.bindOrCreate("ai", AiModelProperties.class).getChat().getCandidates();

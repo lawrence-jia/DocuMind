@@ -4,6 +4,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 import fcntl
 import hashlib
 import json
+from pathlib import Path
 import random
 import re
 import time
@@ -113,29 +114,31 @@ def key(x):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--out", type=Path, default=OUT, help="Frozen evaluation directory")
     parser.add_argument("--workers", type=int, default=4)
     parser.add_argument("--qids", type=int, nargs="+")
     parser.add_argument("--retry-failed", action="store_true", help="Retry only failed cases with 8192 output tokens")
     args = parser.parse_args()
+    out = args.out
     require(1 <= args.workers <= 12, "Invalid concurrency")
-    lock = (OUT / "judge.lock").open("a")
+    lock = (out / "judge.lock").open("a")
     fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    cases = list(lines(OUT / "cases.jsonl"))
-    path = OUT / "grades.jsonl"
-    cfg = dict(prompt=PROMPT, params=PARAMS, inputs=digest(OUT / "cases.jsonl"), seed=42)
-    require(cfg["inputs"] == json.loads((OUT / "manifest.json").read_text())["cases_sha256"], "inputs changed")
-    dest = OUT / "rubric.json"
+    cases = list(lines(out / "cases.jsonl"))
+    path = out / "grades.jsonl"
+    cfg = dict(prompt=PROMPT, params=PARAMS, inputs=digest(out / "cases.jsonl"), seed=42)
+    require(cfg["inputs"] == json.loads((out / "manifest.json").read_text())["cases_sha256"], "inputs changed")
+    dest = out / "rubric.json"
     require(not dest.exists() or json.loads(dest.read_text()) == cfg, "Grading configuration changed")
     write(dest, json.dumps(cfg, ensure_ascii=False, indent=2) + "\n")
     if args.retry_failed:
-        write(OUT / "retry_rubric.json", json.dumps({
+        write(out / "retry_rubric.json", json.dumps({
             "params": dict(PARAMS, max_tokens=8192),
             "format_example": payload(cases[0], True)["messages"][0]["content"],
             "single_block_example": payload({"question": "", "answer": "", "reference": "", "gold": [], "evidence": [{"text": ""}]}, True)["messages"][0]["content"],
             "reason": "Only ungraded cases. Clarify permitted evidence indices per request."
         }, ensure_ascii=False, indent=2) + "\n")
     # Preserve validated scores if rebuilding the combined file from the frozen first batch.
-    original = OUT / "minimax/grades.jsonl"
+    original = out / "minimax/grades.jsonl"
     if original.exists():
         old = json.loads((original.parent / "rubric.json").read_text())
         require(old["inputs"] == cfg["inputs"] and old["prompt"] == PROMPT, "Prior rubric or input changed")
@@ -145,7 +148,7 @@ def main():
     done = {key(x) for x in lines(path)} if path.exists() else set()
     todo = [c for c in cases if key(c) not in done and (not args.qids or c["qid"] in args.qids)]
     if args.retry_failed:
-        errors = OUT / "errors.jsonl"
+        errors = out / "errors.jsonl"
         failed = {key(x) for x in lines(errors)} if errors.exists() else set()
         todo = [c for c in todo if key(c) in failed]
     random.Random(42).shuffle(todo)
@@ -156,7 +159,7 @@ def main():
             qid, system = jobs[job]
             result = dict(qid=qid, system=system, **job.result())
             ok = "correct" in result
-            with (path if ok else OUT / "errors.jsonl").open("a") as f:
+            with (path if ok else out / "errors.jsonl").open("a") as f:
                 f.write(json.dumps(result, ensure_ascii=False) + "\n")
             if ok:
                 done.add((qid, system))

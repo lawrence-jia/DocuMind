@@ -20,13 +20,13 @@ def windows(text, size):
         yield text[i:i + size]
 
 
-def passage_hits(cases):
+def passage_hits(cases, data_dir=DATA):
     """Require a continuous, unique body match in the same uploaded file. A title alone never suffices."""
     slots = defaultdict(list)
     for case in cases:
         for index, item in enumerate(case["evidence"], 1):
             slots[item["doc"]].append((case, index, item))
-    with sqlite3.connect((DATA / "dm200.sqlite").as_uri() + "?mode=ro", uri=True) as db:
+    with sqlite3.connect((data_dir / "dm200.sqlite").as_uri() + "?mode=ro", uri=True) as db:
         for part, candidates in slots.items():
             bodies = {pid: normalize(body) for pid, body in db.execute(
                 "select pid,body from passages where part=? order by pid", (part,))}
@@ -56,6 +56,21 @@ def passage_hits(cases):
 
 def dm_traces(cases):
     base = RAW / RUNS["documind"]
+    config = json.loads((base / "config.json").read_text())
+    if config.get("execution", {}).get("mode") == "AGENT":
+        ids = {v["task_id"]: v["qid"] for v in lines(base / "predictions.jsonl") if v["status"] == "SUCCESS"}
+        details = {}
+        for t in lines(base / "traces.jsonl"):
+            if t["task_id"] not in ids:
+                continue
+            qid = ids[t["task_id"]]
+            agent_nodes = [n for n in t.get("nodes", []) if n.get("nodeType") == "AGENT"]
+            extra = agent_nodes[-1].get("extra") if agent_nodes else {}
+            details[qid] = dict(actions=["AGENT"], stop=extra.get("stopReason"),
+                                followup=False, before=None, after=None)
+        cases = {c["qid"] for c in cases if c["system"] == "documind"}
+        require(details.keys() == cases, "Missing per-task Agent trace")
+        return details
     ids = {v["task_id"]: v["qid"] for v in lines(base / "predictions.jsonl") if v["status"] == "SUCCESS"}
     cases = {c["qid"]: c for c in cases if c["system"] == "documind"}
     files = {i["docId"]: i["docName"] for v in lines(base / "predictions.jsonl")
@@ -101,18 +116,10 @@ def dm_traces(cases):
     return details
 
 
-def main():
-    manifest = json.loads((OUT / "manifest.json").read_text())
-    require(digest(OUT / "cases.jsonl") == manifest["cases_sha256"], "Changed input")
-    require(digest(DATA / "dm200.sqlite") == manifest["hashes"]["dm200.sqlite"], "Changed corpus")
-    for name, src in manifest["systems"].items():
-        for item in ["predictions", "traces"]:
-            require(digest(RAW / RUNS[name] / (item + ".jsonl")) == src[item + "_sha256"], "Changed raw file")
-    cases = list(lines(OUT / "cases.jsonl"))
+def measure(cases, data_dir=DATA, traces=None):
     hits = defaultdict(list)
-    for system, qid, pid, rank, restored in passage_hits(cases):
+    for system, qid, pid, rank, restored in passage_hits(cases, data_dir):
         hits[system, qid].append((pid, rank, restored))
-    traces = dm_traces(cases)
     rows = []
     for case in cases:
         system, qid, gold = case["system"], case["qid"], case["gold"]
@@ -122,13 +129,28 @@ def main():
         result = dict(system=system, qid=qid, top5=top, covered=all_ids,
                       observed_only=sorted({p for p, _, restored in found if not restored}),
                       blocks=len(case["evidence"]), chars=sum(len(e["text"]) for e in case["evidence"]))
+        if "refs" in case:
+            result["cited"] = sorted({p for p, rank, _ in found if rank in case["refs"]})
         if gold:
             result.update(recall5=len(top) / len(gold), complete5=len(top) == len(gold),
                           mrr5=max((1 / r for _, r, _ in found if r <= 5), default=0),
                           coverage=len(all_ids) / len(gold))
-        if system == "documind":
+        if traces is not None and system == "documind":
             result["trace"] = traces[qid]
         rows.append(result)
+    return rows
+
+
+def main():
+    manifest = json.loads((OUT / "manifest.json").read_text())
+    require(digest(OUT / "cases.jsonl") == manifest["cases_sha256"], "Changed input")
+    require(digest(DATA / "dm200.sqlite") == manifest["hashes"]["dm200.sqlite"], "Changed corpus")
+    for name, src in manifest["systems"].items():
+        for item in ["predictions", "traces"]:
+            require(digest(RAW / RUNS[name] / (item + ".jsonl")) == src[item + "_sha256"], "Changed raw file")
+    cases = list(lines(OUT / "cases.jsonl"))
+    traces = dm_traces(cases)
+    rows = measure(cases, traces=traces)
     write(OUT / "retrieval.jsonl", "".join(json.dumps(row, ensure_ascii=False) + "\n" for row in rows))
     print("Measured", len(rows), "records. Unresolved pre/post offsets:",
           [q for q, v in traces.items() if v["before"] is None or v["after"] is None])

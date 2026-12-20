@@ -61,6 +61,19 @@
 
     </dependencies>
 
+    <profiles>
+        <profile>
+            <id>keel-agent</id>
+            <dependencies>
+                <dependency>
+                    <groupId>com.documind</groupId>
+                    <artifactId>documind-L3-agent</artifactId>
+                    <version>${project.version}</version>
+                </dependency>
+            </dependencies>
+        </profile>
+    </profiles>
+
     <build>
         <plugins>
             <plugin>

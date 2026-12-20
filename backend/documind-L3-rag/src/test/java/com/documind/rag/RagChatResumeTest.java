@@ -145,7 +145,7 @@ class RagChatResumeTest {
                 attachments,
                 new RagTraceRecorder(mock(RagTraceMapper.class), json, TestIds.create()),
                 mock(ConversationSummaryDispatcher.class),
-                new com.documind.repository.rerank.ResourceLimiter(4,4,4,4,8,1500,false), java.util.Optional.empty());
+                new com.documind.repository.rerank.ResourceLimiter(4,4,4,4,8,1500,false), java.util.Optional.empty(), java.util.Optional.empty());
     }
 
     @Test

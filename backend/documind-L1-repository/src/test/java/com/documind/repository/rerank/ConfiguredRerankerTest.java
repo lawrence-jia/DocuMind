@@ -93,4 +93,48 @@ class ConfiguredRerankerTest {
             server.stop(0);
         }
     }
+
+    @Test
+    void retriesOnHttp429AndRecoversWithoutFallingBackToRrf() throws Exception {
+        var attempts = new java.util.concurrent.atomic.AtomicInteger();
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext(
+                "/rerank",
+                exchange -> {
+                    int n = attempts.incrementAndGet();
+                    if (n < 3) {
+                        exchange.getResponseHeaders().add("Retry-After", "0");
+                        byte[] err = "{\"error\":\"rate_limited\"}".getBytes();
+                        exchange.sendResponseHeaders(429, err.length);
+                        try (var output = exchange.getResponseBody()) {
+                            output.write(err);
+                        }
+                        return;
+                    }
+                    byte[] body =
+                            "{\"results\":[{\"index\":0,\"relevance_score\":0.85}]}"
+                                    .getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                    exchange.sendResponseHeaders(200, body.length);
+                    try (var output = exchange.getResponseBody()) {
+                        output.write(body);
+                    }
+                });
+        server.start();
+        try {
+            var props = new AiModelProperties();
+            var model = new AiModelProperties.ModelCandidate();
+            model.setId("r");
+            model.setModel("BAAI/bge-reranker-v2-m3");
+            model.setUrl("http://127.0.0.1:" + server.getAddress().getPort() + "/rerank");
+            props.getRerank().setDefaultModel("r");
+            props.getRerank().setCandidates(List.of(model));
+            var rerank = new ConfiguredReranker(props, new ObjectMapper(), new OkHttpClient(), 5L);
+            var ranked = rerank.rank("q", List.of("alpha"));
+            assertEquals(3, attempts.get());
+            assertEquals(1, ranked.size());
+            assertEquals(0.85, ranked.get(0).score(), 1e-6);
+        } finally {
+            server.stop(0);
+        }
+    }
 }

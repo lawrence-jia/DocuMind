@@ -613,6 +613,33 @@ public class PgKnowledgeVectorSearchService implements KnowledgeVectorSearchServ
     }
 
     @Override
+    public List<Hit> readDocument(String collection, Hit anchor, String phrase, int radius, OffsetDateTime asOf) {
+        if (radius < 0 || radius > 4 || phrase.length() > 256 || phrase.isBlank() && radius == 0)
+            throw new IllegalArgumentException("精读范围不合法");
+        if (retainCurrent(collection, List.of(anchor), asOf).isEmpty()) return List.of();
+        return chunks.readDocument(collection, anchor.docId(), anchor.chunkId(), anchor.publishedParseVersion(),
+                        phrase, radius, asOf).stream()
+                .map(row -> lexicalHit(row, "document")).toList();
+    }
+
+    @Override
+    public List<Hit> readDocumentById(String collection, String documentId, String phrase,
+                                      int radius, OffsetDateTime asOf) {
+        if (documentId == null || documentId.isBlank()) return List.of();
+        var row = chunks.firstServingChunk(collection, documentId, asOf);
+        if (row == null) return List.of();
+        var anchor = lexicalHit(row, "document");
+        var result = new ArrayList<Hit>();
+        result.add(anchor);
+        String cleanPhrase = phrase == null ? "" : phrase.strip();
+        int boundedRadius = Math.max(0, Math.min(radius, 4));
+        if (!cleanPhrase.isBlank() || boundedRadius > 0) {
+            result.addAll(readDocument(collection, anchor, cleanPhrase, boundedRadius, asOf));
+        }
+        return result.stream().limit(20).toList();
+    }
+
+    @Override
     public boolean hasPublishedVersionDrift(String collectionName, List<Hit> rejected, OffsetDateTime asOf) {
         var versioned = rejected.stream()
                 .filter(hit -> hit.publishedParseVersion() != null && hit.docId() != null).toList();

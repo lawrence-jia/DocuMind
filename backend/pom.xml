@@ -48,6 +48,14 @@
         <module>documind-L4-app</module>
     </modules>
 
+    <!-- The standard build stays independent of the private Keel SDK. -->
+    <profiles>
+        <profile>
+            <id>keel-agent</id>
+            <modules><module>documind-L3-agent</module></modules>
+        </profile>
+    </profiles>
+
     <!-- 集中管理额外依赖版本 -->
     <dependencyManagement>
         <dependencies>

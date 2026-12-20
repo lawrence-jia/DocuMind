@@ -19,6 +19,36 @@ import java.util.Optional;
 class RagMultihopRetrievalTest {
 
     @Test
+    void agentPreviewUsesBoundedRecallAndPublicationChecksWithoutRanking() {
+        var catalog = mock(KnowledgeBaseCatalog.class);
+        var search = mock(KnowledgeVectorSearchService.class);
+        var reranker = mock(ConfiguredReranker.class);
+        var jev = mock(JevDecisionClient.class);
+        var props = new RagChatProperties();
+        props.setTopK(2);
+        props.setMultihopExpansionEnabled(true);
+        props.setPreRerankExpansionEnabled(true);
+        var service = new RagRetrievalService(catalog, mock(EmbeddingService.class), search, props,
+                reranker, Optional.of(jev), null, Optional.empty());
+        var asOf = java.time.OffsetDateTime.now();
+        when(catalog.requireReady("kb")).thenReturn(new KnowledgeBaseCatalog.Scope("kb", "Library", "col", null, false, true));
+        var one = new KnowledgeVectorSearchService.Hit("c1", "d1", "kb", "q one", .01, "One", "txt");
+        var two = new KnowledgeVectorSearchService.Hit("c2", "d2", "kb", "q two", .02, "Two", "txt");
+        var three = new KnowledgeVectorSearchService.Hit("c3", "d3", "kb", "q three", .03, "Three", "txt");
+        when(search.searchKeywords("col", "q", 10, asOf)).thenReturn(List.of(one, two, three));
+        when(search.expand(eq("col"), anyList(), eq(asOf))).thenAnswer(c -> c.getArgument(1));
+        when(search.retainCurrent(eq("col"), anyList(), eq(asOf))).thenAnswer(c -> c.getArgument(1));
+
+        var hits = service.preview(List.of("kb"), "q", 4, () -> false, asOf);
+        assertEquals(2, hits.size());
+        verify(search).retainCurrent(eq("col"), anyList(), eq(asOf));
+        verify(search, never()).searchEntities(anyString(), anyString(), anyInt(), any());
+        verifyNoInteractions(reranker, jev);
+        assertThrows(java.util.concurrent.CancellationException.class,
+                () -> service.preview(List.of("kb"), "q", 4, () -> true, asOf));
+    }
+
+    @Test
     void multihopExpansionPullsSecondHopEvidenceAndReranksMergedPool() {
         var catalog = mock(KnowledgeBaseCatalog.class);
         var embeddings = mock(EmbeddingService.class);

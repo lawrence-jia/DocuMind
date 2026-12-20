@@ -15,6 +15,7 @@ import java.util.Arrays;
 import java.util.Collection;
 import java.util.List;
 
+import org.jooq.Check;
 import org.jooq.Condition;
 import org.jooq.Field;
 import org.jooq.ForeignKey;
@@ -34,6 +35,7 @@ import org.jooq.TableField;
 import org.jooq.TableOptions;
 import org.jooq.UniqueKey;
 import org.jooq.impl.DSL;
+import org.jooq.impl.Internal;
 import org.jooq.impl.SQLDataType;
 import org.jooq.impl.TableImpl;
 
@@ -98,6 +100,16 @@ public class TConversation extends TableImpl<TConversationRecord> {
      * The column <code>public.t_conversation.deleted</code>. 是否删除 0：正常 1：删除
      */
     public final TableField<TConversationRecord, Short> DELETED = createField(DSL.name("deleted"), SQLDataType.SMALLINT.defaultValue(DSL.field(DSL.raw("0"), SQLDataType.SMALLINT)), this, "是否删除 0：正常 1：删除");
+
+    /**
+     * The column <code>public.t_conversation.agent_id</code>.
+     */
+    public final TableField<TConversationRecord, String> AGENT_ID = createField(DSL.name("agent_id"), SQLDataType.VARCHAR(64), this, "");
+
+    /**
+     * The column <code>public.t_conversation.agent_session_id</code>.
+     */
+    public final TableField<TConversationRecord, String> AGENT_SESSION_ID = createField(DSL.name("agent_session_id"), SQLDataType.VARCHAR(64), this, "");
 
     private TConversation(Name alias, Table<TConversationRecord> aliased) {
         this(alias, aliased, (Field<?>[]) null, null);
@@ -192,6 +204,13 @@ public class TConversation extends TableImpl<TConversationRecord> {
             _tChatTask = new TChatTaskPath(this, null, Keys.T_CHAT_TASK__FK_CHAT_TASK_CONVERSATION.getInverseKey());
 
         return _tChatTask;
+    }
+
+    @Override
+    public List<Check<TConversationRecord>> getChecks() {
+        return Arrays.asList(
+            Internal.createCheck(this, DSL.name("ck_conversation_agent_pair"), "(((agent_id IS NULL) = (agent_session_id IS NULL)))", true)
+        );
     }
 
     @Override

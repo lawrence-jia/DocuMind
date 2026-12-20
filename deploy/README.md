@@ -35,7 +35,7 @@
 | RocketMQ | 127.0.0.1:9876 / 10909 / 10911 / 10912 | NameServer 及 Broker |
 | 向量服务 | `https://api.siliconflow.cn/v1/embeddings` | `BAAI/bge-m3`，1,024 维 |
 | 文本重排 | `https://api.siliconflow.cn/v1/rerank` | `BAAI/bge-reranker-v2-m3` |
-| JEV 证据判定 | `https://opencode.ai/inference/go/systemone/v1/systemone` | 本机通过独立配置使用 `systemone` 协议和 `jev-1.16` |
+| JEV 证据判定 | 默认 `127.0.0.1:3425/v1/chat/completions`；原生可用 `opencode.ai` System One | 默认 `openai-chat` 兼容模式，可通过 `~/.config/documind/jev.properties` 切换原生 `systemone`（`jev-1.16`） |
 | 对话和工具规划 | `127.0.0.1:3425/v1` | `workbuddy-ai/deepseek-v4.1-flash` |
 
 `compose.yaml` 定义中间件，`application.yml` 定义 Spring、检索、模型和存储。两者读取同一份私有 `deploy/.env`。新工作区需根据 [变量模板](.env.example) 填写现有服务凭据并设置文件权限为 600。已有数据库以库中密码为准，修改 `APP_ADMIN_PASSWORD` 不会重置管理员密码。请勿分享凭据、日志或包含变量展开结果的 Compose 配置。
@@ -44,9 +44,9 @@
 
 ### 模型与并发
 
-在私有 `deploy/.env` 中设置 `SILICONFLOW_API_KEY`，供向量和 BGE 重排接口使用。回答与 Agent 规划经本机网关调用，读取 `CHAT_API_KEY`。
+在私有 `deploy/.env` 中设置 `SILICONFLOW_API_KEY`，供向量和 BGE 重排接口使用。默认兼容模式的证据判定、回答与 Agent 规划经本机网关调用，读取 `CHAT_API_KEY`。
 
-本机 JEV 使用 [OpenCode Go 的 System One 接口](https://opencode.ai/docs/console/go/)。Java 启动时从仓库外的 `~/.config/documind/jev.properties` 读取 `rag.jev.protocol`、`rag.jev.url`、`rag.jev.model` 和 `rag.jev.api-key`。目录权限设为 `700`，文件权限设为 `600`。切换供应商时应同时更新这四项，重启后在管理端「系统诊断」核对生效值。未提供该文件的环境沿用 `application.yml` 中的本机 DeepSeek 网关配置。
+本机原生 JEV 使用 [OpenCode Go 的 System One 接口](https://opencode.ai/docs/console/go/)。Java 启动时从仓库外的 `~/.config/documind/jev.properties` 读取 `rag.jev.protocol`、`rag.jev.url`、`rag.jev.model` 和 `rag.jev.api-key`，对 `QUICK` 与 `AGENT` 两种模式的重排与证据判定都生效；[智能推理的 JEV 决策路由](../docs/02-architecture/06-keel-agent.md#可选的-jev-首轮路由)只作用于 `AGENT`。目录权限设为 `700`，文件权限设为 `600`。切换供应商时应同时更新这四项，重启后在管理端「系统诊断」核对生效值。未提供该文件的环境沿用 `application.yml` 中的本机 DeepSeek 网关配置。
 
 JEV 会将相关查询、对话上下文或候选片段发给判定服务。批量处理前需确认语料可外发并核对额度。默认关闭跨请求合批，单次重排最多处理 20 条候选。快速问答可额外让 JEV 从最多 4 个宿主准备的证据片段中选择一个直接回答，JEV 只返回候选 ID，正文由本机从快照中组装。低置信度或复杂问题自动回到对话模型。
 

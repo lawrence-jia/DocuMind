@@ -5,12 +5,14 @@ import lombok.Data;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.stereotype.Component;
 
-/** Optional JEV (noul) contextual necessary-evidence scorer configuration. */
+/** Jev protocol and limits for evidence scoring and optional Agent routing. */
 @Data
 @Component
 @ConfigurationProperties(prefix = "rag.jev")
 public class JevProperties {
     private boolean enabled = false;
+    /** One optional native selection before the first Agent model call. */
+    private boolean agentRoutingEnabled = true;
     private String protocol = "systemone";
     private String url;
     private String apiKey;

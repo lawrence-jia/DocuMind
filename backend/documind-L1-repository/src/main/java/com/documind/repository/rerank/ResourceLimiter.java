@@ -38,9 +38,13 @@ public class ResourceLimiter {
         }
 
         public <T> T call(Supplier<T> action) {
+            return call(waitMillis, action);
+        }
+
+        <T> T call(long wait, Supplier<T> action) {
             if (!admission.tryAcquire()) throw new ClientException("服务繁忙，请稍后重试");
             try {
-                if (!active.tryAcquire(waitMillis, TimeUnit.MILLISECONDS)) throw new ClientException("服务排队超时");
+                if (!active.tryAcquire(wait, TimeUnit.MILLISECONDS)) throw new ClientException("服务排队超时");
                 try { return action.get(); }
                 finally { active.release(); }
             } catch (InterruptedException e) {

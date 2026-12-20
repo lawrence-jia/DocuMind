@@ -8,6 +8,7 @@ import com.documind.rag.prompt.EvidenceBuilder;
 import com.documind.rag.prompt.EvidenceSnapshot;
 import com.documind.rag.prompt.RagCitation;
 import com.documind.rag.prompt.RagPromptBuilder;
+import com.documind.rag.retrieval.RagRetrievalService.Selection;
 import com.documind.rag.service.QueryRewriteService;
 import com.documind.rag.service.QueryRewriteService.QueryIntent;
 import com.documind.rag.service.QueryTermNormalizer;
@@ -60,11 +61,17 @@ public class RetrievalPipeline {
     public enum Quality { EMPTY, PARTIAL, SUFFICIENT, UNCHECKED }
     public record Result(EvidenceSnapshot snapshot, Quality quality, List<String> followUp) {}
 
+    private String normalize(String question) {
+        try { return terms.normalize(question); }
+        catch (RuntimeException unavailable) {
+            log.warn("Term normalization unavailable");
+            return question;
+        }
+    }
+
     public Plan plan(String question, List<ChatMessage> turns, boolean attachment, Control control) {
         control.check();
-        String normalized = question;
-        try { normalized = terms.normalize(question); }
-        catch (RuntimeException unavailable) { log.warn("Term normalization unavailable"); }
+        String normalized = normalize(question);
         String model = models.getChat().getDefaultModel();
         if (!config.isIntentRoutingEnabled()) {
             if (config.isQueryRewriteEnabled() && !turns.isEmpty()
@@ -107,7 +114,76 @@ public class RetrievalPipeline {
             return new Result(snapshot, quality, List.of());
         }
         var session = retrieval.open(control.cancelled(), kinds, options.draft(), diagnostics, asOf);
-        return new Run(plan, scope, topK, diagnostics, control, session, builder).execute();
+        return new Run(plan, scope, topK, diagnostics, control, session, builder, false).execute();
+    }
+
+    public record Round(Selection selection, EvidenceSnapshot snapshot, Quality quality) {}
+
+    /** One ranked lookup for an external planner. Never rewrites history, invokes MinimalAgent or generates text. */
+    public Optional<Round> lookup(List<String> ids, List<String> queries, OffsetDateTime asOf, EvidenceBuilder builder,
+                                  Selection prior, Map<String, String> excerpts, BooleanSupplier cancelled) {
+        return lookup(ids, queries, asOf, builder, prior, excerpts, cancelled, config.getTopK());
+    }
+
+    public Optional<Round> lookup(List<String> ids, List<String> queries, OffsetDateTime asOf, EvidenceBuilder builder,
+                                  Selection prior, Map<String, String> excerpts, BooleanSupplier cancelled, int requestedTopK) {
+        return lookup(ids, queries, asOf, builder, prior, excerpts, cancelled, requestedTopK, false);
+    }
+
+    public Optional<Round> lookup(List<String> ids, List<String> queries, OffsetDateTime asOf, EvidenceBuilder builder,
+                                  Selection prior, Map<String, String> excerpts, BooleanSupplier cancelled,
+                                  int requestedTopK, boolean semanticOnly) {
+        var control = new Control(cancelled, new AtomicReference<>());
+        control.check();
+        var scope = ids.stream().distinct().toList();
+        var diagnostics = RetrievalDiagnostics.online(false);
+        // Agent-side lookup uses the normal cross-encoder reranker and defers JEV
+        // sufficiency checks to the Agent hook. This avoids duplicate JEV pressure
+        // on the ReAct path while QUICK keeps its existing JEV policy.
+        var session = retrieval.open(cancelled, config.getFeedbackKinds(), null, diagnostics, asOf, false, semanticOnly);
+        var plan = Plan.fixed(builder.question(), queries.stream().map(this::normalize).distinct().toList());
+        int topK = Math.max(1, Math.min(requestedTopK, 100));
+        var run = new Run(plan, scope, topK, diagnostics, control, session, builder, false);
+        run.evidence = session.restore(scope, prior);
+        for (var item : run.evidence) {
+            String quote = excerpts.get(RagRetrievalService.identity(item));
+            if (quote != null) run.quotes.put(item, quote);
+        }
+        // A preview is not a scored round. Expand against the original question before filling individual gaps.
+        boolean expand = prior.scores().isEmpty() || run.evidence.isEmpty();
+        if (!run.search(expand ? Step.EXPAND : Step.SEARCH, plan.queries(), expand ? run.evidence : List.of()))
+            return Optional.empty();
+        return Optional.of(new Round(session.selection(run.evidence), run.snapshot, run.quality));
+    }
+
+    /**
+     * Fresh per-query ranked lookup for the Agent's monotonic evidence ledger.
+     * Ranks candidates purely against the focused sub-query without mixing or evicting earlier hops.
+     */
+    public Optional<List<RagEvidence.Vector>> searchFresh(List<String> ids, List<String> queries,
+                                                          OffsetDateTime asOf, BooleanSupplier cancelled,
+                                                          int requestedTopK, boolean semanticOnly) {
+        var control = new Control(cancelled, new AtomicReference<>());
+        control.check();
+        var scope = ids.stream().distinct().toList();
+        var normalized = queries.stream().map(this::normalize).filter(q -> !q.isBlank()).distinct().toList();
+        if (scope.isEmpty() || normalized.isEmpty()) return Optional.of(List.of());
+        var diagnostics = RetrievalDiagnostics.online(false);
+        var session = retrieval.open(cancelled, config.getFeedbackKinds(), null, diagnostics, asOf, true, semanticOnly);
+        int topK = Math.max(1, Math.min(requestedTopK, 50));
+        var targets = scope.stream().map(id -> new RagRetrievalService.Target(id, normalized, topK)).toList();
+        try {
+            var hits = session.search(targets, false, null, List.of());
+            return Optional.of(hits.stream()
+                    .filter(RagEvidence.Vector.class::isInstance)
+                    .map(RagEvidence.Vector.class::cast)
+                    .toList());
+        } catch (CancellationException cancelledCall) {
+            throw cancelledCall;
+        } catch (RuntimeException unavailable) {
+            log.warn("Agent fresh lookup failed ({})", unavailable.getClass().getSimpleName());
+            return Optional.empty();
+        }
     }
 
     private enum Step { STANDARD, QUICK, EXPAND, PLAN_SEARCH, SEARCH }
@@ -122,6 +198,7 @@ public class RetrievalPipeline {
         final Control control;
         final RagRetrievalService.Session session;
         final EvidenceBuilder builder;
+        final boolean skipJev;
         final Map<RagEvidence, String> quotes = new LinkedHashMap<>();
         final Map<String, Quality> assessments = new HashMap<>();
         final Set<String> seen = new HashSet<>();
@@ -258,6 +335,9 @@ public class RetrievalPipeline {
             updateSnapshot();
             if (snapshot.passages().isEmpty()) {
                 quality = Quality.EMPTY;
+            } else if (skipJev) {
+                diagnostics.assessment("RERANK");
+                quality = Quality.SUFFICIENT;
             } else if (quick && fast()) {
                 diagnostics.assessment("STATISTICAL");
                 quality = Quality.SUFFICIENT;
@@ -319,7 +399,8 @@ public class RetrievalPipeline {
                 || config.getGroundingMode() != RagChatProperties.GroundingMode.STRICT);
     }
 
-    private Quality judgeEvidence(String question, EvidenceSnapshot snapshot) {
+    public Quality judgeEvidence(String question, EvidenceSnapshot snapshot) {
+        if (snapshot.passages().isEmpty()) return Quality.EMPTY;
         Boolean enough = decide(JevTaskType.EVIDENCE_SUFFICIENCY, question, snapshot.contexts());
         return enough == null ? Quality.UNCHECKED : enough ? Quality.SUFFICIENT : Quality.PARTIAL;
     }

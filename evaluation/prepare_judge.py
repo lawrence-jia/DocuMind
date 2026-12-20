@@ -10,7 +10,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 DATA = HERE / "data/dm200"
 RAW = HERE / "results/dm200"
-RUNS = {"documind": "jev_quick_on_20261220_c8", "quick": "weknora_quick_answer", "smart": "weknora_smart_reasoning"}
+RUNS = {"documind": "agent_keel_jev_v6_merged_wb", "quick": "weknora_quick_answer", "smart": "weknora_smart_reasoning"}
 OUT = RAW / RUNS["documind"] / "judged"
 
 

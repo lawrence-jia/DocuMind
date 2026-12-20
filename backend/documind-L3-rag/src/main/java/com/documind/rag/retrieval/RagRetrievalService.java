@@ -110,14 +110,15 @@ public class RagRetrievalService {
             List<Kind> kinds,
             String draft,
             RetrievalDiagnostics diagnostics,
-            OffsetDateTime asOf, boolean quick) {
-        var channels = recall.fetch(scope, questions, recallTopK, q -> collectLexicalExpansions(scope, q), quick);
+            OffsetDateTime asOf, boolean quick, boolean semanticOnly) {
+        var channels = recall.fetch(scope, questions, recallTopK,
+                semanticOnly ? q -> Map.of() : q -> collectLexicalExpansions(scope, q), quick);
         if (diagnostics != null && recall.degraded()) diagnostics.degraded();
         var perQuery = new ArrayList<List<ScoredEvidence>>();
         for (int i = 0; i < questions.size(); i++) {
             checkCancelled(cancelled);
             perQuery.add(fuseQuery(scope, questions.get(i), recallTopK, cancelled, channels.get(i),
-                    kinds, draft, diagnostics, asOf, quick));
+                    kinds, draft, diagnostics, asOf, quick, semanticOnly));
         }
         return perQuery.size() == 1 ? perQuery.get(0) : interleaveUnique(perQuery, 600);
     }
@@ -163,7 +164,7 @@ public class RagRetrievalService {
     private List<ScoredEvidence> fuseQuery(
             KnowledgeBaseCatalog.Scope scope, String question, int recallTopK,
             BooleanSupplier cancelled, ParallelRecall.Channels channelsForQuery, List<Kind> kinds,
-            String draft, RetrievalDiagnostics diagnostics, OffsetDateTime asOf, boolean quick) {
+            String draft, RetrievalDiagnostics diagnostics, OffsetDateTime asOf, boolean quick, boolean semanticOnly) {
         var bestVector = new HashMap<String, KnowledgeVectorSearchService.Hit>();
         var bestKeyword = new HashMap<String, KnowledgeVectorSearchService.Hit>();
         var bestEntity = new HashMap<String, KnowledgeVectorSearchService.Hit>();
@@ -171,19 +172,21 @@ public class RagRetrievalService {
             if (hit.distance() != null && Double.isFinite(hit.distance()) && hit.distance() <= properties.getMaxDistance())
                 bestVector.merge(hit.chunkId(), hit, (a, b) -> a.distance() <= b.distance() ? a : b);
         }
-        for (var hit : channelsForQuery.keyword())
-            bestKeyword.merge(hit.chunkId(), hit, (a, b) -> score(a) >= score(b) ? a : b);
-        for (var hit : channelsForQuery.entity())
-            bestEntity.merge(hit.chunkId(), hit, (a, b) -> score(a) >= score(b) ? a : b);
+        if (!semanticOnly) {
+            for (var hit : channelsForQuery.keyword())
+                bestKeyword.merge(hit.chunkId(), hit, (a, b) -> score(a) >= score(b) ? a : b);
+            for (var hit : channelsForQuery.entity())
+                bestEntity.merge(hit.chunkId(), hit, (a, b) -> score(a) >= score(b) ? a : b);
 
-        if (!quick && scope.keywordEnabled() && properties.isQueryExpansionEnabled() && bestKeyword.size() < properties.getTopK()) {
-            int depth = Math.min(200, Math.max(recallTopK, properties.getTopK()) * 2);
-            var variants = new HashSet<String>();
-            for (String variant : WeKnoraQueryExpander.expand(question)) {
-                if (!variants.add(variant.toLowerCase(java.util.Locale.ROOT))) continue;
-                checkCancelled(cancelled);
-                var hits = limits.database.call(() -> search.searchKeywords(scope.collectionName(), variant, depth, asOf));
-                for (var hit : hits) bestKeyword.merge(hit.chunkId(), hit, (a, b) -> score(a) >= score(b) ? a : b);
+            if (!quick && scope.keywordEnabled() && properties.isQueryExpansionEnabled() && bestKeyword.size() < properties.getTopK()) {
+                int depth = Math.min(200, Math.max(recallTopK, properties.getTopK()) * 2);
+                var variants = new HashSet<String>();
+                for (String variant : WeKnoraQueryExpander.expand(question)) {
+                    if (!variants.add(variant.toLowerCase(java.util.Locale.ROOT))) continue;
+                    checkCancelled(cancelled);
+                    var hits = limits.database.call(() -> search.searchKeywords(scope.collectionName(), variant, depth, asOf));
+                    for (var hit : hits) bestKeyword.merge(hit.chunkId(), hit, (a, b) -> score(a) >= score(b) ? a : b);
+                }
             }
         }
 
@@ -288,7 +291,7 @@ public class RagRetrievalService {
             List<ScoredEvidence> previousEvidence,
             int resultLimit,
             BooleanSupplier cancelled) {
-        return scoreAndRank(questions, candidates, previousEvidence, resultLimit, cancelled, false);
+        return scoreAndRank(questions, candidates, previousEvidence, resultLimit, cancelled, false, false);
     }
 
     private Ranking scoreAndRank(
@@ -297,7 +300,7 @@ public class RagRetrievalService {
             List<ScoredEvidence> previousEvidence,
             int resultLimit,
             BooleanSupplier cancelled,
-            boolean excludePrior) {
+            boolean excludePrior, boolean skipJev) {
         checkCancelled(cancelled);
         if (candidates.isEmpty()) return new Ranking(List.of(), false);
         boolean isFollowUp = previousEvidence != null && !previousEvidence.isEmpty();
@@ -331,7 +334,7 @@ public class RagRetrievalService {
         List<ConfiguredReranker.Rank> order = List.of();
         boolean usedJev = false;
 
-        if (jevClient.isPresent() && jevClient.get().isEnabled()) {
+        if (!skipJev && jevClient.isPresent() && jevClient.get().isEnabled()) {
             try {
                 var jevCandidates =
                         pool.stream()
@@ -609,10 +612,36 @@ public class RagRetrievalService {
         return selected;
     }
 
+    /** A bounded dense + lexical pass. No expansion, reranking or follow-up. */
+    public List<RagEvidence> preview(List<String> kbIds, String query, int limit,
+                                     BooleanSupplier cancelled, OffsetDateTime asOf) {
+        int topK = Math.min(properties.getTopK(), limit);
+        var targets = kbIds.stream().map(id -> new Target(id, List.of(query), topK)).toList();
+        return open(cancelled, properties.getFeedbackKinds(), null, null, asOf)
+                .search(targets, true, null, List.of()).stream().limit(topK).toList();
+    }
+
     Session open(BooleanSupplier cancelled, List<Kind> kinds, String draft,
                  RetrievalDiagnostics diagnostics, OffsetDateTime evaluationAsOf) {
-        return new Session(cancelled, kinds, draft, diagnostics,
+        return open(cancelled, kinds, draft, diagnostics, evaluationAsOf, false);
+    }
+
+    Session open(BooleanSupplier cancelled, List<Kind> kinds, String draft,
+                 RetrievalDiagnostics diagnostics, OffsetDateTime evaluationAsOf, boolean skipJev) {
+        return open(cancelled, kinds, draft, diagnostics, evaluationAsOf, skipJev, false);
+    }
+
+    Session open(BooleanSupplier cancelled, List<Kind> kinds, String draft,
+                 RetrievalDiagnostics diagnostics, OffsetDateTime evaluationAsOf, boolean skipJev, boolean semanticOnly) {
+        return new Session(cancelled, kinds, draft, diagnostics, skipJev, semanticOnly,
                 evaluationAsOf == null ? OffsetDateTime.now(ZoneOffset.UTC) : evaluationAsOf);
+    }
+
+    /** Only the selected slots cross requests. Embeddings, database handles and recall caches stay local. */
+    public record Selection(List<RagEvidence.Vector> hits, Map<String, Double> scores, List<String> bridges) {
+        public static Selection unranked(List<RagEvidence.Vector> hits) {
+            return new Selection(List.copyOf(hits), Map.of(), List.of());
+        }
     }
 
     /** One question owns its scope snapshot, query vectors and scores. Never stored in the singleton. */
@@ -621,6 +650,8 @@ public class RagRetrievalService {
         final List<Kind> kinds;
         final String draft;
         final RetrievalDiagnostics diagnostics;
+        final boolean skipJev;
+        final boolean semanticOnly;
         final OffsetDateTime asOf;
         final ParallelRecall recall;
         final Map<String, KnowledgeBaseCatalog.Scope> scopes = new LinkedHashMap<>();
@@ -629,13 +660,42 @@ public class RagRetrievalService {
         private List<RagEvidence> prior = List.of();
 
         Session(BooleanSupplier cancelled, List<Kind> kinds, String draft,
-                RetrievalDiagnostics diagnostics, OffsetDateTime asOf) {
+                RetrievalDiagnostics diagnostics, boolean skipJev, boolean semanticOnly, OffsetDateTime asOf) {
             this.cancelled = cancelled;
             this.kinds = kinds;
             this.draft = draft;
             this.diagnostics = diagnostics;
+            this.skipJev = skipJev;
+            this.semanticOnly = semanticOnly;
             this.asOf = asOf;
             this.recall = new ParallelRecall(embeddings, search, limits, recallExecutor, cancelled, asOf);
+        }
+
+        Selection selection(List<RagEvidence> items) {
+            var selected = new LinkedHashMap<String, Double>();
+            for (var item : items) {
+                String id = identity(item);
+                selected.put(id, scores.get(id).score());
+            }
+            return new Selection(items.stream().map(RagEvidence.Vector.class::cast).toList(),
+                    selected, bridges.stream().filter(selected::containsKey).toList());
+        }
+
+        // A previous rank is context for the next query, never a score on the new candidates.
+        List<RagEvidence> restore(List<String> allowed, Selection previous) {
+            if (previous.hits().isEmpty()) return List.of();
+            checkCancelled(cancelled);
+            if (allowed.isEmpty() || allowed.size() > 6) throw new ClientException("检索范围不合法");
+            for (String id : allowed) scopes.computeIfAbsent(id, catalog::requireReady);
+            for (var item : previous.hits()) {
+                if (!scopes.containsKey(item.kbId())) throw new ClientException("证据不在本轮知识库范围内");
+                String id = identity(item);
+                scores.put(id, new ScoredEvidence(item, previous.scores().getOrDefault(id, 0d), 0));
+            }
+            var valid = current(List.copyOf(previous.hits()));
+            var ids = valid.stream().map(RagRetrievalService::identity).toList();
+            previous.bridges().stream().filter(ids::contains).forEach(bridges::add);
+            return valid;
         }
 
         List<RagEvidence> search(List<Target> targets, boolean quick, String gapContext, List<RagEvidence> evidence) {
@@ -674,7 +734,21 @@ public class RagRetrievalService {
         }
     }
 
-    static String identity(RagEvidence item) {
+    /** Validate previously selected hits again when a later tool runs on another instance. */
+    public List<RagEvidence> revalidate(List<String> allowed, List<? extends RagEvidence> evidence,
+                                        OffsetDateTime asOf, BooleanSupplier cancelled) {
+        var scopes = new LinkedHashMap<String, KnowledgeBaseCatalog.Scope>();
+        var ranked = new ArrayList<ScoredEvidence>();
+        for (var item : evidence) {
+            checkCancelled(cancelled);
+            if (!allowed.contains(item.kbId())) throw new ClientException("证据不在本轮知识库范围内");
+            scopes.computeIfAbsent(item.kbId(), catalog::requireReady);
+            ranked.add(new ScoredEvidence(item, 0, 0));
+        }
+        return retainCurrent(scopes, ranked, null, asOf, cancelled).stream().map(ScoredEvidence::evidence).toList();
+    }
+
+    public static String identity(RagEvidence item) {
         return slot(((RagEvidence.Vector) item).hit());
     }
 
@@ -703,7 +777,7 @@ public class RagRetrievalService {
                             session.recall,
                             session.kinds,
                             session.draft,
-                            diagnostics, asOf, quick);
+                            diagnostics, asOf, quick, session.semanticOnly);
             if (targets.size() == 1) {
                 singleKbResult = perKb;
             } else {
@@ -712,7 +786,10 @@ public class RagRetrievalService {
         }
         var questionList = List.copyOf(questions);
         var rankQuestions = new ArrayList<String>(questionList.size() + 1);
-        if (gapContext != null && !gapContext.isBlank() && jevClient.isPresent() && jevClient.get().isEnabled()) {
+        // Only prepend gapContext (the original multi-hop question) when JEV contextual scoring is active.
+        // Cross-encoder rerankers degrade sharply when a 4-hop question is prepended to a focused entity lookup.
+        if (gapContext != null && !gapContext.isBlank() && !session.skipJev
+                && jevClient.isPresent() && jevClient.get().isEnabled()) {
             rankQuestions.add(gapContext.strip());
         }
         rankQuestions.addAll(questionList);
@@ -724,7 +801,7 @@ public class RagRetrievalService {
             fused = expandCandidatesBeforeRerank(scopes, questionList, fused, cancelled, asOf);
         }
         var initialRanking = quick ? new Ranking(fused.stream().limit(resultLimit).toList(), false)
-                : scoreAndRank(rankQuestions, fused, priorScored, resultLimit, cancelled, !priorScored.isEmpty());
+                : scoreAndRank(rankQuestions, fused, priorScored, resultLimit, cancelled, !priorScored.isEmpty(), session.skipJev);
         boolean skipInternalMultihop = quick || gapContext != null
                 || shouldSkipMultihop(questionList, initialRanking);
         var scored =
@@ -977,7 +1054,7 @@ public class RagRetrievalService {
                             List.copyOf(poolMap.values()),
                             contextEvidence,
                             resultLimit,
-                            cancelled);
+                            cancelled, false, false);
             if (!nextRanking.items().isEmpty()) {
                 scored = nextRanking.items();
             }

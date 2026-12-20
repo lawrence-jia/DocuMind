@@ -75,7 +75,8 @@ final class SettingCatalog {
         section = "模型";
         var jev = binder.bindOrCreate("rag.jev", JevProperties.class);
         group("JEV 证据判定", "rag.jev", jev,
-                "enabled=启用JEV model=模型名称 protocol=请求协议 reasoningEffort=推理强度 " +
+                "enabled=启用JEV agentRoutingEnabled=智能推理JEV决策路由 " +
+                "model=模型名称 protocol=请求协议 reasoningEffort=推理强度 " +
                 "url=服务地址 apiKey=API密钥 timeoutSeconds=请求超时（秒）:5:3600 batchSize=单批条数:1:50 " +
                 "quickAnswerMinConfidence=快速直答置信度:0.5:1");
         group("JEV 合批", "rag.jev", jev,

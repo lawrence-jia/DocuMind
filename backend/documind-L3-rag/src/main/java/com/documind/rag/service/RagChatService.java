@@ -29,6 +29,7 @@ import java.util.concurrent.atomic.*;
 @Service
 @Slf4j
 public class RagChatService {
+    private final AgentChat agent;
     private final ChatTaskCluster cluster;
     private final RetrievalPipeline pipeline;
     private final ResourceLimiter limits;
@@ -51,7 +52,7 @@ public class RagChatService {
     private final ConversationSummaryDispatcher summaryDispatcher;
     private final JevQuickAnswerService quickAnswers;
 
-    /** Spring entry point. The bounded JEV path is optional at runtime and falls back to ChatClient. */
+    /** Spring entry point. Both the optional Keel Agent and JEV quick-answer path are injected here. */
     @Autowired
     public RagChatService(ChatTaskService tasks, RetrievalPipeline pipeline, RagPromptBuilder prompts,
                           RagHistoryStore history, ChatClient client, AiModelProperties models, RagChatProperties properties,
@@ -60,12 +61,24 @@ public class RagChatService {
                           @Qualifier("ragChatDeadlines") ScheduledExecutorService deadlines,
                           ChatAttachmentService attachments, RagTraceRecorder traceRecorder,
                           ConversationSummaryDispatcher summaryDispatcher, ResourceLimiter limits,
-                          Optional<ChatTaskCluster> cluster, JevQuickAnswerService quickAnswers) {
+                          Optional<ChatTaskCluster> cluster, Optional<AgentChat> agent,
+                          JevQuickAnswerService quickAnswers) {
         this(tasks, pipeline, prompts, history, client, models, properties, executor, sseExecutor, deadlines,
-                attachments, traceRecorder, summaryDispatcher, limits, cluster, quickAnswers, true);
+                attachments, traceRecorder, summaryDispatcher, limits, cluster, agent, quickAnswers, true);
     }
 
-    /** Compatibility constructor for focused tests and callers that do not install the JEV path. */
+    /** Compatibility constructor for tests wiring an optional Agent without JevQuickAnswerService. */
+    public RagChatService(ChatTaskService tasks, RetrievalPipeline pipeline, RagPromptBuilder prompts,
+                          RagHistoryStore history, ChatClient client, AiModelProperties models, RagChatProperties properties,
+                          Executor executor, Executor sseExecutor, ScheduledExecutorService deadlines,
+                          ChatAttachmentService attachments, RagTraceRecorder traceRecorder,
+                          ConversationSummaryDispatcher summaryDispatcher, ResourceLimiter limits,
+                          Optional<ChatTaskCluster> cluster, Optional<AgentChat> agent) {
+        this(tasks, pipeline, prompts, history, client, models, properties, executor, sseExecutor, deadlines,
+                attachments, traceRecorder, summaryDispatcher, limits, cluster, agent, null, false);
+    }
+
+    /** Compatibility constructor for focused tests without Agent or JEV quick-answer path. */
     public RagChatService(ChatTaskService tasks, RetrievalPipeline pipeline, RagPromptBuilder prompts,
                           RagHistoryStore history, ChatClient client, AiModelProperties models, RagChatProperties properties,
                           Executor executor, Executor sseExecutor, ScheduledExecutorService deadlines,
@@ -73,7 +86,7 @@ public class RagChatService {
                           ConversationSummaryDispatcher summaryDispatcher, ResourceLimiter limits,
                           Optional<ChatTaskCluster> cluster) {
         this(tasks, pipeline, prompts, history, client, models, properties, executor, sseExecutor, deadlines,
-                attachments, traceRecorder, summaryDispatcher, limits, cluster, null, false);
+                attachments, traceRecorder, summaryDispatcher, limits, cluster, Optional.empty(), null, false);
     }
 
     private RagChatService(ChatTaskService tasks, RetrievalPipeline pipeline, RagPromptBuilder prompts,
@@ -81,8 +94,9 @@ public class RagChatService {
                            Executor executor, Executor sseExecutor, ScheduledExecutorService deadlines,
                            ChatAttachmentService attachments, RagTraceRecorder traceRecorder,
                            ConversationSummaryDispatcher summaryDispatcher, ResourceLimiter limits,
-                           Optional<ChatTaskCluster> cluster, JevQuickAnswerService quickAnswers,
-                           boolean springManaged) {
+                           Optional<ChatTaskCluster> cluster, Optional<AgentChat> agent,
+                           JevQuickAnswerService quickAnswers, boolean springManaged) {
+        this.agent = agent.orElse(null);
         this.cluster = cluster.orElse(null);
         this.tasks = tasks;
         this.pipeline = pipeline;
@@ -102,7 +116,18 @@ public class RagChatService {
         slots = new Semaphore(properties.getMaxConcurrentTasks() + properties.getMaxQueuedTasks());
     }
 
+    public boolean agentEnabled() { return agent != null; }
+
     public Start start(String userId, RagChatRequest request) {
+        if (request.agent()) {
+            if (!agentEnabled()) {
+                var existing = tasks.existing(userId, request);
+                if (existing != null) return new Start(existing, null);
+                throw new ClientException("智能推理未接入，请切换至快速问答");
+            }
+            if (request.kbIds().isEmpty() || Boolean.TRUE.equals(request.directChat()))
+                throw new ClientException("智能推理需要选择知识库");
+        }
         if (closed.get()) throw new ClientException("服务正在关闭，请稍后重试");
         if (!slots.tryAcquire()) {
             var existing = tasks.existing(userId, request);
@@ -273,6 +298,7 @@ public class RagChatService {
         final long deadlineMillis;
         final AtomicBoolean ended = new AtomicBoolean();
         final AtomicReference<Ending> requested = new AtomicReference<>();
+        volatile AgentChat.Call agentCall;
         final AtomicReference<ChatClient.Call> modelCall = new AtomicReference<>();
         final Object stateLock = new Object();
         final StringBuilder answer = new StringBuilder();
@@ -552,6 +578,10 @@ public class RagChatService {
         void execute() {
             if (ended.get()) return;
             try {
+                if (request.agent()) {
+                    answerWithAgent();
+                    return;
+                }
                 // 【业务节点 1: 会话历史加载与多轮摘要压缩】
                 // 读取近期对话历史，若超出 Token 预算则异步/增量触发摘要压缩
                 phase = "history";
@@ -690,13 +720,42 @@ public class RagChatService {
                 var ending = requested.get();
                 if (ending == null) {
                     log.warn("RAG task {} failed at {} ({})", registration.taskId(), phase, failure.getClass().getSimpleName());
-                    String message = "model".equals(phase)
+                    String message = "agent".equals(phase) ? "智能推理失败，请稍后重试或切换至快速问答"
+                            : "model".equals(phase)
                             ? "模型调用失败，请检查 API 地址、密钥、模型名或稍后重试"
                             : "知识库检索或证据准备失败，请检查知识库与向量模型";
                     ending = new Ending("FAILED", ChatTaskService.Failure.GENERATION_FAILED, message);
                 }
                 requestEnd(ending);
             }
+        }
+
+        private void answerWithAgent() {
+            phase = "agent";
+            progress("plan");
+            trace.startStage("AGENT", "智能推理", "AgentChat", "execute", Map.of("kbIds", request.kbIds()));
+            var context = attachments.context(userId, registration.conversationId(), registration.userMessageId());
+            var call = agent.open(new AgentChat.Turn(registration.taskId(), registration.conversationId(), userId,
+                    request.question(), request.kbIds(), context, deadlineMillis));
+            agentCall = call;
+            if (ended.get() || requested.get() != null) {
+                call.cancel();
+                return;
+            }
+            var reply = call.execute(this::progress);
+            if (ended.get() || requested.get() != null) return;
+            sources = reply.sources();
+            var detail = new LinkedHashMap<String, Object>();
+            detail.put("runs", List.of(reply.runId()));
+            detail.put("tools", reply.tools());
+            if (reply.jev() != null) detail.put("jev", reply.jev());
+            detail.put("snapshotId", reply.snapshotId());
+            detail.put("citationCount", sources.size());
+            if (properties.isRetrievalDiagnosticsEnabled()) detail.put("sent", sources);
+            trace.completeStage(detail);
+            progress("answer");
+            delta(reply.answer());
+            succeed();
         }
 
         private void answerDirect(String system, String summary, List<ChatMessage> historyMessages) {
@@ -779,6 +838,8 @@ public class RagChatService {
 
         void requestEnd(Ending ending) {
             requested.compareAndSet(null, ending);
+            var activeAgent = agentCall;
+            if (activeAgent != null) activeAgent.cancel();
             var call = modelCall.get();
             if (call != null) call.cancel();
             finish(requested.get());
@@ -830,7 +891,7 @@ public class RagChatService {
                 }
                 if (oldGrace != null) oldGrace.cancel(false);
                 scheduleFlush();
-                if ("SUCCESS".equals(status)) {
+                if (!request.agent() && "SUCCESS".equals(status)) {
                     summaryDispatcher.dispatchPostTurn(userId, registration.conversationId(), registration.taskId());
                 }
             } finally {

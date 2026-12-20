@@ -15,23 +15,23 @@ from measure_dm200 import WIDTH
 NAMES = {"documind": "DocuMind", "quick": "WeKnora 快速", "smart": "WeKnora 智能"}
 
 
-def unique(name):
-    data = list(lines(OUT / f"{name}.jsonl"))
+def unique(name, out=OUT):
+    data = list(lines(out / f"{name}.jsonl"))
     lookup = {key(row): row for row in data}
     require(len(data) == len(lookup), f"Duplicate rows in {name}")
     return lookup
 
 
-def load():
-    cfg = json.loads((OUT / "rubric.json").read_text())
-    manifest = json.loads((OUT / "manifest.json").read_text())
-    require(cfg["inputs"] == manifest["cases_sha256"] == digest(OUT / "cases.jsonl"), "Inputs changed")
+def load(out=OUT, expected=600):
+    cfg = json.loads((out / "rubric.json").read_text())
+    manifest = json.loads((out / "manifest.json").read_text())
+    require(cfg["inputs"] == manifest["cases_sha256"] == digest(out / "cases.jsonl"), "Inputs changed")
     require(cfg["params"] == PARAMS and cfg["prompt"] == PROMPT, "Rubric changed")
-    cases, ret, grades = (unique(x) for x in ("cases", "retrieval", "grades"))
-    require(len(cases) == 600 and cases.keys() == ret.keys() == grades.keys(),
-            f"Incomplete comparison: {len(grades)}/600 results, missing {sorted(cases.keys()-grades.keys())[:8]}")
-    previous = OUT / "minimax/grades.jsonl"
-    original = unique("minimax/grades") if previous.exists() else {}
+    cases, ret, grades = (unique(x, out) for x in ("cases", "retrieval", "grades"))
+    require(len(cases) == expected and cases.keys() == ret.keys() == grades.keys(),
+            f"Incomplete comparison: {len(grades)}/{expected} results, missing {sorted(cases.keys()-grades.keys())[:8]}")
+    previous = out / "minimax/grades.jsonl"
+    original = unique("minimax/grades", out) if previous.exists() else {}
     if original:
         prior = json.loads((previous.parent / "rubric.json").read_text())
         require(prior["inputs"] == cfg["inputs"] and prior["prompt"] == cfg["prompt"], "Different judge criteria")
@@ -118,6 +118,10 @@ def followup(rows):
     def change(a, b):
         return [r["qid"] for r in valid if (r["trace"]["before"] == r["gold"]) == a
                 and (r["trace"]["after"] == r["gold"]) == b]
+    if not valid:
+        return dict(fired=len(fired), answerable=sum(bool(r["gold"]) for r in fired), valid=0,
+                    before=0, after=0, gained=[], lost=[], dropped_pid=[],
+                    stops=dict(Counter(r["trace"]["stop"] for r in dm)))
     return dict(fired=len(fired), answerable=sum(bool(r["gold"]) for r in fired), valid=len(valid),
                 before=mean(len(r["trace"]["before"]) / len(r["gold"]) for r in valid),
                 after=mean(len(r["trace"]["after"]) / len(r["gold"]) for r in valid),
@@ -132,6 +136,8 @@ def save_csv(path, rows):
             "grounded", "reason", "ids", "recall5", "complete5", "mrr5", "coverage", "gold", "top5",
             "covered", "observed_only", "restored", "restored_cited", "blocks", "chars",
             "first_s", "total_s", "question", "reference", "answer"]
+    if rows and "cited" in rows[0]:
+        cols.append("cited")
     writer = csv.DictWriter(stream, fieldnames=cols)
     writer.writeheader()
     for r in rows:
@@ -159,16 +165,20 @@ def judge_mix(rows):
     return dict(same_judge_qids=sorted(same), mix=detail)
 
 
-def review_page(rows):
-    cases = unique("cases")
+def review_page(rows, out=OUT, names=NAMES):
+    cases = unique("cases", out)
     index = {}
     for r in rows:
         q = index.setdefault(r["qid"], {k: r[k] for k in ("question", "reference", "source", "kind", "group")})
-        blocks = cases[key(r)]["evidence"]
+        case = cases[key(r)]
+        blocks = case["evidence"]
         part = {k: r[k] for k in ("correct", "support", "grounded", "mode", "bad_citation",
                                    "answer", "reason", "total_s", "blocks")}
-        part.update(name=NAMES[r["system"]], judge=r["judge"].split("/")[-1],
-                    refs=[dict(index=i, **blocks[i-1]) for i in dict.fromkeys(r["ids"])])
+        indices = range(1, len(blocks) + 1) if "refs" in case else dict.fromkeys(r["ids"])
+        part.update(name=names[r["system"]], judge=r["judge"].split("/")[-1],
+                    refs=[{**blocks[i-1], "index": i} for i in indices])
+        if "refs" in case:
+            part.update(citations=case["refs"], assessed=r["ids"])
         q.setdefault("rows", []).append(part)
     content = json.dumps(index, ensure_ascii=False).replace("<", "\\u003c")
     return (HERE / "review_template.html").read_text().replace("__DATA__", content)

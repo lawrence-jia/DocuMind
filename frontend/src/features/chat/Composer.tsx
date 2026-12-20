@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react'
-import { Paperclip, ArrowUp, Square, Library, ChevronDown, X } from 'lucide-react'
-import type { Attachment, Draft, Scope } from '../../api/types'
+import { Paperclip, ArrowUp, Square, Library, ChevronDown, X, Zap, Waypoints } from 'lucide-react'
+import type { AnswerMode, Attachment, Draft, Scope } from '../../api/types'
 import { api, enc, message, useData } from '../../api/http'
 import { State, Dialog, ErrorText } from '../../ui/Common'
 import { problem } from './request'
@@ -22,6 +22,7 @@ interface Props {
 }
 export default function Composer({ draft, edit, busy, stop, submit }: Props) {
   const q = useData<Scope[]>('/rag/knowledge-bases'),
+    modes = useData<AnswerMode[]>('/rag/v3/modes'),
     [select, show] = useState(false),
     [filter, find] = useState(''),
     [file, preview] = useState<Attachment>(),
@@ -31,6 +32,12 @@ export default function Composer({ draft, edit, busy, stop, submit }: Props) {
     input = useRef<HTMLTextAreaElement>(null),
     composing = useRef(false)
   const { ids, question, direct, attachments } = draft
+  const agent = draft.mode === 'AGENT'
+  const enabled = modes.data?.includes('AGENT')
+  function choose(mode: AnswerMode) {
+    edit({ ...draft, mode, direct: mode === 'QUICK' && direct })
+    input.current?.focus()
+  }
   async function upload(files: File[]) {
     if (!files.length) return
     if (files.length + attachments.length > 5) {
@@ -69,11 +76,36 @@ export default function Composer({ draft, edit, busy, stop, submit }: Props) {
   }
   const scopes = q.data?.filter((k) => k.name.toLowerCase().includes(filter.trim().toLowerCase()))
   const missing = ids.some((id) => q.data && !q.data.some((x) => x.id === id))
-  const issue = missing ? '知识库已不可用，请重新选择资料' : problem(draft),
+  const issue =
+      agent && !enabled
+        ? '智能推理暂不可用，请切换至快速问答'
+        : missing
+          ? '知识库已不可用，请重新选择资料'
+          : problem(draft),
     locked = busy || uploading
+  function hint() {
+    if (uploading) return '附件上传中…'
+    if ((question && issue) || (agent && !enabled)) return issue
+    if (agent) return ids.length ? '按需补查资料，核对来源后回答' : '请选择知识库，可同时添加附件'
+    return direct ? '直接对话不检索资料 · Enter 发送' : 'Enter 发送 · Shift + Enter 换行'
+  }
   return (
     <div className="compose">
       <div className="paper">
+        {(enabled || agent) && (
+          <div className="answer-mode" role="group" aria-label="问答模式">
+            <button aria-pressed={!agent} disabled={locked} onClick={() => choose('QUICK')}>
+              <Zap /> 快速问答
+            </button>
+            <button
+              aria-pressed={agent}
+              disabled={locked || !enabled}
+              onClick={() => choose('AGENT')}
+            >
+              <Waypoints /> 智能推理
+            </button>
+          </div>
+        )}
         {attachments.length > 0 && (
           <div className="row">
             {attachments.map((a) => (
@@ -97,7 +129,13 @@ export default function Composer({ draft, edit, busy, stop, submit }: Props) {
           aria-label="问题"
           ref={input}
           rows={2}
-          placeholder={direct ? '输入问题…' : '输入问题，或添加附件进行提问…'}
+          placeholder={
+            agent
+              ? '例如，对比两份文档中不同的生效条件…'
+              : direct
+                ? '输入问题…'
+                : '输入问题，或添加附件进行提问…'
+          }
           value={question}
           disabled={locked}
           onChange={(e) => edit({ ...draft, question: e.target.value })}
@@ -138,7 +176,7 @@ export default function Composer({ draft, edit, busy, stop, submit }: Props) {
             </span>
             <ChevronDown />
           </button>
-          {!ids.length && !attachments.length && (
+          {!agent && !ids.length && !attachments.length && (
             <button
               className="direct"
               aria-pressed={direct}
@@ -172,7 +210,13 @@ export default function Composer({ draft, edit, busy, stop, submit }: Props) {
             <Paperclip />
           </button>
           {busy ? (
-            <button className="send" aria-label="停止" title="停止生成" disabled={!stop} onClick={stop}>
+            <button
+              className="send"
+              aria-label="停止"
+              title="停止生成"
+              disabled={!stop}
+              onClick={stop}
+            >
               <Square />
             </button>
           ) : (
@@ -189,19 +233,15 @@ export default function Composer({ draft, edit, busy, stop, submit }: Props) {
         </div>
       </div>
       <ErrorText value={error} />
-      <small>
-        {uploading
-          ? '附件上传中…'
-          : question && issue
-            ? issue
-            : direct
-              ? '直接对话不检索资料 · Enter 发送'
-              : 'Enter 发送 · Shift + Enter 换行'}
-      </small>
+      <small>{hint()}</small>
       {file && <Extraction file={file} close={() => preview(undefined)} />}
       {select && (
         <Dialog title="本轮资料" close={() => show(false)}>
-          <p>最多选择 6 个知识库，也可仅使用附件。</p>
+          <p>
+            {agent
+              ? '选择 1 至 6 个知识库，推理仅在选定范围内检索。'
+              : '最多选择 6 个知识库，也可仅使用附件。'}
+          </p>
           <State q={q} />
           {q.data && q.data.length > 6 && (
             <input
@@ -237,16 +277,24 @@ export default function Composer({ draft, edit, busy, stop, submit }: Props) {
               {k.name}
             </label>
           ))}
-          {q.data && !q.data.length && <p>暂无可访问的知识库，可添加附件或直接对话。</p>}
-          <label className="check">
-            <input
-              type="checkbox"
-              disabled={!!attachments.length}
-              checked={direct}
-              onChange={() => edit({ ...draft, ids: [], direct: !direct })}
-            />
-            直接对话，不检索资料
-          </label>
+          {q.data && !q.data.length && (
+            <p>
+              {agent
+                ? '暂无可用知识库，请切换至快速问答。'
+                : '暂无可访问的知识库，可添加附件或直接对话。'}
+            </p>
+          )}
+          {!agent && (
+            <label className="check">
+              <input
+                type="checkbox"
+                disabled={!!attachments.length}
+                checked={direct}
+                onChange={() => edit({ ...draft, ids: [], direct: !direct })}
+              />
+              直接对话，不检索资料
+            </label>
+          )}
           <div className="row end">
             <button
               className="primary"

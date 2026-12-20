@@ -21,15 +21,18 @@ ROOT = Path(__file__).resolve().parents[1]
 API = '/api/documind'
 JAR = ROOT / 'backend/documind-L4-app/target/documind-L4-app-0.0.1-SNAPSHOT.jar'
 QUESTION = 'latency'
-SEED = """
+
+
+def seed(suffix="", latency=200):
+    return f"""
 INSERT INTO t_knowledge_base(id,name,embedding_model,collection_name,created_by,vector_enabled,keyword_enabled,init_status)
-VALUES ('kb','Cluster test','bge-m3-1024','test_collection','tester',true,true,'ready');
+VALUES ('kb{suffix}','Cluster test{suffix}','bge-m3-1024','test_collection{suffix}','tester',true,true,'ready');
 INSERT INTO t_knowledge_document(id,kb_id,doc_name,file_url,file_type,created_by,enabled,chunk_version,published_parse_version)
-VALUES ('doc','kb','Manual','1','txt','tester',1,1,1);
+VALUES ('doc{suffix}','kb{suffix}','Manual{suffix}','1','txt','tester',1,1,1);
 INSERT INTO t_knowledge_chunk(id,kb_id,doc_id,chunk_index,content,created_by,start_offset,end_offset,parse_version)
-VALUES ('source','kb','doc',0,'latency objective is 200 ms','tester',0,27,1);
+VALUES ('source{suffix}','kb{suffix}','doc{suffix}',0,'latency objective is {latency} ms','tester',0,27,1);
 INSERT INTO t_knowledge_vector(id,collection_name,content,metadata,embedding)
-SELECT id,'test_collection',content,'{"doc_id":"doc"}',('[1'||repeat(',0',1023)||']')::vector FROM t_knowledge_chunk;
+SELECT id,'test_collection{suffix}',content,'{{"doc_id":"doc{suffix}"}}',('[1'||repeat(',0',1023)||']')::vector FROM t_knowledge_chunk WHERE id='source{suffix}';
 """
 
 
@@ -59,6 +62,25 @@ class Model(http.server.BaseHTTPRequestHandler):
 
     def do_POST(self):
         body = self.rfile.read(int(self.headers['Content-Length']))
+        if self.path in ('/keel', '/v1/systemone'):
+            from keel_agent_check import jev_reply, model_reply
+            if self.path == '/v1/systemone':
+                result = jev_reply(json.loads(body))
+            else:
+                request = json.loads(body)
+                assert request["max_tokens"] == 16384
+                message = model_reply(request)
+                if message is None:  # The active model call was cancelled by the stop test.
+                    self.close_connection = True
+                    return
+                result = {'choices': [{'message': message}]}
+            payload = json.dumps(result).encode()
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/json')
+            self.send_header('Content-Length', str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+            return
         if self.path in ('/v1/embeddings', '/v1/rerank'):
             request = json.loads(body)
             if not self.headers.get('Authorization', '').startswith('Bearer '):
@@ -88,14 +110,24 @@ class Model(http.server.BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(payload)
             return
+        final = request.get('reasoning_effort') == 'none' and request.get('stream')
+        if final:
+            assert self.path == '/v1/chat/completions' and not request.get('tools')
+            assert request['max_tokens'] == 16384
+            assert [m['role'] for m in request['messages']] == ['system', 'user']
+            assert '200 ms' in request['messages'][-1]['content']
         action = None
         with Model.lock:
             if b'keep_evidence_ids' in body:
                 Model.plans += 1
-                step = len(request['messages']) // 2
-                action = {1: {'action': 'search', 'queries': ['budget']},
-                          2: {'action': 'read', 'handles': ['chunk://1']}}.get(
-                              step, {'action': 'finish', 'selected_handles': ['chunk://1']})
+                # The planner sends a fresh snapshot on each step, never an accumulated transcript.
+                state = json.loads(request['messages'][-1]['content'])
+                if 'budget' not in state['tried']:
+                    action = {'action': 'search', 'queries': ['budget']}
+                elif not state['already_read']:
+                    action = {'action': 'read', 'handles': ['chunk://1']}
+                else:
+                    action = {'action': 'finish', 'selected_handles': ['chunk://1']}
             else:
                 Model.calls += 1
         self.send_response(200)
@@ -105,7 +137,11 @@ class Model(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         count = 600 if b'stall' in body else 40 if b'slow' in body else 6
         try:
-            if action and b'agent-cancel' in body:
+            if final:
+                delta = {'index': 0, 'delta': {'content': '200 ms [来源1]'}}
+                self.wfile.write(('data: ' + json.dumps({'choices': [delta]}) + '\n\n').encode())
+                count = 0
+            elif action and b'agent-cancel' in body:
                 Model.planning.set()
                 count = 600
             elif action:
@@ -401,6 +437,7 @@ def main():
         raise RuntimeError('Verification requires Python assertions')
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--levels', default='1,5,10,20,50,100')
+    parser.add_argument('--keel-jar', type=Path, help='Exercise the optional Keel module with an isolated server')
     args = parser.parse_args()
     levels = [int(n) for n in args.levels.split(',')]
     if not JAR.is_file() or not all(1 <= n <= 200 for n in levels):
@@ -429,7 +466,9 @@ def main():
         values = ['DB_PASSWORD', 'REDIS_PASSWORD', 'RUSTFS_SECRET_KEY', 'APP_ADMIN_PASSWORD',
                   'SILICONFLOW_API_KEY', 'DOCREADER_API_KEY', 'CHAT_API_KEY']
         (deploy / '.env').write_text('RUSTFS_ACCESS_KEY=cluster-test\n' + ''.join(f'{k}={password}\n' for k in values))
+        # Never import local model credentials or send test fixtures to a configured provider.
         config = (ROOT / 'deploy/application.yml').read_text()
+        config = '\n'.join(line for line in config.splitlines() if '.config/documind/jev.properties' not in line) + '\n'
         config = config.replace('5433/documind_bench1000', db_port + '/postgres').replace('port: 6380', 'port: ' + redis)
         config = config.replace('127.0.0.1:9010', '127.0.0.1:' + store).replace('bench1000', 'chat-verification')
         config = config.replace('https://api.siliconflow.cn/v1', f'http://127.0.0.1:{model.server_port}/v1')
@@ -445,8 +484,14 @@ def main():
             return docker('exec', '-i', pg, 'psql', '-XAtq', '-v', 'ON_ERROR_STOP=1', '-U', 'postgres', sql=query)
 
         try:
+            if args.keel_jar:
+                import sys
+                from keel_agent_check import verify
+                verify(sys.modules[__name__], stack, work, args.keel_jar.resolve(), pg, db_port, password,
+                       settings, sql, model.server_port)
+                return
             a, owner = launch(stack, work, 'owner', settings)
-            sql(SEED)
+            sql(seed())
             b, _ = launch(stack, work, 'peer', settings)
             token = api(a, '/auth/login', body={'username': 'admin', 'password': password})['token']
             exercise(a, b, token, sql, owner.kill, levels)
