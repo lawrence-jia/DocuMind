@@ -6,7 +6,6 @@ import com.documind.rag.config.RagChatProperties;
 import com.documind.rag.prompt.RagPromptBuilder;
 import com.documind.rag.retrieval.RagEvidence;
 import com.documind.rag.retrieval.RagRetrievalService.Selection;
-import com.documind.rag.retrieval.RetrievalPipeline.Round;
 import com.documind.rag.retrieval.RetrievalPipeline.Quality;
 import com.documind.rag.retrieval.RagRetrievalService;
 import com.documind.rag.retrieval.RetrievalPipeline;
@@ -14,7 +13,6 @@ import com.documind.rag.service.AgentChat;
 import com.documind.repository.rerank.JevDecisionClient;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.keel.hook.*;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -57,25 +55,20 @@ class AgentHooksTest {
         when(pipeline.judgeEvidence(anyString(), any())).thenReturn(SUFFICIENT);
     }
 
-    private Optional<Round> ranked(Quality quality, RagEvidence.Vector... hits) {
-        var snapshot = prompts.evidenceBuilder("latency", "").build(List.of(hits), Map.of());
-        return Optional.of(new Round(Selection.unranked(List.of(hits)), snapshot, quality));
-    }
-
-    @Test void onlySelectedKbsAreSearchedAndEarlierHitsArePassedToTheSharedRanker() throws Exception {
+    @Test void onlySelectedKbsAreSearchedAndEarlierHitsAreRetainedMonotonically() throws Exception {
         var earlier = hit("a", "latency 200 ms");
         var updated = hit("b", "latency 120 ms");
         var previous = Selection.unranked(List.of(earlier));
         task.selection = previous;
-        when(pipeline.lookup(eq(List.of("a", "b")), eq(List.of("new latency")), eq(task.asOf),
-                any(), eq(previous), eq(Map.of()), any())).thenReturn(ranked(SUFFICIENT, updated, earlier));
+        when(pipeline.searchFresh(eq(List.of("a", "b")), eq(List.of("new latency")), eq(task.asOf),
+                any(), anyInt(), eq(false))).thenReturn(Optional.of(List.of(updated, earlier)));
         var call = search("1", "new latency");
         hooks.tool("search").execute(ctx, call);
         hooks.tool("search").execute(ctx, search("2", "NEW LATENCY"));
-        verify(pipeline).lookup(anyList(), anyList(), any(), any(), any(), anyMap(), any());
-        assertEquals(List.of(updated, earlier), task.selection.hits());
+        verify(pipeline).searchFresh(eq(List.of("a", "b")), eq(List.of("new latency")), eq(task.asOf),
+                any(), anyInt(), eq(false));
+        assertEquals(List.of(earlier, updated), task.selection.hits());
         assertEquals(List.of("new latency"), task.queries);
-        assertEquals(SUFFICIENT, task.quality);
         verifyNoInteractions(retrieval);
     }
 
@@ -92,12 +85,12 @@ class AgentHooksTest {
         task.queries.add("API-7");
         evidence.present(task);
         var query = json.readTree("{\"query\":\"API-7\",\"mode\":\"keyword\"}");
-        when(sources.keyword(task, "API-7", config.getTopK())).thenReturn(Optional.of(List.of(other)));
-        assertTrue(evidence.execute(task, "search", query).contains("新增 1"));
+        when(sources.keyword(task, "API-7", AgentEvidence.DEFAULT_FOLLOWUP_LIMIT)).thenReturn(Optional.of(List.of(other)));
+        assertTrue(evidence.execute(task, "search", query).contains("returned=\"1\""));
         assertTrue(evidence.execute(task, "search", query).contains("已查"));
-        verify(sources).keyword(task, "API-7", config.getTopK());
+        verify(sources).keyword(task, "API-7", AgentEvidence.DEFAULT_FOLLOWUP_LIMIT);
         when(sources.read(task, anchor.hit(), "200 ms", 0)).thenReturn(List.of(neighbor));
-        assertTrue(evidence.execute(task, "read", json.readTree("{\"source\":1,\"focus\":\"200 ms\"}")).contains("新增 1"));
+        assertTrue(evidence.execute(task, "read", json.readTree("{\"source\":1,\"focus\":\"200 ms\"}")).contains("returned=\"1\""));
         assertEquals(3, evidence.present(task).passages().size());
         assertFalse(task.stalled);
         task.selection = Selection.unranked(List.of(anchor, new RagEvidence.Vector(neighbor), new RagEvidence.Vector(other)));
@@ -110,8 +103,8 @@ class AgentHooksTest {
         evidence.execute(task, "search", json.readTree("{\"mode\":\"keyword\",\"query\":\"a\\nb\"}"));
         verifyNoInteractions(sources);
         when(sources.keyword(task, "term", config.getTopK())).thenReturn(Optional.empty());
-        when(pipeline.lookup(anyList(), eq(List.of("term")), any(), any(), any(), anyMap(), any()))
-                .thenReturn(ranked(SUFFICIENT, hit("a", "term")));
+        when(pipeline.searchFresh(anyList(), eq(List.of("term")), any(), any(), anyInt(), eq(false)))
+                .thenReturn(Optional.of(List.of(hit("a", "term"))));
         evidence.execute(task, "search", json.readTree("{\"mode\":\"keyword\",\"query\":\"term\"}"));
         assertEquals(List.of("term"), task.queries);
         evidence.present(task);
@@ -124,11 +117,11 @@ class AgentHooksTest {
     @Test void searchesKeepOneReActTrajectoryWithoutSubQuestionState() throws Exception {
         var first = hit("a", "first entity");
         var second = hit("b", "second entity");
-        when(pipeline.lookup(eq(List.of("a", "b")), eq(List.of("first entity\nsecond entity")), eq(task.asOf),
-                any(), any(), anyMap(), any())).thenReturn(ranked(SUFFICIENT, first, second));
+        when(pipeline.searchFresh(eq(List.of("a", "b")), eq(List.of("first entity\nsecond entity")), eq(task.asOf),
+                any(), anyInt(), eq(false))).thenReturn(Optional.of(List.of(first, second)));
         var result = evidence.execute(task, "search",
                 json.readTree("{\"query\":\"first entity\\nsecond entity\"}"));
-        assertTrue(result.contains("新增 2"));
+        assertTrue(result.contains("returned=\"2\"") && result.contains("来源1") && result.contains("来源2"));
         assertEquals(List.of("first entity\nsecond entity"), task.queries);
         assertEquals(1, task.searchRounds);
     }
@@ -136,16 +129,16 @@ class AgentHooksTest {
     @Test void batchSearchCanCoverIndependentGapsInOneToolTurn() throws Exception {
         var first = hit("a", "first entity");
         var second = hit("b", "second entity");
-        when(pipeline.lookup(eq(List.of("a", "b")), eq(List.of("first entity")), eq(task.asOf),
-                any(), any(), anyMap(), any())).thenReturn(ranked(SUFFICIENT, first));
-        when(pipeline.lookup(eq(List.of("a", "b")), eq(List.of("second entity")), eq(task.asOf),
-                any(), any(), anyMap(), any())).thenReturn(ranked(SUFFICIENT, second, first));
+        when(pipeline.searchFresh(eq(List.of("a", "b")), eq(List.of("first entity")), eq(task.asOf),
+                any(), anyInt(), eq(false))).thenReturn(Optional.of(List.of(first)));
+        when(pipeline.searchFresh(eq(List.of("a", "b")), eq(List.of("second entity")), eq(task.asOf),
+                any(), anyInt(), eq(false))).thenReturn(Optional.of(List.of(second, first)));
         var result = evidence.execute(task, "search_batch", json.readTree(
                 "{\"queries\":\"first entity\\nsecond entity\",\"mode\":\"hybrid\"}"));
-        assertTrue(result.contains("批量检索完成"));
+        assertTrue(result.contains("tool=\"search_batch\"") && result.contains("returned=\"2\""));
         assertEquals(List.of("first entity", "second entity"), task.queries);
-        assertEquals(2, task.searchRounds);
-        assertEquals(List.of(second, first), task.selection.hits());
+        assertEquals(1, task.searchRounds);
+        assertEquals(List.of(first, second), task.selection.hits());
     }
 
     @Test void listDocumentsIsAvailableAsAProgressiveRagDiscoveryTool() throws Exception {
@@ -155,19 +148,25 @@ class AgentHooksTest {
         verify(sources).listDocuments(task, 30);
     }
 
-    @Test void readDocumentUsesTheServerIssuedDocumentHandle() throws Exception {
-        when(sources.readDocument(task, "doc://doc-1", "latency", 2, 10)).thenReturn("doc body");
+    @Test void readDocumentUsesTheServerIssuedDocumentHandleAndAdmitsCitableEvidence() throws Exception {
+        var chunk = new Hit("c1", "doc-1", "a", "doc body", .1, "Manual.md", "md");
+        when(sources.readDocumentHits(task, "doc://doc-1", "latency", 2, 10))
+                .thenReturn(AgentSources.ReadResult.ok(List.of(chunk)));
         var result = evidence.execute(task, "read_document", json.readTree(
                 "{\"id\":\"doc://doc-1\",\"query\":\"latency\",\"context\":2,\"limit\":10}"));
-        assertEquals("doc body", result);
-        verify(sources).readDocument(task, "doc://doc-1", "latency", 2, 10);
+        assertTrue(result.contains("来源1") && result.contains("doc body"));
+        assertEquals(1, task.selection.hits().size());
+        verify(sources).readDocumentHits(task, "doc://doc-1", "latency", 2, 10);
     }
 
-    @Test void graphQueryIsDelegatedToTheBusinessRetrievalBoundary() throws Exception {
-        when(sources.graphSearch(task, "Ada Lovelace", 10)).thenReturn("Ada Lovelace");
-        assertEquals("Ada Lovelace", evidence.execute(task, "query_knowledge_graph",
-                json.readTree("{\"query\":\"Ada Lovelace\",\"limit\":10}")));
-        verify(sources).graphSearch(task, "Ada Lovelace", 10);
+    @Test void graphQueryIsDelegatedToTheBusinessRetrievalBoundaryAndAdmitsCitableEvidence() throws Exception {
+        var chunk = new Hit("g1", "doc-g", "a", "Ada Lovelace", .1, "Bio.md", "md");
+        when(sources.graphSearchHits(task, "Ada Lovelace", 10)).thenReturn(List.of(chunk));
+        String out = evidence.execute(task, "query_knowledge_graph",
+                json.readTree("{\"query\":\"Ada Lovelace\",\"limit\":10}"));
+        assertTrue(out.contains("来源1") && out.contains("Ada Lovelace"));
+        assertEquals(1, task.selection.hits().size());
+        verify(sources).graphSearchHits(task, "Ada Lovelace", 10);
     }
 
     @Test void openModeAllowsAPlainAnswerWhenAContextWasFoundButCitationWasOmitted() {
@@ -190,13 +189,13 @@ class AgentHooksTest {
         assertEquals("ACCEPTED", task.finishReason);
     }
 
-    @Test void openModeCanUseGeneralKnowledgeAfterAnEmptySearch() {
+    @Test void openModeGuidesHonestDisclosureAfterExhaustedEmptySearch() {
         var openHooks = new AgentHooks(store, evidence, new JevRouter(jev), json,
                 RagChatProperties.GroundingMode.OPEN);
-        task.searchRounds = 1;
+        task.searchRounds = 2;
         var result = openHooks.context(ctx, question());
         assertEquals(Action.MODIFY, result.getAction());
-        assertTrue(result.getMessages().getItems(0).getContent().contains("必须直接使用通用知识"));
+        assertTrue(result.getMessages().getItems(0).getContent().contains("明确说明知识库中未找到相关依据"));
     }
 
     @Test void partialStateUsesKeywordAndDocumentReadFallbackWithoutRoundLimit() {
@@ -277,7 +276,7 @@ class AgentHooksTest {
     @Test void oneDecisionEnablesAnAnswerWithoutConsumingTheFallbackTools() {
         preview(hit("a", "latency 200 ms"));
         var candidate = evidence.preview(task);
-        when(jev.select(eq(Map.of("query", "latency", "passages", candidate.contexts())), anyMap(), anyLong()))
+        when(jev.select(anyMap(), anyMap(), anyLong()))
                 .thenReturn(selection("answer", .96, .93));
         var reply = start();
         assertEquals("ANSWER_CANDIDATE", task.jev.route());
@@ -287,15 +286,15 @@ class AgentHooksTest {
         assertEquals(candidate.id(), task.snapshot);
         assertEquals("200 ms [来源1]", hooks.finish(startCtx, "200 ms [来源1]").getAnswer());
         verify(jev).select(anyMap(), anyMap(), anyLong());
-        verify(pipeline).lookup(anyList(), anyList(), any(), any(), any(), anyMap(), any());
+        verify(pipeline).searchFresh(anyList(), anyList(), any(), any(), anyInt(), eq(false));
     }
 
     @Test void JevReviewsTheCompleteInitialLookupBeforeTheSingleLoopStarts() {
         var first = hit("a", "latency 200 ms");
         var second = hit("b", "latency target 120 ms");
         when(jev.canRouteAgent()).thenReturn(true);
-        when(pipeline.lookup(eq(List.of("a", "b")), eq(List.of("latency")), eq(task.asOf),
-                any(), any(), anyMap(), any())).thenReturn(ranked(SUFFICIENT, first, second));
+        when(pipeline.searchFresh(eq(List.of("a", "b")), eq(List.of("latency")), eq(task.asOf),
+                any(), anyInt(), eq(false))).thenReturn(Optional.of(List.of(first, second)));
         when(jev.select(anyMap(), anyMap(), anyLong())).thenReturn(selection("answer", .96, .9, .9));
 
         var reply = start();
@@ -305,7 +304,7 @@ class AgentHooksTest {
         assertEquals(2, task.selection.hits().size());
         assertEquals(List.of("propose_memory", "search", "search_batch", "list_documents", "read", "read_document", "query_knowledge_graph", "assess"),
                 reply.getToolsList().stream().map(Tool::getName).toList());
-        verify(pipeline).lookup(anyList(), anyList(), any(), any(), any(), anyMap(), any());
+        verify(pipeline).searchFresh(anyList(), anyList(), any(), any(), anyInt(), eq(false));
         verify(jev).select(anyMap(), anyMap(), anyLong());
     }
 
@@ -329,28 +328,23 @@ class AgentHooksTest {
         assertEquals(8, start().getToolsCount());
         assertEquals("RESEARCH", task.jev.route());
         assertFalse(evidence.snapshot(task).passages().isEmpty());
-        when(pipeline.lookup(anyList(), eq(List.of("latency")), eq(task.asOf), any(),
-                eq(task.selection), anyMap(), any())).thenReturn(ranked(Quality.PARTIAL, earlier));
+        when(pipeline.searchFresh(anyList(), eq(List.of("latency")), eq(task.asOf), any(), anyInt(), eq(false)))
+                .thenReturn(Optional.of(List.of(earlier)));
         var initial = hooks.context(startCtx, question()).getMessages().getItems(0).getContent();
         assertTrue(initial.contains("search") && initial.contains("来源1"), initial);
         assertEquals(List.of("latency"), task.queries);
         assertTrue(task.tools.isEmpty());
 
         var extra = hit("b", "latency target 100 ms");
-        when(pipeline.lookup(anyList(), eq(List.of("target")), eq(task.asOf), any(),
-                eq(task.selection), anyMap(), any())).thenReturn(ranked(SUFFICIENT, extra, earlier));
-        hooks.tool("search").execute(ctx, search("1", "target"));
-        var next = hooks.context(ctx, question()).getMessages().getItems(0).getContent();
-        assertTrue(next.contains("证据检查已通过") && next.contains("100 ms"));
-        assertEquals(2, task.shown.size());
-        assertFalse(task.stalled);
+        when(pipeline.searchFresh(anyList(), eq(List.of("target")), eq(task.asOf), any(), anyInt(), eq(false)))
+                .thenReturn(Optional.of(List.of(extra, earlier)));
+        String toolOut = hooks.tool("search").execute(ctx, search("1", "target")).getToolResult();
+        assertTrue(toolOut.contains("来源2") && toolOut.contains("100 ms"));
+        assertEquals(2, task.selection.hits().size());
         assertEquals(List.of("latency", "target"), task.queries);
-        verify(pipeline, never()).judgeEvidence(anyString(), any());
-        hooks.context(ctx, question());
-        assertTrue(task.stalled);
     }
 
-    @Test void openModeDoesNotTurnPartialEvidenceIntoAnAutomaticRefusal() {
+    @Test void openModeEncouragesTargetedSearchInsteadOfPrematureRefusalOnPartialEvidence() {
         var openHooks = new AgentHooks(store, evidence, new JevRouter(jev), json,
                 RagChatProperties.GroundingMode.OPEN);
         task.selection = Selection.unranked(List.of(hit("a", "latency 200 ms")));
@@ -359,8 +353,37 @@ class AgentHooksTest {
 
         String content = openHooks.context(ctx, question()).getMessages().getItems(0).getContent();
 
-        assertTrue(content.contains("必须逐项回答并用通用知识补齐缺失条件"));
-        assertFalse(content.contains("证据检查发现缺口。逐项核对问题"));
+        assertTrue(content.contains("证据检查发现缺口"));
+    }
+
+    @Test void afterLlmSanitizesMalformedToolCallsAndSteersUnsupportedDraftsViaAssess() throws Exception {
+        task.selection = Selection.unranked(List.of(hit("a", "latency 200 ms")));
+        hooks.context(startCtx, question());
+
+        // 1. Array queries + string limit + alias tool name are sanitized to valid Keel flat scalar schema.
+        var badBatch = ModelResult.newBuilder()
+                .addToolCalls(Call.newBuilder().setId("c1").setName("search_batch")
+                        .setArgumentsJson("{\"queries\":[\"q1\",\"q2\"],\"limit\":\"10\",\"extra\":true}"))
+                .addToolCalls(Call.newBuilder().setId("c2").setName("grep_chunks")
+                        .setArgumentsJson("{\"query\":\"API-7\"}"))
+                .build();
+        var repaired = hooks.afterLlm(ctx, badBatch);
+        assertEquals(Action.MODIFY, repaired.getAction());
+        var repairedBatchArgs = json.readTree(repaired.getModel().getToolCalls(0).getArgumentsJson());
+        assertEquals("q1\nq2", repairedBatchArgs.path("queries").asText());
+        assertEquals(10, repairedBatchArgs.path("limit").asInt());
+        assertFalse(repairedBatchArgs.has("extra"));
+        assertEquals("search", repaired.getModel().getToolCalls(1).getName());
+        assertEquals("keyword", json.readTree(repaired.getModel().getToolCalls(1).getArgumentsJson()).path("mode").asText());
+
+        // 2. Stage-1 structural check steers uncited substantive answer via synthetic assess call.
+        var uncitedDraft = ModelResult.newBuilder().setContent("The latency target is 200 ms.").build();
+        var steered = hooks.afterLlm(ctx, uncitedDraft);
+        assertEquals(Action.MODIFY, steered.getAction());
+        assertEquals(1, steered.getModel().getToolCallsCount());
+        assertEquals("assess", steered.getModel().getToolCalls(0).getName());
+        String feedback = hooks.tool("assess").execute(ctx, steered.getModel().getToolCalls(0)).getToolResult();
+        assertTrue(feedback.contains("结构校验未通过"));
     }
 
     @Test void emptyJevResultGetsOneDeterministicKeywordRecoveryBeforeTheModel() {
@@ -393,8 +416,8 @@ class AgentHooksTest {
         task.queries.add("latency");
         hooks.context(ctx, question());
         var key = task.snapshot;
-        when(pipeline.lookup(anyList(), eq(List.of("gap")), eq(task.asOf), any(), any(), anyMap(), any()))
-                .thenReturn(Optional.empty()).thenReturn(ranked(SUFFICIENT, hit("b", "budget"), earlier));
+        when(pipeline.searchFresh(anyList(), eq(List.of("gap")), eq(task.asOf), any(), anyInt(), eq(false)))
+                .thenReturn(Optional.empty()).thenReturn(Optional.of(List.of(hit("b", "budget"), earlier)));
         hooks.tool("search").execute(ctx, search("1", "gap"));
         assertEquals(List.of("latency"), task.queries);
         assertEquals(key, evidence.snapshot(task).id());
@@ -578,9 +601,58 @@ class AgentHooksTest {
         task.selection = Selection.unranked(List.of(hit("a", "old")));
         hooks.context(ctx, question());
         when(retrieval.revalidate(anyList(), anyList(), any(), any())).thenReturn(List.of());
+        // AfterLLM must not steer a retry when the snapshot changed due to source withdrawal.
+        var after = hooks.afterLlm(ctx, ModelResult.newBuilder().setContent("old [来源1]").build());
+        assertEquals(com.keel.client.KeelHooks.proceed().getAction(), after.getAction());
         var result = hooks.finish(ctx, "stale [来源1]");
         assertEquals(config.getFallbackFixedMessage(), result.getAnswer());
         assertTrue(task.sources.isEmpty());
         assertTrue(task.selection.hits().isEmpty());
+    }
+
+    @Test void stepZeroAbstentionFlipsFocusToResearchAndAssessIsNotContradicted() throws Exception {
+        task.selection = Selection.unranked(List.of(hit("a", "Andrea Dotti married Audrey Hepburn")));
+        task.focus = JevDecisionPolicy.Focus.ANSWER.name();
+        task.jev = new AgentChat.JevDecision("ANSWER_CANDIDATE", 1, 10);
+        hooks.context(ctx, question());
+        var draft = ModelResult.newBuilder()
+                .setContent("知识库中缺乏依据，无法给出 Audrey Hepburn 的 Tony 奖项。")
+                .build();
+        var reply = hooks.afterLlm(ctx, draft);
+        assertEquals(Action.MODIFY, reply.getAction());
+        assertEquals(1, reply.getModel().getToolCallsCount());
+        assertEquals("assess", reply.getModel().getToolCalls(0).getName());
+        assertEquals(JevDecisionPolicy.Focus.RESEARCH.name(), task.focus);
+
+        var assessOut = hooks.tool("assess").execute(ctx, reply.getModel().getToolCalls(0)).getToolResult();
+        assertTrue(assessOut.contains("search"));
+
+        // Step 1 BuildContext must NOT append a contradictory [JEV 焦点: ANSWER] onto the assess tool message.
+        var step1 = ExecutionContext.newBuilder(ctx).setStep(1).build();
+        var step1Msgs = Messages.newBuilder()
+                .addItems(ChatMessage.newBuilder().setRole(ChatMessage.Role.USER).setContent("latency"))
+                .addItems(ChatMessage.newBuilder().setRole(ChatMessage.Role.TOOL).setName("assess").setContent(assessOut))
+                .build();
+        var built = hooks.context(step1, step1Msgs).getMessages();
+        String toolText = built.getItems(1).getContent();
+        assertEquals(assessOut, toolText);
+        assertFalse(toolText.contains("[JEV 焦点: ANSWER]"));
+    }
+
+    @Test void monotonicLedgerAdmitsBeyondThirtySixPassagesForDeepMultiHop() throws Exception {
+        var initial = new java.util.ArrayList<RagEvidence.Vector>();
+        for (int i = 1; i <= 40; i++) {
+            initial.add(hit("c" + i, "hop passage number " + i + " unique text " + (i * 97)));
+        }
+        task.selection = Selection.unranked(initial);
+        when(pipeline.searchFresh(anyList(), anyList(), any(), any(), anyInt(), anyBoolean()))
+                .thenReturn(Optional.of(List.of(hit("c41", "final hop 4 gold answer 1932"))));
+        String out = hooks.tool("search").execute(ctx, Call.newBuilder()
+                .setName("search")
+                .setArgumentsJson("{\"query\":\"Iraq establishment date\"}")
+                .build()).getToolResult();
+        assertTrue(out.contains("来源41"), out);
+        assertTrue(out.contains("1932"), out);
+        assertEquals(41, task.selection.hits().size());
     }
 }

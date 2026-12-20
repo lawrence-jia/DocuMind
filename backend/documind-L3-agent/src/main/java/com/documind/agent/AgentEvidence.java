@@ -1,10 +1,10 @@
 package com.documind.agent;
 
 import cn.hutool.crypto.digest.DigestUtil;
-import com.documind.kb.service.KnowledgeVectorSearchService.Hit;
 import com.documind.rag.config.RagChatProperties;
 import com.documind.rag.prompt.EvidenceBuilder;
 import com.documind.rag.prompt.EvidenceSnapshot;
+import com.documind.rag.prompt.EvidenceSnapshot.Passage;
 import com.documind.rag.prompt.RagPromptBuilder;
 import com.documind.rag.retrieval.RagEvidence;
 import com.documind.rag.retrieval.RagEvidence.Vector;
@@ -13,253 +13,507 @@ import com.documind.rag.retrieval.RagRetrievalService.Selection;
 import com.documind.rag.retrieval.RetrievalPipeline;
 import com.fasterxml.jackson.databind.JsonNode;
 import io.grpc.Context;
+import lombok.extern.slf4j.Slf4j;
 
 import java.util.*;
+import java.util.concurrent.*;
 import java.util.function.BooleanSupplier;
 import java.util.regex.Pattern;
 
 import static com.documind.rag.retrieval.RagRetrievalService.identity;
 
-/** Tools may refine a question or inspect a shown passage, never choose the scope or supply a document ID. */
+/**
+ * Monotonic, append-only Evidence Ledger and progressive RAG tool execution layer.
+ *
+ * <p>Inspired by WeKnora's {@code modelcontext.Registry} and progressive retrieval tools:
+ * every admitted passage receives a stable 1-based {@code [来源N]} index that never shifts across
+ * steps; {@code search}, {@code search_batch}, {@code read}, {@code read_document}, and
+ * {@code query_knowledge_graph} all admit citable passages into the same ledger and return compact
+ * XML directly in tool results without evicting earlier multi-hop evidence.
+ */
+@Slf4j
 record AgentEvidence(RagRetrievalService retrieval, RetrievalPipeline pipeline,
                      RagPromptBuilder prompts, RagChatProperties properties, AgentSources sources) {
     private static final Pattern QUOTED = Pattern.compile("[\"“]([^\"”]{2,80})[\"”]");
     private static final Pattern IDENTIFIER = Pattern.compile("\\b(?:[A-Z][A-Za-z0-9_-]{2,}|[A-Za-z]*\\d[A-Za-z0-9_-]*)\\b");
+    private static final Pattern WHITESPACE = Pattern.compile("\\s+");
+
+    static final int INITIAL_TOP_K = 8;
+    static final int DEFAULT_FOLLOWUP_LIMIT = 8;
+    static final int SINGLE_SEARCH_ADMIT = 4;
+    static final int BATCH_PER_QUERY_ADMIT = 3;
+    static final int BATCH_WIDE_PER_QUERY_ADMIT = 2;
+    static final int MAX_LEDGER_PASSAGES = 56;
+    static final int MAX_TOOL_OUTPUT_CHARS = 36_000;
+    static final int MAX_PER_PASSAGE_TOOL_CHARS = 8_000;
+    static final int AGENT_MAX_CONTEXT_CHARS = 400_000;
+    static final int AGENT_EVIDENCE_TOKENS = 150_000;
+    static final int AGENT_BYTE_BUDGET = 600_000;
+    static final int MAX_RESEARCH_STEPS = 9;
+
+    private static final ExecutorService BATCH_EXECUTOR = Executors.newCachedThreadPool(r -> {
+        Thread t = new Thread(r, "agent-search-batch");
+        t.setDaemon(true);
+        return t;
+    });
 
     String execute(AgentTask task, String name, JsonNode args) {
         task.tools.add(name);
         return switch (name) {
-            case "search" -> search(task, args.path("query").asText().strip(), args.path("mode").asText("hybrid"),
-                    args.path("limit").asInt(properties.getTopK()));
+            case "search" -> search(task, args.path("query").asText().strip(),
+                    args.path("mode").asText("hybrid"),
+                    args.path("limit").asInt(DEFAULT_FOLLOWUP_LIMIT));
             case "search_batch" -> searchBatch(task, args);
             case "list_documents" -> sources.listDocuments(task, args.path("limit").asInt(30));
-            case "read_document" -> sources.readDocument(task, args.path("id").asText(""),
+            case "read_document" -> readDocument(task, args.path("id").asText(""),
                     args.path("query").asText(""), args.path("context").asInt(2), args.path("limit").asInt(10));
-            case "query_knowledge_graph" -> sources.graphSearch(task, args.path("query").asText(""),
+            case "query_knowledge_graph" -> graphSearch(task, args.path("query").asText(""),
                     args.path("limit").asInt(10));
             case "read" -> read(task, args.path("source").asInt(), args.path("focus").asText("").strip(),
-                    args.path("context").asInt());
-            case "read_batch" -> readBatch(task, args);
-            case "assess" -> assess(task, snapshot(task)).name();
+                    args.path("context").asInt(0));
+            case "assess" -> assessTool(task);
             default -> throw new IllegalArgumentException("未知工具");
         };
     }
 
+    private String assessTool(AgentTask task) {
+        if (task.pendingVerifyFeedback != null && !task.pendingVerifyFeedback.isBlank()) {
+            String feedback = task.pendingVerifyFeedback;
+            task.pendingVerifyFeedback = null;
+            return feedback;
+        }
+        var snap = snapshot(task);
+        var quality = assess(task, snap);
+        return quality.name() + "（当前已获取 " + snap.passages().size() + " 条证据，focus=" + task.focus
+                + (task.failedChecks.isEmpty() ? "" : "，未通过项=" + String.join(",", task.failedChecks)) + "）";
+    }
+
     private String searchBatch(AgentTask task, JsonNode args) {
+        if (isSearchBudgetExceeded(task)) {
+            return notAdmitted("检索轮次已达上限或连续无新增证据，请立即基于已获取的 [来源1.." + task.selection.hits().size() + "] 给出最终答案。");
+        }
         JsonNode values = args.path("queries");
         var queries = values.isTextual()
                 ? Arrays.stream(values.asText().split("\\R"))
-                .map(String::strip).filter(q -> !q.isBlank()).limit(5).toList()
+                .map(String::strip).filter(q -> !q.isBlank()).distinct().limit(5).toList()
                 : values.isArray() ? java.util.stream.StreamSupport.stream(values.spliterator(), false)
-                .map(JsonNode::asText).map(String::strip).filter(q -> !q.isBlank()).limit(5).toList()
+                .map(JsonNode::asText).map(String::strip).filter(q -> !q.isBlank()).distinct().limit(5).toList()
                 : List.<String>of();
         if (queries.isEmpty() || queries.size() > 4) return "queries 必须包含 1 至 4 个检索问题";
-        String mode = args.path("mode").asText("hybrid");
-        int limit = args.path("limit").asInt(properties.getTopK());
-        var summaries = new ArrayList<String>();
-        for (String query : queries) {
-            summaries.add(query + " -> " + search(task, query, mode, limit));
+        String mode = normalizeMode(args.path("mode").asText("hybrid"));
+        if (mode == null) return "mode 仅支持 hybrid、semantic 或 keyword";
+        int limit = clampLimit(args.path("limit").asInt(DEFAULT_FOLLOWUP_LIMIT));
+
+        // Execute independent sub-queries in parallel (WeKnora errgroup pattern), then admit deterministically.
+        var rpcContext = Context.current();
+        var futures = new ArrayList<CompletableFuture<QueryFetch>>(queries.size());
+        for (String q : queries) {
+            futures.add(CompletableFuture.supplyAsync(() -> {
+                Context prev = rpcContext.attach();
+                try {
+                    return fetchSingleQuery(task, q, mode, limit);
+                } finally {
+                    rpcContext.detach(prev);
+                }
+            }, BATCH_EXECUTOR));
         }
-        return summaries.isEmpty() ? "没有有效检索问题" : "批量检索完成\n" + String.join("\n", summaries);
+
+        var fetchedList = new ArrayList<QueryFetch>(queries.size());
+        var summaries = new ArrayList<String>();
+        boolean executedAny = false;
+        int perQueryCap = queries.size() >= 3 ? BATCH_WIDE_PER_QUERY_ADMIT : BATCH_PER_QUERY_ADMIT;
+        int effectivePerQuery = Math.min(limit, perQueryCap);
+
+        for (int i = 0; i < queries.size(); i++) {
+            String q = queries.get(i);
+            QueryFetch fetched;
+            try {
+                fetched = futures.get(i).get(35, TimeUnit.SECONDS);
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                throw new CancellationException("批量检索被中断");
+            } catch (ExecutionException ex) {
+                if (ex.getCause() instanceof CancellationException c) throw c;
+                fetched = QueryFetch.error("检索暂不可用");
+            } catch (TimeoutException timeout) {
+                futures.get(i).cancel(true);
+                fetched = QueryFetch.error("检索超时");
+            }
+            fetchedList.add(fetched);
+            if (fetched.message() == null) {
+                executedAny = true;
+                recordQueryAttempt(task, q, fetched.effectiveMode(), false);
+            }
+        }
+
+        // Round-robin interleave across sub-queries so every parallel query's #1 reranked hit enters early slots.
+        var newlyAdded = new ArrayList<AdmittedEntry>();
+        int[] addedPerQuery = new int[queries.size()];
+        int[] cursors = new int[queries.size()];
+        boolean progressed = true;
+        while (progressed && !isLedgerFull(task)) {
+            progressed = false;
+            for (int i = 0; i < queries.size(); i++) {
+                var fetched = fetchedList.get(i);
+                if (fetched.message() != null || addedPerQuery[i] >= effectivePerQuery) continue;
+                var hits = fetched.hits();
+                while (cursors[i] < hits.size()) {
+                    var candidate = hits.get(cursors[i]++);
+                    var one = admitVectors(task, List.of(candidate), 1);
+                    if (!one.isEmpty()) {
+                        newlyAdded.addAll(one);
+                        addedPerQuery[i]++;
+                        progressed = true;
+                        break;
+                    }
+                }
+            }
+        }
+        for (int i = 0; i < queries.size(); i++) {
+            var fetched = fetchedList.get(i);
+            if (fetched.message() != null) {
+                summaries.add(queries.get(i) + " -> " + fetched.message());
+            } else {
+                summaries.add(queries.get(i) + " -> 新增 " + addedPerQuery[i] + " 条");
+            }
+        }
+        if (executedAny) task.searchRounds++;
+
+        if (newlyAdded.isEmpty()) task.noProgressRounds++;
+        else task.noProgressRounds = 0;
+
+        String notice = String.join("；", summaries);
+        if (newlyAdded.isEmpty() && isLedgerFull(task)) {
+            notice = notice + "；证据台账已达上限（" + task.selection.hits().size() + " 条），请基于已有 [来源1.."
+                    + task.selection.hits().size() + "] 整合回答";
+        }
+        return formatRetrievalXml("search_batch", mode, newlyAdded, task.selection.hits().size(),
+                notice, newlyAdded.isEmpty());
     }
 
-    private String search(AgentTask task, String query, String mode, int requestedLimit) {
-        int limit = Math.max(properties.getTopK(), Math.min(requestedLimit, 50));
-        task.selectionLimit = Math.max(task.selectionLimit, limit);
+    private String search(AgentTask task, String query, String rawMode, int requestedLimit) {
+        if (isSearchBudgetExceeded(task)) {
+            return notAdmitted("检索轮次已达上限或连续无新增证据，请立即基于已获取的 [来源1.." + task.selection.hits().size() + "] 给出最终答案。");
+        }
+        String mode = normalizeMode(rawMode);
+        if (mode == null) return "mode 仅支持 hybrid、semantic 或 keyword";
         if (query.isBlank() || query.codePointCount(0, query.length()) > 2000) return "请提供简短检索词";
+        int limit = clampLimit(requestedLimit);
         if ("keyword".equals(mode)) {
             if (query.lines().count() != 1 || query.length() > 256) return "keyword 仅接受一条简短原文术语";
             String key = query.toLowerCase(Locale.ROOT);
-            if (task.keywords.contains(key)) return "关键词已查，请改用其他线索";
-            task.keywordTried = true;
-            var hits = sources.keyword(task, query, limit);
-            if (hits.isEmpty()) return "当前库未启用关键词索引。" + search(task, query, "hybrid", limit);
-            task.keywords.add(key);
-            if (hits.get().isEmpty()) return "keyword 未命中。换用原文术语或用 hybrid 提出完整问题。";
-            return merge(task, hits.get(), "keyword");
+            if (task.keywords.contains(key)) return "关键词已查，请改用其他实体词或切换 hybrid/semantic 模式";
+        } else {
+            if (task.queries.stream().anyMatch(query::equalsIgnoreCase)) {
+                return "已经检索过相同问题，请改查尚未核对的实体、关系或使用 keyword 模式查原文短语";
+            }
         }
-        if ("semantic".equals(mode)) mode = "hybrid";
-        if (!"hybrid".equals(mode)) return "mode 仅支持 hybrid、semantic 或 keyword";
-        String normalized = query.strip();
-        if (task.queries.stream().anyMatch(normalized::equalsIgnoreCase))
-            return "已经检索过，请改用尚未核对的实体或条件";
-        return lookup(task, List.of(normalized), limit);
+        var fetched = fetchSingleQuery(task, query, mode, limit);
+        if (fetched.message() != null) return fetched.message();
+
+        recordQueryAttempt(task, query, fetched.effectiveMode(), true);
+        var added = admitVectors(task, fetched.hits(), Math.min(limit, SINGLE_SEARCH_ADMIT));
+        if (added.isEmpty()) task.noProgressRounds++;
+        else task.noProgressRounds = 0;
+        String note = fetched.note();
+        if (added.isEmpty() && isLedgerFull(task)) {
+            note = "证据台账已达上限（" + task.selection.hits().size() + " 条），请基于已有 [来源1.."
+                    + task.selection.hits().size() + "] 整合回答";
+        }
+        return formatRetrievalXml("search", fetched.effectiveMode(), added, task.selection.hits().size(),
+                note, added.isEmpty());
+    }
+
+    private record QueryFetch(List<Vector> hits, String effectiveMode, String note, String message) {
+        static QueryFetch ok(List<Vector> hits, String mode, String note) {
+            return new QueryFetch(hits, mode, note, null);
+        }
+        static QueryFetch error(String message) {
+            return new QueryFetch(List.of(), "hybrid", null, message);
+        }
+    }
+
+    private QueryFetch fetchSingleQuery(AgentTask task, String query, String mode, int limit) {
+        if ("keyword".equals(mode)) {
+            String key = query.toLowerCase(Locale.ROOT);
+            if (task.keywords.contains(key)) return QueryFetch.error("关键词已查");
+            var hits = sources.keyword(task, query, limit);
+            if (hits == null || hits.isEmpty()) {
+                // Keyword index unavailable: transparently fall back to hybrid (WeKnora mode_fallback).
+                var fallback = freshVectors(task, List.of(query), limit, false);
+                if (fallback == null) return QueryFetch.error("检索暂不可用");
+                return QueryFetch.ok(fallback, "hybrid", "当前库未启用关键词索引，已自动回退到 hybrid 检索");
+            }
+            if (hits.get().isEmpty()) {
+                return QueryFetch.ok(List.of(), "keyword", "keyword 未命中，请换用更短的专有名词/核心实体或用 hybrid 检索");
+            }
+            return QueryFetch.ok(hits.get().stream().map(Vector::new).toList(), "keyword", null);
+        }
+        boolean semanticOnly = "semantic".equals(mode);
+        if (task.queries.stream().anyMatch(query::equalsIgnoreCase)) {
+            return QueryFetch.error("已检索过相同问题");
+        }
+        var vectors = freshVectors(task, List.of(query), limit, semanticOnly);
+        if (vectors == null) return QueryFetch.error("检索暂不可用，请根据已核实证据作答");
+        if (vectors.isEmpty()) {
+            return QueryFetch.ok(List.of(), mode, mode + " 未命中可见片段，请改查核心专名或使用 keyword 模式");
+        }
+        return QueryFetch.ok(vectors, mode, null);
+    }
+
+    private void recordQueryAttempt(AgentTask task, String query, String effectiveMode, boolean incrementRound) {
+        if (incrementRound) task.searchRounds++;
+        if ("keyword".equals(effectiveMode)) {
+            task.keywordTried = true;
+            task.keywords.add(query.toLowerCase(Locale.ROOT));
+        } else {
+            task.queries.add(query.strip());
+        }
+    }
+
+    /** Execute fresh per-query lookup (no eviction of earlier hops, no gapContext cross-encoder pollution). */
+    private List<Vector> freshVectors(AgentTask task, List<String> queries, int limit, boolean semanticOnly) {
+        var fresh = pipeline.searchFresh(task.turn.kbIds(), queries, task.asOf, cancelled(task), limit, semanticOnly);
+        return fresh != null && fresh.isPresent() ? fresh.get() : null;
     }
 
     String lookup(AgentTask task, List<String> queries) {
-        return lookup(task, queries, properties.getTopK());
-    }
-
-    String lookup(AgentTask task, List<String> queries, int limit) {
+        var vectors = freshVectors(task, queries, INITIAL_TOP_K, false);
+        if (vectors == null) return "补查暂不可用，请根据已核实的证据作答";
         task.searchRounds++;
-        var turn = task.turn;
-        var round = limit == properties.getTopK()
-                ? pipeline.lookup(turn.kbIds(), queries, task.asOf, builder(task), task.selection,
-                task.excerpts, cancelled(task))
-                : pipeline.lookup(turn.kbIds(), queries, task.asOf, builder(task), task.selection,
-                task.excerpts, cancelled(task), limit);
-        if (round == null || round.isEmpty()) return "补查暂不可用，请根据已核实的证据作答";
-        var previous = task.selection;
-        var result = round.get();
-        apply(task, queries, result);
-        if (result.snapshot().passages().isEmpty())
-            return "hybrid 没有可见结果。请改查关键实体或原文标识符。";
-        return feedback("hybrid", previous, result.snapshot());
+        task.queries.addAll(queries);
+        var added = admitVectors(task, vectors, INITIAL_TOP_K);
+        if (added.isEmpty()) task.noProgressRounds++;
+        else task.noProgressRounds = 0;
+        return formatRetrievalXml("search", "hybrid", added, task.selection.hits().size(), null, added.isEmpty());
     }
 
     /**
-     * Build the first complete evidence snapshot before Jev chooses the loop path.
-     * The old four-hit preview was too small to decide whether a question was answerable.
-     * A failed full lookup falls back to the cheap preview so the normal ReAct loop can
-     * still recover with its search tool.
+     * Build the first complete evidence snapshot before Jev Intake routing.
+     * Retrieves top {@link #INITIAL_TOP_K} ranked passages and admits them as [来源1..K].
      */
     EvidenceSnapshot initial(AgentTask task) {
         if (!task.selection.hits().isEmpty()) return snapshot(task);
         var queries = initialQueries(task.turn.question());
         if (queries.isEmpty()) return EvidenceSnapshot.EMPTY;
-        var round = pipeline.lookup(task.turn.kbIds(), queries, task.asOf, builder(task), task.selection,
-                task.excerpts, cancelled(task));
-        if (round == null || round.isEmpty()) {
+        var vectors = freshVectors(task, queries, INITIAL_TOP_K, false);
+        if (vectors == null) {
             var preview = preview(task);
             if (!preview.passages().isEmpty()) {
-                var vectors = preview.passages().stream().map(item -> (Vector) item.source()).toList();
-                task.selection = Selection.unranked(vectors);
+                var pv = preview.passages().stream().map(item -> (Vector) item.source()).toList();
+                task.selection = Selection.unranked(pv);
+                pv.forEach(v -> task.contentSignatures.add(contentSignature(v.content())));
+                task.shown = pv.stream().map(RagRetrievalService::identity).toList();
                 task.assessed = null;
                 task.quality = null;
             }
             return preview;
         }
         task.searchRounds++;
-        apply(task, queries, round.get());
+        task.queries.addAll(queries);
+        admitVectors(task, vectors, INITIAL_TOP_K);
         return snapshot(task);
     }
 
-    /** Deterministic WeKnora-style preflight before Keel chooses its first model action. */
-    void preflight(AgentTask task) {
-        var current = present(task);
-        if (task.quality == RetrievalPipeline.Quality.SUFFICIENT) return;
-        for (String candidate : keywordCandidates(task.turn.question())) {
-            var hits = sources.keyword(task, candidate, task.selectionLimit);
-            if (hits.isPresent() && !hits.get().isEmpty()) merge(task, hits.get(), "keyword-preflight");
-        }
-        if (!task.shown.isEmpty() && task.quality == RetrievalPipeline.Quality.PARTIAL)
-            fallback(task);
-        present(task);
-    }
-
-    private void apply(AgentTask task, List<String> queries, RetrievalPipeline.Round result) {
-        task.queries.addAll(queries);
-        var previous = task.selection;
-        var merged = new LinkedHashMap<String, Vector>();
-        result.selection().hits().forEach(hit -> merged.put(identity(hit), hit));
-        previous.hits().forEach(hit -> merged.putIfAbsent(identity(hit), hit));
-        task.selection = new Selection(merged.values().stream().limit(task.selectionLimit).toList(),
-                result.selection().scores(), result.selection().bridges());
-        task.assessed = result.snapshot().id();
-        task.quality = result.quality();
-        if (result.snapshot().passages().isEmpty()) {
-            task.noProgressRounds++;
-            return;
-        }
-        if (result.selection().hits().stream().map(RagRetrievalService::identity).toList()
-                .equals(previous.hits().stream().map(RagRetrievalService::identity).toList()))
-            task.noProgressRounds++;
-        else
+    private String readDocument(AgentTask task, String handle, String query, int radius, int limit) {
+        var result = sources.readDocumentHits(task, handle, query, radius, limit);
+        if (result == null) return "文档没有匹配正文，请调整 query 或增大 context";
+        if (result.error() != null) return result.error();
+        if (result.hits().isEmpty()) return "文档没有匹配正文，请调整 query 或增大 context";
+        var vectors = result.hits().stream().map(Vector::new).toList();
+        var admitted = admitVectors(task, vectors, Math.min(limit, 10));
+        if (!admitted.isEmpty()) {
             task.noProgressRounds = 0;
-    }
-
-    private static String feedback(String mode, Selection previous, EvidenceSnapshot snapshot) {
-        var old = previous.hits().stream().map(RagRetrievalService::identity).toList();
-        long added = snapshot.passages().stream().filter(p -> !old.contains(identity(p.source()))).count();
-        return mode + " 新增 " + added + " 条，当前可见 " + snapshot.passages().size()
-                + " 条。以最新 contexts 编号为准。" + (added == 0 ? "请换检索方式或停止重复查找。" : "");
-    }
-
-    /** One bounded selection for every tool. Keep earlier bridge facts and explicit reads across lookups. */
-    private String merge(AgentTask task, List<Hit> hits, String mode) {
-        var previous = task.selection;
-        var selected = new LinkedHashMap<String, Vector>();
-        var bridges = new LinkedHashSet<>(previous.bridges());
-        var scores = new LinkedHashMap<>(previous.scores());
-        var first = new Vector(hits.get(0));
-        selected.put(identity(first), first);
-        previous.hits().stream().filter(v -> task.excerpts.containsKey(identity(v)) || bridges.contains(identity(v)))
-                .forEach(v -> selected.putIfAbsent(identity(v), v));
-        var old = previous.hits().iterator();
-        var fresh = hits.stream().skip(1).map(Vector::new).iterator();
-        while (selected.size() < task.selectionLimit && (old.hasNext() || fresh.hasNext())) {
-            if (old.hasNext()) add(selected, old.next());
-            if (fresh.hasNext()) add(selected, fresh.next());
+            return formatRetrievalXml("read_document", "deep_read", admitted, task.selection.hits().size(), null, false);
         }
-        var keep = selected.values().stream().limit(task.selectionLimit).toList();
-        var keys = keep.stream().map(RagRetrievalService::identity).toList();
-        bridges.add(identity(first));
-        bridges.retainAll(keys);
-        scores.keySet().retainAll(keys);
-        for (String key : keys) scores.putIfAbsent(key, 0d);
-        task.selection = new Selection(keep, scores, List.copyOf(bridges));
-        task.noProgressRounds = keep.stream().map(RagRetrievalService::identity)
-                .toList().equals(previous.hits().stream().map(RagRetrievalService::identity).toList())
-                ? task.noProgressRounds + 1 : 0;
-        return feedback(mode, previous, snapshot(task));
+        // Even if all chunks were already in the ledger, show their existing [来源N] entries cleanly.
+        var existing = locateExisting(task, vectors);
+        return formatRetrievalXml("read_document", "deep_read", existing, task.selection.hits().size(),
+                "所读分块已在当前证据列表中，保留原来源编号", false);
     }
 
-    private static void add(Map<String, Vector> selected, Vector hit) {
-        selected.putIfAbsent(identity(hit), hit);
-    }
-
-    private String readBatch(AgentTask task, JsonNode args) {
-        JsonNode values = args.path("sources");
-        var indexes = values.isTextual()
-                ? Arrays.stream(values.asText().split(","))
-                .map(String::strip).filter(s -> !s.isBlank()).limit(7).toList()
-                : values.isArray() ? java.util.stream.StreamSupport.stream(values.spliterator(), false)
-                .map(JsonNode::asText).map(String::strip).filter(s -> !s.isBlank()).limit(7).toList()
-                : List.<String>of();
-        if (indexes.isEmpty() || indexes.size() > 6) return "sources 必须包含 1 至 6 个当前来源编号";
-        String focus = args.path("focus").asText("").strip();
-        int radius = args.path("context").asInt();
-        if (radius < 0 || radius > 4 || focus.length() > 256) return "context 取 0 至 4，focus 限 256 字符";
-        var keys = new ArrayList<String>();
-        var initial = snapshot(task);
-        for (String value : indexes) {
-            int index;
-            try { index = Integer.parseInt(value); }
-            catch (NumberFormatException invalid) { return "sources 只能包含整数编号"; }
-            if (index < 1 || index > initial.passages().size()) return "请使用当前上下文中存在的来源编号";
-            keys.add(identity(initial.passages().get(index - 1).source()));
+    private String graphSearch(AgentTask task, String query, int limit) {
+        if (query == null || query.isBlank()) return "请提供实体或关系查询";
+        var hits = sources.graphSearchHits(task, query, limit);
+        if (hits.isEmpty()) return "当前知识库没有可用的图谱实体命中";
+        var vectors = hits.stream().map(Vector::new).toList();
+        var admitted = admitVectors(task, vectors, Math.min(limit, 10));
+        if (!admitted.isEmpty()) {
+            task.noProgressRounds = 0;
+            return formatRetrievalXml("query_knowledge_graph", "graph", admitted, task.selection.hits().size(), null, false);
         }
-        var summaries = new ArrayList<String>();
-        for (String key : keys) summaries.add(readKey(task, key, focus, radius));
-        return "批量精读完成\n" + String.join("\n", summaries);
+        var existing = locateExisting(task, vectors);
+        return formatRetrievalXml("query_knowledge_graph", "graph", existing, task.selection.hits().size(),
+                "图谱命中分块已在当前证据列表中", false);
     }
 
     private String read(AgentTask task, int index, String focus, int radius) {
         if (radius < 0 || radius > 4 || focus.length() > 256) return "context 取 0 至 4，focus 限 256 字符";
-        if (index < 1 || index > task.shown.size()) return "请使用当前上下文中存在的来源编号";
-        String key = task.shown.get(index - 1);
+        var snap = snapshot(task);
+        int maxIdx = Math.max(task.shown.size(), snap.passages().size());
+        if (index < 1 || index > maxIdx) return "请使用当前上下文中存在的来源编号（1 至 " + maxIdx + "）";
+        String key = index <= task.shown.size()
+                ? task.shown.get(index - 1)
+                : identity(snap.passages().get(index - 1).source());
         return readKey(task, key, focus, radius);
     }
 
     private String readKey(AgentTask task, String key, String focus, int radius) {
-        var passage = snapshot(task).passages().stream().filter(p -> identity(p.source()).equals(key)).findFirst().orElse(null);
+        var snap = snapshot(task);
+        Passage passage = null;
+        int sourceNumber = -1;
+        for (int i = 0; i < snap.passages().size(); i++) {
+            var p = snap.passages().get(i);
+            if (identity(p.source()).equals(key)) {
+                passage = p;
+                sourceNumber = i + 1;
+                break;
+            }
+        }
         if (passage == null) return "来源已更新，请重新检索";
         String content = passage.source().content();
-        int offset = content.indexOf(focus);
+        int offset = focus.isEmpty() ? 0 : content.indexOf(focus);
         if (offset < 0 || radius > 0) {
             var anchor = ((Vector) passage.source()).hit();
             var hits = sources.read(task, anchor, offset < 0 ? focus : "", radius);
-            if (hits.isEmpty()) return "该文档未找到更多匹配原文。请换用文中短语。";
-            return merge(task, hits, "read");
+            if (hits == null || hits.isEmpty()) return "该文档未找到更多匹配原文。请换用文中短语或调整 context。";
+            var vectors = hits.stream().map(Vector::new).toList();
+            var admitted = admitVectors(task, vectors, 8);
+            if (!admitted.isEmpty()) {
+                task.noProgressRounds = 0;
+                return formatRetrievalXml("read", "deep_read", admitted, task.selection.hits().size(), null, false);
+            }
+            var existing = locateExisting(task, vectors);
+            return formatRetrievalXml("read", "deep_read", existing, task.selection.hits().size(),
+                    "相邻分块已在当前证据列表中", false);
         }
-        if (content.equals(passage.citation().snippet())) return "当前来源已展示全文";
+        if (content.equals(passage.citation().snippet())) {
+            // Already shown in full: if caller didn't specify focus/context, proactively hint or return notice.
+            return "当前来源 [来源" + sourceNumber + "] 已展示全文。如需查看相邻段落请传 context=2。";
+        }
         int position = content.codePointCount(0, offset);
         int length = content.codePointCount(0, content.length());
-        int begin = Math.max(0, Math.min(length - 1200, position - 400));
+        int window = Math.min(2400, properties.getMaxContextChars() < 2400 ? 1200 : 2400);
+        int begin = Math.max(0, Math.min(length - window, position - window / 3));
         String excerpt = content.substring(content.offsetByCodePoints(0, begin),
-                content.offsetByCodePoints(0, Math.min(length, begin + 1200)));
+                content.offsetByCodePoints(0, Math.min(length, begin + window)));
         task.excerpts.put(key, excerpt);
-        return "已定位原文，精读片段已加入最新证据";
+        task.evidenceVersion++;
+        task.noProgressRounds = 0;
+        var entry = new AdmittedEntry(sourceNumber, (Vector) passage.source(), excerpt);
+        return formatRetrievalXml("read", "excerpt", List.of(entry), task.selection.hits().size(),
+                "已定位原文并更新 [来源" + sourceNumber + "] 展示窗口", false);
+    }
+
+    private record AdmittedEntry(int index, Vector vector, String displayContent) {}
+
+    private static boolean isLedgerFull(AgentTask task) {
+        return task.selection.hits().size() >= MAX_LEDGER_PASSAGES;
+    }
+
+    /**
+     * Append newly discovered unique passages monotonically to {@code task.selection}, never evicting
+     * or renumbering previously admitted {@code [来源N]} entries.
+     */
+    private List<AdmittedEntry> admitVectors(AgentTask task, List<Vector> candidates, int maxAdd) {
+        if (candidates == null || candidates.isEmpty()) return List.of();
+        var list = new ArrayList<>(task.selection.hits());
+        var existingIds = new HashSet<String>(list.size() * 2);
+        for (Vector existing : list) {
+            existingIds.add(identity(existing));
+            task.contentSignatures.add(contentSignature(existing.content()));
+        }
+        var scores = new LinkedHashMap<>(task.selection.scores());
+        var bridges = new ArrayList<>(task.selection.bridges());
+        var admitted = new ArrayList<AdmittedEntry>();
+
+        for (Vector candidate : candidates) {
+            if (list.size() >= MAX_LEDGER_PASSAGES || admitted.size() >= maxAdd) break;
+            if (candidate == null || candidate.content() == null || candidate.content().isBlank()) continue;
+            String id = identity(candidate);
+            String sig = contentSignature(candidate.content());
+            if (!existingIds.add(id)) continue;
+            if (!task.contentSignatures.add(sig)) continue;
+            list.add(candidate);
+            int assignedIndex = list.size();
+            double sc = candidate.hit().score() != null ? candidate.hit().score() : 0.0;
+            scores.putIfAbsent(id, sc);
+            admitted.add(new AdmittedEntry(assignedIndex, candidate, candidate.content()));
+        }
+        if (!admitted.isEmpty()) {
+            task.selection = new Selection(List.copyOf(list), scores, List.copyOf(bridges));
+            task.evidenceVersion++;
+            task.assessed = null;
+            task.shown = list.stream().map(RagRetrievalService::identity).toList();
+        }
+        return admitted;
+    }
+
+    private List<AdmittedEntry> locateExisting(AgentTask task, List<Vector> candidates) {
+        var hits = task.selection.hits();
+        var indexById = new HashMap<String, Integer>();
+        for (int i = 0; i < hits.size(); i++) {
+            indexById.put(identity(hits.get(i)), i + 1);
+        }
+        var out = new ArrayList<AdmittedEntry>();
+        var seen = new HashSet<Integer>();
+        for (Vector v : candidates) {
+            Integer idx = indexById.get(identity(v));
+            if (idx != null && seen.add(idx)) {
+                out.add(new AdmittedEntry(idx, hits.get(idx - 1), hits.get(idx - 1).content()));
+            }
+        }
+        return out;
+    }
+
+    /** WeKnora-style compact XML tool output carrying full newly admitted [来源N] passages directly. */
+    private static String formatRetrievalXml(String tool, String mode, List<AdmittedEntry> entries,
+                                             int totalSources, String notice, boolean emptyAdded) {
+        var out = new StringBuilder(2048);
+        out.append("<retrieval tool=\"").append(tool)
+                .append("\" mode=\"").append(mode)
+                .append("\" returned=\"").append(entries.size())
+                .append("\" total_sources=\"").append(totalSources)
+                .append("\">\n");
+        if (notice != null && !notice.isBlank()) {
+            out.append("<notice>").append(escapeXml(notice)).append("</notice>\n");
+        }
+        if (emptyAdded && entries.isEmpty()) {
+            out.append("<hint>未新增原文片段。请换用更具体的实体/专名、切换 keyword 或 semantic 模式，或用 read(source=N, context=2) 扩展已有相关来源的相邻段落。</hint>\n");
+        }
+        int budget = MAX_TOOL_OUTPUT_CHARS;
+        int perItemCap = entries.isEmpty() ? MAX_PER_PASSAGE_TOOL_CHARS
+                : Math.min(MAX_PER_PASSAGE_TOOL_CHARS, Math.max(2_400, budget / entries.size()));
+        int omitted = 0;
+        for (var entry : entries) {
+            if (budget <= 200) {
+                omitted++;
+                continue;
+            }
+            var hit = entry.vector().hit();
+            String rawBody = entry.displayContent() == null ? "" : entry.displayContent();
+            int allowed = Math.min(perItemCap, budget);
+            int rawCodePoints = rawBody.codePointCount(0, rawBody.length());
+            String body = truncateCodePoints(rawBody, allowed);
+            boolean clipped = rawCodePoints > allowed;
+            StringBuilder block = new StringBuilder(body.length() + 192);
+            block.append("<context id=\"来源").append(entry.index())
+                    .append("\" doc=\"").append(escapeAttr(hit.docName()))
+                    .append("\" type=\"").append(escapeAttr(hit.fileType())).append("\">\n")
+                    .append(escapeXml(body));
+            if (clipped) {
+                block.append("\n...[片段较长已截断，可调用 read(source=").append(entry.index())
+                        .append(", focus=\"关键词\") 查看完整原文]");
+            }
+            block.append("\n</context>\n");
+            out.append(block);
+            budget -= body.codePointCount(0, body.length());
+        }
+        if (omitted > 0) {
+            out.append("<omitted count=\"").append(omitted).append("\" reason=\"tool_output_budget\"/>\n");
+        }
+        out.append("</retrieval>");
+        return out.toString();
     }
 
     private List<RagEvidence> current(AgentTask task) {
@@ -274,7 +528,18 @@ record AgentEvidence(RagRetrievalService retrieval, RetrievalPipeline pipeline,
     }
 
     private EvidenceBuilder builder(AgentTask task) {
-        return prompts.evidenceBuilder(task.turn.question(), task.turn.attachments().text());
+        // Use generous Agent-only budgets in production so 4096-char chunks aren't truncated,
+        // while preserving small test budgets (e.g. config.setMaxContextChars(1800)) and leaving QUICK untouched.
+        if (properties.getMaxContextChars() < 10_000) {
+            return prompts.evidenceBuilder(task.turn.question(), task.turn.attachments().text());
+        }
+        var agentProps = new RagChatProperties();
+        agentProps.setMaxContextChars(Math.max(properties.getMaxContextChars(), AGENT_MAX_CONTEXT_CHARS));
+        agentProps.setEvidenceTokens(Math.max(properties.getEvidenceTokens(), AGENT_EVIDENCE_TOKENS));
+        agentProps.setTwoTierRenderingEnabled(false);
+        // Never reorder passages chronologically in Agent mode so monotonic [来源1..N] numbers stay stable!
+        agentProps.setChronologicalReorderEnabled(false);
+        return new EvidenceBuilder(agentProps, task.turn.question(), AGENT_BYTE_BUDGET);
     }
 
     EvidenceSnapshot preview(AgentTask task) {
@@ -295,12 +560,12 @@ record AgentEvidence(RagRetrievalService retrieval, RetrievalPipeline pipeline,
                 : task.queries.get(task.queries.size() - 1);
         if (!task.keywordTried) {
             for (String candidate : keywordCandidates(seed)) {
-                var hits = sources.keyword(task, candidate, properties.getTopK());
+                var hits = sources.keyword(task, candidate, DEFAULT_FOLLOWUP_LIMIT);
                 if (hits != null && hits.isPresent() && !hits.get().isEmpty()) {
                     task.keywordTried = true;
                     task.keywords.add(candidate.toLowerCase(Locale.ROOT));
-                    merge(task, hits.get(), "keyword-fallback");
-                    return true;
+                    var added = admitVectors(task, hits.get().stream().map(Vector::new).toList(), 4);
+                    if (!added.isEmpty()) return true;
                 }
             }
             task.keywordTried = true;
@@ -312,8 +577,8 @@ record AgentEvidence(RagRetrievalService retrieval, RetrievalPipeline pipeline,
                 task.readTried = true;
                 var hits = sources.read(task, anchor, "", 1);
                 if (hits != null && !hits.isEmpty()) {
-                    merge(task, hits, "read-fallback");
-                    return true;
+                    var added = admitVectors(task, hits.stream().map(Vector::new).toList(), 4);
+                    if (!added.isEmpty()) return true;
                 }
             }
         }
@@ -331,13 +596,13 @@ record AgentEvidence(RagRetrievalService retrieval, RetrievalPipeline pipeline,
 
     EvidenceSnapshot snapshot(AgentTask task) {
         if (task.selection.hits().isEmpty()) return EvidenceSnapshot.EMPTY;
+        // Preserve monotonic insertion order — NEVER re-sort and shift [来源N] indices!
         var valid = new ArrayList<>(current(task));
         var quotes = new HashMap<RagEvidence, String>();
         for (var item : valid) {
             String excerpt = task.excerpts.get(identity(item));
             if (excerpt != null) quotes.put(item, excerpt);
         }
-        valid.sort(Comparator.comparing(e -> !quotes.containsKey(e)));
         return builder(task).build(valid, quotes);
     }
 
@@ -345,17 +610,14 @@ record AgentEvidence(RagRetrievalService retrieval, RetrievalPipeline pipeline,
     EvidenceSnapshot present(AgentTask task) {
         int before = task.selection.hits().size();
         var snapshot = snapshot(task);
-        // Revalidation may withdraw one stale hit after the initial Jev review. Keep the
-        // remaining current hits instead of discarding the whole snapshot. The snapshot ID,
-        // citation validation and final answer review still prevent stale references from
-        // crossing the boundary, while the loop can continue with usable evidence.
         if (task.snapshot == null && task.jev != null && before != task.selection.hits().size()) {
             task.assessed = null;
             task.quality = null;
         }
         String key = snapshot.id();
-        if (!task.queries.isEmpty() || !task.selection.scores().isEmpty() || !task.excerpts.isEmpty()) assess(task, snapshot);
-        // Source numbers and ranking can change without yielding any new text.
+        if (!task.queries.isEmpty() || !task.selection.scores().isEmpty() || !task.excerpts.isEmpty()) {
+            assess(task, snapshot);
+        }
         boolean progress = false;
         for (var p : snapshot.passages()) {
             String id = identity(p.source());
@@ -380,6 +642,51 @@ record AgentEvidence(RagRetrievalService retrieval, RetrievalPipeline pipeline,
             task.assessed = key;
         }
         return task.quality;
+    }
+
+    private static boolean isSearchBudgetExceeded(AgentTask task) {
+        return task.searchRounds >= MAX_RESEARCH_STEPS || task.noProgressRounds >= 3;
+    }
+
+    private static String notAdmitted(String reason) {
+        return "<error code=\"DECISION_TOOL_NOT_ADMITTED\">" + escapeXml(reason) + "</error>";
+    }
+
+    private static String normalizeMode(String raw) {
+        if (raw == null || raw.isBlank()) return "hybrid";
+        String m = raw.trim().toLowerCase(Locale.ROOT);
+        return switch (m) {
+            case "hybrid", "semantic", "keyword" -> m;
+            default -> null;
+        };
+    }
+
+    private int clampLimit(int requested) {
+        if (requested <= 0) return DEFAULT_FOLLOWUP_LIMIT;
+        return Math.max(1, Math.min(requested, 20));
+    }
+
+    static String contentSignature(String content) {
+        if (content == null) return "";
+        String normalized = WHITESPACE.matcher(content.trim().toLowerCase(Locale.ROOT)).replaceAll(" ");
+        return DigestUtil.md5Hex(normalized);
+    }
+
+    private static String truncateCodePoints(String text, int maxCp) {
+        if (text == null || text.isEmpty() || maxCp <= 0) return "";
+        int cp = text.codePointCount(0, text.length());
+        if (cp <= maxCp) return text;
+        return text.substring(0, text.offsetByCodePoints(0, maxCp)) + "...";
+    }
+
+    private static String escapeAttr(String s) {
+        if (s == null) return "";
+        return escapeXml(s).replace("\"", "&quot;").replace("'", "&apos;");
+    }
+
+    private static String escapeXml(String s) {
+        if (s == null) return "";
+        return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;");
     }
 
     static BooleanSupplier cancelled(AgentTask task) {

@@ -9,12 +9,7 @@ import com.fasterxml.jackson.annotation.JsonIgnore;
 
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
-import java.util.ArrayList;
-import java.util.List;
-import java.util.LinkedHashMap;
-import java.util.Map;
-import java.util.HashSet;
-import java.util.Set;
+import java.util.*;
 
 /** Short-lived business state. No SDK object, credentials or process-local retrieval session crosses replicas. */
 final class AgentTask {
@@ -23,12 +18,12 @@ final class AgentTask {
     public String run;
     public OffsetDateTime asOf;
     public Selection selection = Selection.unranked(List.of());
-    public int selectionLimit = 12;
     public boolean skipJev;
     public Map<String, String> excerpts = new LinkedHashMap<>();
     public List<String> queries = new ArrayList<>();
     public Set<String> keywords = new HashSet<>();
     public Set<String> seen = new HashSet<>();
+    public Set<String> contentSignatures = new HashSet<>();
     public int searchRounds;
     public int noProgressRounds;
     public boolean keywordTried;
@@ -43,9 +38,21 @@ final class AgentTask {
     public String approved;
     /** Finalize hook outcome, retained for trace/debugging without exposing the raw answer. */
     public String finishReason;
-    public boolean answerReviewAttempted;
-    public boolean answerReviewPassed;
     public List<RagCitation> sources = List.of();
+
+    // Monotonic ledger + KV-cache-stable Step-0 envelope + 3-boundary JEV harness state.
+    public int initialPassageCount = -1;
+    public String initialUserEnvelope;
+    public int evidenceVersion;
+    public int lastJevEvidenceVersion = -1;
+    public int jevCallsUsed;
+    public int jevBudget = JevDecisionPolicy.DEFAULT_DECISION_BUDGET;
+    public String focus = JevDecisionPolicy.Focus.RESEARCH.name();
+    public List<String> failedChecks = new ArrayList<>();
+    public List<JevDecisionPolicy.DecisionReceipt> receipts = new ArrayList<>();
+    public int verifySteers;
+    public String pendingVerifyFeedback;
+
     @JsonIgnore String previous;
 
     AgentTask() {}
@@ -54,5 +61,16 @@ final class AgentTask {
         this.turn = turn;
         this.session = session;
         asOf = OffsetDateTime.now(ZoneOffset.UTC);
+    }
+
+    boolean tryReserveJevBudget() {
+        if (jevCallsUsed >= jevBudget) return false;
+        jevCallsUsed++;
+        return true;
+    }
+
+    void recordReceipt(JevDecisionPolicy.DecisionReceipt receipt) {
+        if (receipt == null) return;
+        if (receipts.size() < 24) receipts.add(receipt);
     }
 }

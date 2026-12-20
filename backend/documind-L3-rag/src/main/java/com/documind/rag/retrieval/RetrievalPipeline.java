@@ -127,6 +127,12 @@ public class RetrievalPipeline {
 
     public Optional<Round> lookup(List<String> ids, List<String> queries, OffsetDateTime asOf, EvidenceBuilder builder,
                                   Selection prior, Map<String, String> excerpts, BooleanSupplier cancelled, int requestedTopK) {
+        return lookup(ids, queries, asOf, builder, prior, excerpts, cancelled, requestedTopK, false);
+    }
+
+    public Optional<Round> lookup(List<String> ids, List<String> queries, OffsetDateTime asOf, EvidenceBuilder builder,
+                                  Selection prior, Map<String, String> excerpts, BooleanSupplier cancelled,
+                                  int requestedTopK, boolean semanticOnly) {
         var control = new Control(cancelled, new AtomicReference<>());
         control.check();
         var scope = ids.stream().distinct().toList();
@@ -134,10 +140,10 @@ public class RetrievalPipeline {
         // Agent-side lookup uses the normal cross-encoder reranker and defers JEV
         // sufficiency checks to the Agent hook. This avoids duplicate JEV pressure
         // on the ReAct path while QUICK keeps its existing JEV policy.
-        var session = retrieval.open(cancelled, config.getFeedbackKinds(), null, diagnostics, asOf, true);
+        var session = retrieval.open(cancelled, config.getFeedbackKinds(), null, diagnostics, asOf, false, semanticOnly);
         var plan = Plan.fixed(builder.question(), queries.stream().map(this::normalize).distinct().toList());
         int topK = Math.max(1, Math.min(requestedTopK, 100));
-        var run = new Run(plan, scope, topK, diagnostics, control, session, builder, true);
+        var run = new Run(plan, scope, topK, diagnostics, control, session, builder, false);
         run.evidence = session.restore(scope, prior);
         for (var item : run.evidence) {
             String quote = excerpts.get(RagRetrievalService.identity(item));
@@ -148,6 +154,36 @@ public class RetrievalPipeline {
         if (!run.search(expand ? Step.EXPAND : Step.SEARCH, plan.queries(), expand ? run.evidence : List.of()))
             return Optional.empty();
         return Optional.of(new Round(session.selection(run.evidence), run.snapshot, run.quality));
+    }
+
+    /**
+     * Fresh per-query ranked lookup for the Agent's monotonic evidence ledger.
+     * Ranks candidates purely against the focused sub-query without mixing or evicting earlier hops.
+     */
+    public Optional<List<RagEvidence.Vector>> searchFresh(List<String> ids, List<String> queries,
+                                                          OffsetDateTime asOf, BooleanSupplier cancelled,
+                                                          int requestedTopK, boolean semanticOnly) {
+        var control = new Control(cancelled, new AtomicReference<>());
+        control.check();
+        var scope = ids.stream().distinct().toList();
+        var normalized = queries.stream().map(this::normalize).filter(q -> !q.isBlank()).distinct().toList();
+        if (scope.isEmpty() || normalized.isEmpty()) return Optional.of(List.of());
+        var diagnostics = RetrievalDiagnostics.online(false);
+        var session = retrieval.open(cancelled, config.getFeedbackKinds(), null, diagnostics, asOf, true, semanticOnly);
+        int topK = Math.max(1, Math.min(requestedTopK, 50));
+        var targets = scope.stream().map(id -> new RagRetrievalService.Target(id, normalized, topK)).toList();
+        try {
+            var hits = session.search(targets, false, null, List.of());
+            return Optional.of(hits.stream()
+                    .filter(RagEvidence.Vector.class::isInstance)
+                    .map(RagEvidence.Vector.class::cast)
+                    .toList());
+        } catch (CancellationException cancelledCall) {
+            throw cancelledCall;
+        } catch (RuntimeException unavailable) {
+            log.warn("Agent fresh lookup failed ({})", unavailable.getClass().getSimpleName());
+            return Optional.empty();
+        }
     }
 
     private enum Step { STANDARD, QUICK, EXPAND, PLAN_SEARCH, SEARCH }

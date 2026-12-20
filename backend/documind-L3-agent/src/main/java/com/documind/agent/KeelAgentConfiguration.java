@@ -3,19 +3,18 @@ package com.documind.agent;
 import com.documind.kb.service.KnowledgeBaseCatalog;
 import com.documind.kb.service.KnowledgeVectorSearchService;
 import com.documind.rag.attachment.ChatAttachmentService;
-import com.documind.rag.prompt.RagPromptBuilder;
-import com.documind.repository.chat.ChatClient;
-import com.documind.repository.embedding.config.AiModelProperties;
-import com.documind.repository.rerank.JevDecisionClient;
-import com.documind.repository.rerank.ResourceLimiter;
 import com.documind.rag.config.RagChatProperties;
+import com.documind.rag.config.RagChatProperties.GroundingMode;
+import com.documind.rag.prompt.RagPromptBuilder;
 import com.documind.rag.retrieval.RagRetrievalService;
 import com.documind.rag.retrieval.RetrievalPipeline;
 import com.documind.rag.service.AgentChat;
+import com.documind.repository.chat.ChatClient;
+import com.documind.repository.rerank.JevDecisionClient;
+import com.documind.repository.rerank.ResourceLimiter;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.keel.client.*;
 import io.grpc.ManagedChannel;
-import java.time.Duration;
 import io.grpc.ManagedChannelBuilder;
 import org.jooq.DSLContext;
 import org.springframework.beans.factory.annotation.Value;
@@ -23,7 +22,8 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.data.redis.core.StringRedisTemplate;
-import com.documind.rag.config.RagChatProperties.GroundingMode;
+
+import java.time.Duration;
 
 @Configuration(proxyBeanMethods = false)
 @ConditionalOnProperty("keel.hooks.port")
@@ -57,22 +57,23 @@ class KeelAgentConfiguration {
     AgentHooks docuMindHooks(AgentStore store, RagRetrievalService retrieval, RetrievalPipeline pipeline,
                             RagPromptBuilder prompts, RagChatProperties config, JevDecisionClient jev, ObjectMapper json,
                             KnowledgeBaseCatalog catalog, KnowledgeVectorSearchService search, ResourceLimiter limits,
-                            @Value("${rag.agent.grounding-mode:OPEN}") String mode, ChatClient chat,
-                            AiModelProperties models) {
+                            @Value("${rag.agent.grounding-mode:OPEN}") String mode) {
         var sources = new AgentSources(catalog, search, limits);
+        // Legacy per-step pipeline.judgeEvidence is skipped (skipJev=true) because JevRouter owns
+        // all three bounded JEV decision boundaries (Intake, Pre-Step Focus, Turn-Stopping Answer Verify).
         return new AgentHooks(store, new AgentEvidence(retrieval, pipeline, prompts, config, sources), new JevRouter(jev),
-                json, GroundingMode.valueOf(mode.trim().toUpperCase()), new AgentAnswerRepair(chat, models), true);
+                json, GroundingMode.valueOf(mode.trim().toUpperCase()), true);
     }
 
     @Bean OnRunStartHook agentStart(AgentHooks hooks) { return hooks::start; }
     @Bean BuildContextHook agentContext(AgentHooks hooks) { return hooks::context; }
+    @Bean AfterLLMHook agentAfterLlm(AgentHooks hooks) { return hooks::afterLlm; }
     @Bean ExecuteToolHook searchTool(AgentHooks hooks) { return hooks.tool("search"); }
     @Bean ExecuteToolHook searchBatchTool(AgentHooks hooks) { return hooks.tool("search_batch"); }
     @Bean ExecuteToolHook listDocumentsTool(AgentHooks hooks) { return hooks.tool("list_documents"); }
     @Bean ExecuteToolHook readTool(AgentHooks hooks) { return hooks.tool("read"); }
     @Bean ExecuteToolHook readDocumentTool(AgentHooks hooks) { return hooks.tool("read_document"); }
     @Bean ExecuteToolHook graphTool(AgentHooks hooks) { return hooks.tool("query_knowledge_graph"); }
-    @Bean ExecuteToolHook readBatchTool(AgentHooks hooks) { return hooks.tool("read_batch"); }
     @Bean ExecuteToolHook assessTool(AgentHooks hooks) { return hooks.tool("assess"); }
     @Bean FinalizeAnswerHook agentFinish(AgentHooks hooks) { return hooks::finish; }
 }

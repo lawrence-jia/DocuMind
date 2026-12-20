@@ -928,7 +928,7 @@ public class KnowledgeChunkMapper {
                                    ELSE strpos(lower(""" + DISPLAY_CONTENT + """
                                    ), lower(?))>0 END
                         ORDER BY abs(c.chunk_index-a.chunk_index), c.chunk_index, c.id
-                        LIMIT 4
+                        LIMIT 8
                         """, chunkId, collection, JooqPgSupport.timestamptz(asOf), JooqPgSupport.timestamptz(asOf),
                         docId, version, phrase, radius, phrase).fetch(this::toVectorHit);
     }

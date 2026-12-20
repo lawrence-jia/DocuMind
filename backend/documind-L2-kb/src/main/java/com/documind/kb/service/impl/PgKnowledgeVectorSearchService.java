@@ -614,7 +614,7 @@ public class PgKnowledgeVectorSearchService implements KnowledgeVectorSearchServ
 
     @Override
     public List<Hit> readDocument(String collection, Hit anchor, String phrase, int radius, OffsetDateTime asOf) {
-        if (radius < 0 || radius > 2 || phrase.length() > 256 || phrase.isBlank() && radius == 0)
+        if (radius < 0 || radius > 4 || phrase.length() > 256 || phrase.isBlank() && radius == 0)
             throw new IllegalArgumentException("精读范围不合法");
         if (retainCurrent(collection, List.of(anchor), asOf).isEmpty()) return List.of();
         return chunks.readDocument(collection, anchor.docId(), anchor.chunkId(), anchor.publishedParseVersion(),
@@ -631,7 +631,11 @@ public class PgKnowledgeVectorSearchService implements KnowledgeVectorSearchServ
         var anchor = lexicalHit(row, "document");
         var result = new ArrayList<Hit>();
         result.add(anchor);
-        result.addAll(readDocument(collection, anchor, phrase == null ? "" : phrase, Math.min(radius, 4), asOf));
+        String cleanPhrase = phrase == null ? "" : phrase.strip();
+        int boundedRadius = Math.max(0, Math.min(radius, 4));
+        if (!cleanPhrase.isBlank() || boundedRadius > 0) {
+            result.addAll(readDocument(collection, anchor, cleanPhrase, boundedRadius, asOf));
+        }
         return result.stream().limit(20).toList();
     }
 

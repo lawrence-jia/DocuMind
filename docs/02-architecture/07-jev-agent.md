@@ -13,21 +13,25 @@
 | [Rust Keel 的选择器](https://github.com/codejunkie99/keel/blob/5cef4569e7f850a3b85dc998cc64c64e944c80a0/crates/jev-core/src/lib.rs#L320) | 同时审查整组证据和每个候选材料，低把握时沿用安全路径。 | JEV 只返回 `ANSWER_CANDIDATE`、`RESEARCH` 或错误状态。它不生成检索词、知识库 ID、调用参数或答案。 |
 | [Rust Keel 的循环](https://github.com/codejunkie99/keel/blob/5cef4569e7f850a3b85dc998cc64c64e944c80a0/crates/dsh/agent-loop/src/agent.rs#L876) | 保留完整工具轨迹，由模型决定继续检查还是回答。 | DocuMind 始终启动同一条 ReAct 轨迹，模型可以按需继续 `search` 和 `read`。Jev 不设置搜索轮次上限。 |
 
-## 请求路径
+## 请求路径与三边界设计
 
-1. [AgentHooks](../../backend/documind-L3-agent/src/main/java/com/documind/agent/AgentHooks.java) 启动一条统一 ReAct 轨迹，并绑定本轮工具。Jev 不可用时不做投机式审查，检索工具仍然可用。
-2. [AgentEvidence.initial](../../backend/documind-L3-agent/src/main/java/com/documind/agent/AgentEvidence.java) 复用 `RetrievalPipeline.lookup` 完成首轮召回、重排和证据合并。完整检索失败时保留轻量预览，后续由模型自主补查。
-3. [JevRouter](../../backend/documind-L3-agent/src/main/java/com/documind/agent/JevRouter.java) 以原问题和当前编号材料为数据，一次批量审查 `sufficient`、`coverage`、`consistent` 和 `fit_i`。Jev 只提供审查信号，不改变工具集合或绕过循环。
-4. [JevDecisionClient](../../backend/documind-L1-repository/src/main/java/com/documind/repository/rerank/JevDecisionClient.java) 复用现有连接池和并发额度。响应缺字段、越界或类型错误时统一降级为 `INVALID`。
-5. `BuildContext` 每轮补充重新验证的材料，编号从 1 开始。模型可以继续 search/read，不由 DocuMind 设置搜索轮次上限。`FinalizeAnswer` 使用同一份快照做引用校验，并在有证据时执行第二次答案审查。
+1. [AgentHooks](../../backend/documind-L3-agent/src/main/java/com/documind/agent/AgentHooks.java) 在自有 Java Keel 骨架上启动统一 ReAct 轨迹并绑定 8 个渐进式工具（`search`、`search_batch`、`list_documents`、`read`、`read_document`、`query_knowledge_graph`、`assess`、`propose_memory`）。
+2. [AgentEvidence](../../backend/documind-L3-agent/src/main/java/com/documind/agent/AgentEvidence.java) 通过 `RetrievalPipeline.searchFresh` 执行无 `gapContext` 污染的独立召回与重排，并维护单调追加式证据台账（上限 56 条，`[来源1..N]` 永不重排、永不驱逐前跳证据）。
+3. [JevRouter](../../backend/documind-L3-agent/src/main/java/com/documind/agent/JevRouter.java) 与纯确定性策略类 [JevDecisionPolicy](../../backend/documind-L3-agent/src/main/java/com/documind/agent/JevDecisionPolicy.java) 共同执行三个有界 JEV 决策边界（单轮硬预算 6 次 JEV 调用，每次产出 `DecisionReceipt` 审计收据）：
+   - **Boundary 1 (Intake)**：在 `OnRunStart` 对首轮证据一次发起双信号审查：`choice(select: answer_now|search_more|deep_read|escalate)` + `noul(sufficient, coverage, consistent, fit_answer)`；严格校验 `choice === argmax`、概率和 `|sum - 1| <= 0.01` 与最小边际 `margin >= 0.05`，仅双信号均过关时输出 `ANSWER_CANDIDATE`。
+   - **Boundary 2 (Pre-Step Focus)**：在 `BuildContext`（检索第 2、4 轮且证据版本递增时）复评当前焦点（`ANSWER` / `DEEP_READ` / `RESEARCH`），在保持 Step-0 前缀字节级稳定（KV-cache 友好）的前提下，仅于最新非 `assess` 工具输出末尾附注简洁焦点提醒。
+   - **Boundary 3 (Turn-Stopping Answer Verification)**：在 `AfterLLM`（模型停止调工具准备作答时）先做 Stage 1 确定性结构审查（空回答、引用越界、零工具首轮拒答拦截、推理中文档撤回快照保护），再做 Stage 2 五问语义审查 `noul(addresses_task, evidence_supports, missing_evidence, bad_citation, kb_has_answer)`（视窗最多 44 条 / 64,000 字符，自动优先囊括全部被引用 `[来源N]` 编号；当 Intake 已判定 `RESEARCH`/`DEEP_READ` 且模型 0 工具提前收尾时启用更严门槛）。未通过时通过合成 `assess` 工具调用做至多 1 次有界纠偏或补查引导，并同步翻转 `task.focus`。
+4. [JevDecisionClient](../../backend/documind-L1-repository/src/main/java/com/documind/repository/rerank/JevDecisionClient.java) 保留原生 `systemone` 路径 `select(...)` 不变，新增 `evaluate(...)` 同时支持原生 `systemone` 与显式配置的 `openai-chat` 结构化适配器（绝不从 `systemone` 静默降级）。响应缺字段、越界或不一致时统一 fail-closed 为 `INVALID` / `RESEARCH`。
+5. `FinalizeAnswer` 复用同一快照完成最终来源重验与引用校验；若 `AfterLLM` 已在同一快照通过验证则复用收据避免重复 JEV 调用。
 
 ## 决策与回退
 
 | `AGENT.extraData.jev.route` | 进入条件 | 作用 |
 | --- | --- | --- |
-| `ANSWER_CANDIDATE` | 完整性、覆盖、一致性和至少一条必要材料均达到 0.80 | 记录为审查通过候选，仍进入完整 ReAct 轨迹。 |
-| `RESEARCH` | 任一审查项未达到阈值 | 记录为需要继续研究，模型可继续 search/read。 |
-| `EMPTY`、`INVALID`、`UNAVAILABLE` | 没有材料、响应异常或服务不可用 | 不授权提前回答，仍沿用工具路径。 |
+| `ANSWER_CANDIDATE` | `select == answer_now`（满足 `confidence >= 0.35`、`margin >= 0.05`）且 `sufficient`、`coverage`、`consistent`、`fit_answer` 均达到 `0.80` | 焦点设为 `ANSWER`，提示模型核对后直接带引用作答，仍保留工具能力。 |
+| `DEEP_READ` | `select == deep_read` 且校验通过 | 焦点设为 `DEEP_READ`，引导模型优先用 `read(context=2)` 精读相邻分块。 |
+| `RESEARCH` | 任一必检维度未达阈值或 `select == search_more` | 焦点设为 `RESEARCH`，引导模型拆解实体与多跳链条继续检索。 |
+| `EMPTY`、`INVALID`、`UNAVAILABLE`、`BUDGET_EXHAUSTED` | 无材料、响应格式非法、服务不可用或超出单轮 6 次预算 | fail-closed 回退至 `RESEARCH`，不授权提前收尾。 |
 
 审查结果须是完整的 `noul` 对象，每项分数必须位于 0 到 1。宿主只在四类审查都达到 0.80 时记录 `ANSWER_CANDIDATE`，不因此裁剪证据或提前结束循环。
 

@@ -20,22 +20,41 @@ def jev_reply(body):
     """The peer uses the real native request format. Only the decisions are controlled."""
     assert body['model'] == 'jev-test'
     questions = body['questions']
+    if 'addresses_task' in questions:
+        answers = {
+            'addresses_task': {'type': 'noul', 'noul': .96},
+            'evidence_supports': {'type': 'noul', 'noul': .96},
+            'missing_evidence': {'type': 'noul', 'noul': .04},
+            'bad_citation': {'type': 'noul', 'noul': .02},
+            'kb_has_answer': {'type': 'noul', 'noul': .96},
+        }
+        return {'model': 'jev-test', 'answers': answers}
     answers = {key: {'type': 'noul', 'noul': .98} for key in questions}
     if 'sufficient' in questions:
-        count = len(body['state']['passages'])
-        assert set(questions) == {'sufficient', 'coverage', 'consistent'}
+        assert {'sufficient', 'coverage', 'consistent'}.issubset(set(questions))
         state = body['state']
-        assert set(state) == {'query', 'passages'} and 0 < len(state['passages']) <= 4
+        assert {'query', 'passages'}.issubset(set(state)) and 0 < len(state['passages']) <= 44
         question = state['query']
         selections.append(question)
         direct = question in routed
         score = .98 if direct else .05
-        for key in ('sufficient', 'coverage', 'consistent'):
-            answers[key]['noul'] = score
+        for key in ('sufficient', 'coverage', 'consistent', 'fit_answer'):
+            if key in answers:
+                answers[key]['noul'] = score
+        if 'select' in questions:
+            if direct:
+                answers['select'] = {'type': 'choice', 'choice': 'answer_now', 'confidence': .92,
+                                     'probabilities': {'answer_now': .92, 'search_more': .04, 'deep_read': .02, 'escalate': .02}}
+            else:
+                answers['select'] = {'type': 'choice', 'choice': 'search_more', 'confidence': .85,
+                                     'probabilities': {'answer_now': .05, 'search_more': .85, 'deep_read': .05, 'escalate': .05}}
         if question == 'partial':
             answers['sufficient']['noul'] = .05
         if question == 'weak':
             answers['sufficient']['noul'] = .51
+            if 'select' in answers:
+                answers['select'] = {'type': 'choice', 'choice': 'answer_now', 'confidence': .52,
+                                     'probabilities': {'answer_now': .52, 'search_more': .44, 'deep_read': .02, 'escalate': .02}}
         if question == 'invalid':
             answers.pop('coverage')
     return {'model': 'jev-test', 'answers': answers}
@@ -62,18 +81,22 @@ def model_reply(body):
         assert release.wait(18)
         return None
     calls = [msg['name'] for msg in messages if msg['role'] == 'tool']
+    tool_outputs = '\n'.join(msg['content'] for msg in messages if msg['role'] == 'tool')
+    visible = evidence + '\n' + tool_outputs
     tools = {t['function']['name'] for t in body['tools']}
+    expected_tools = {'search', 'search_batch', 'list_documents', 'read', 'read_document',
+                      'query_knowledge_graph', 'assess', 'propose_memory'}
     if question in routed:
-        assert tools == {'search', 'search_batch', 'read', 'assess', 'propose_memory'} and evidence and not calls
+        assert tools == expected_tools and evidence and (not calls or (question == 'uncited' and calls == ['assess']))
         sequence = []
     else:
-        assert tools == {'search', 'search_batch', 'read', 'assess', 'propose_memory'}
+        assert tools == expected_tools
         if not calls:
             # Fresh questions have already had a ranked pass. Follow-ups must resolve the subject first.
             if question != 'follow-up':
                 assert evidence
             if evidence:
-                assert '200 ms' in evidence and '证据检查' in reminder
+                assert '200 ms' in evidence and ('证据检查' in reminder or 'JEV 初查焦点' in reminder)
         sequence = [('search', {'query': 'response time' if question == 'latency' else 'latency'})]
     if question == 'batch' and not calls:
         return {'content': '', 'tool_calls': [
@@ -98,8 +121,8 @@ def model_reply(body):
     if question == 'uncited':
         return {'content': 'No evidence [来源99]'}
     if question in ('reader', 'lexical'):
-        assert 'Zircon' in evidence and 'hidden' not in evidence
-        return {'content': 'Zircon [来源1]'}
+        assert 'Zircon' in visible and 'hidden' not in visible
+        return {'content': 'Zircon [来源2]'}
     assert ('200 ms' in evidence) == (question != 'second-kb')
     assert ('120 ms' in evidence) == (question in ('second-kb', 'both'))
     if question == 'withdraw':
@@ -325,8 +348,8 @@ def verify(h, stack, work, jar, pg, db_port, password, settings, sql, model_port
     for question, tool in [('reader', 'read'), ('lexical', 'search')]:
         with chat(question, question) as r:
             result = dict(h.frames(r))
-        assert 'finish' in result and result['message']['delta'] == 'Zircon [来源1]', result
-        assert result['sources']['sources'][0]['chunkId'] == 'next'
+        assert 'finish' in result and result['message']['delta'] == 'Zircon [来源2]', result
+        assert any(c['chunkId'] == 'next' for c in result['sources']['sources'])
         assert agent_trace(result['meta']['taskId'])['tools'] == [tool]
     print('PASS document focus and keyword search include published text only', flush=True)
 
