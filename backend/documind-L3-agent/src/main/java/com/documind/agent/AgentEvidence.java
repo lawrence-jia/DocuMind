@@ -369,6 +369,12 @@ record AgentEvidence(RagRetrievalService retrieval, RetrievalPipeline pipeline,
 
     RetrievalPipeline.Quality assess(AgentTask task, EvidenceSnapshot snapshot) {
         String key = snapshot.id();
+        if (task.skipJev) {
+            task.quality = snapshot.passages().isEmpty()
+                    ? RetrievalPipeline.Quality.EMPTY : RetrievalPipeline.Quality.SUFFICIENT;
+            task.assessed = key;
+            return task.quality;
+        }
         if (!key.equals(task.assessed)) {
             task.quality = pipeline.judgeEvidence(task.turn.question(), snapshot);
             task.assessed = key;

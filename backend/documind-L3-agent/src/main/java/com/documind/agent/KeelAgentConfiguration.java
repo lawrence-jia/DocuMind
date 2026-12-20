@@ -61,7 +61,7 @@ class KeelAgentConfiguration {
                             AiModelProperties models) {
         var sources = new AgentSources(catalog, search, limits);
         return new AgentHooks(store, new AgentEvidence(retrieval, pipeline, prompts, config, sources), new JevRouter(jev),
-                json, GroundingMode.valueOf(mode.trim().toUpperCase()), new AgentAnswerRepair(chat, models));
+                json, GroundingMode.valueOf(mode.trim().toUpperCase()), new AgentAnswerRepair(chat, models), true);
     }
 
     @Bean OnRunStartHook agentStart(AgentHooks hooks) { return hooks::start; }

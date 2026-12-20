@@ -24,6 +24,7 @@ final class AgentTask {
     public OffsetDateTime asOf;
     public Selection selection = Selection.unranked(List.of());
     public int selectionLimit = 12;
+    public boolean skipJev;
     public Map<String, String> excerpts = new LinkedHashMap<>();
     public List<String> queries = new ArrayList<>();
     public Set<String> keywords = new HashSet<>();

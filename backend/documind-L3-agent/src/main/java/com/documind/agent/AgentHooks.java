@@ -20,13 +20,13 @@ import static com.keel.hook.ChatMessage.Role.USER;
 /** Business decisions live in hooks. Keel alone advances the ReAct loop and executes tool batches. */
 @Slf4j
     record AgentHooks(AgentStore store, AgentEvidence evidence, JevRouter router, ObjectMapper json,
-                  GroundingMode groundingMode, AgentAnswerRepair repair) {
+                  GroundingMode groundingMode, AgentAnswerRepair repair, boolean skipJev) {
     AgentHooks(AgentStore store, AgentEvidence evidence, JevRouter router, ObjectMapper json,
                GroundingMode groundingMode) {
-        this(store, evidence, router, json, groundingMode, null);
+        this(store, evidence, router, json, groundingMode, null, false);
     }
     AgentHooks(AgentStore store, AgentEvidence evidence, JevRouter router, ObjectMapper json) {
-        this(store, evidence, router, json, evidence.properties().getGroundingMode(), null);
+        this(store, evidence, router, json, evidence.properties().getGroundingMode(), null, false);
     }
     private static final Pattern CITATION = Pattern.compile("(?:\\[(?:来源)?([0-9]+)]|【(?:来源)?([0-9]+)】)");
     private static final Pattern ENGLISH_CITATION = Pattern.compile("(?i)\\[source\\h*([0-9]+)]");
@@ -104,6 +104,7 @@ import static com.keel.hook.ChatMessage.Role.USER;
         var task = store.forHook(ctx, true);
         if (!task.turn.question().trim().equals(question.getQuery())) throw new IllegalArgumentException("问题不匹配");
         task.run = ctx.getRunId();
+        task.skipJev = skipJev;
         router.prepare(task, evidence, ctx);
         store.save(task);
         String rules = RULES + grounding(evidence.properties(), groundingMode);
