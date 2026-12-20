@@ -23,6 +23,7 @@ final class AgentTask {
     public String run;
     public OffsetDateTime asOf;
     public Selection selection = Selection.unranked(List.of());
+    public int selectionLimit = 8;
     public Map<String, String> excerpts = new LinkedHashMap<>();
     public List<String> queries = new ArrayList<>();
     public Set<String> keywords = new HashSet<>();
