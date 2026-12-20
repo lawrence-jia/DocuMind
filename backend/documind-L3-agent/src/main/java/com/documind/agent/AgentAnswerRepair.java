@@ -7,6 +7,9 @@ import com.documind.repository.chat.ChatRequest;
 import com.documind.repository.embedding.config.AiModelProperties;
 
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 /** A DocuMind-side final editor for multi-hop answers. Keel remains the loop host. */
 record AgentAnswerRepair(ChatClient client, AiModelProperties models) {
@@ -14,6 +17,7 @@ record AgentAnswerRepair(ChatClient client, AiModelProperties models) {
         String model = models.getChat().getDefaultModel();
         if (model == null || model.isBlank()) return candidate;
         String contexts = String.join("", snapshot.contexts());
+        if (contexts.length() > 24_000) contexts = contexts.substring(0, 24_000);
         var messages = List.of(
                 new ChatMessage(ChatMessage.Role.SYSTEM,
                         "你是 DocuMind 的最终答案校对器。根据问题、候选答案和 contexts 重写答案。"
@@ -22,12 +26,21 @@ record AgentAnswerRepair(ChatClient client, AiModelProperties models) {
                 new ChatMessage(ChatMessage.Role.USER,
                         "问题：\n" + question + "\n\n候选答案：\n" + candidate
                                 + "\n\ncontexts：\n" + contexts));
-        var call = client.newCall(new ChatRequest(model, messages, 2048, 0.0));
-        var out = new StringBuilder();
+        var call = client.newCall(new ChatRequest(model, messages, 1024, 0.0));
+        var future = CompletableFuture.supplyAsync(() -> {
+            var out = new StringBuilder();
+            try { call.execute(out::append); return out.toString().strip(); }
+            catch (Throwable failure) { return ""; }
+        });
         try {
-            call.execute(out::append);
-            return out.toString().strip();
-        } catch (RuntimeException failure) {
+            String rewritten = future.get(12, TimeUnit.SECONDS);
+            return rewritten.isBlank() ? candidate : rewritten;
+        } catch (TimeoutException timeout) {
+            call.cancel();
+            future.cancel(true);
+            return candidate;
+        } catch (Exception failure) {
+            call.cancel();
             return candidate;
         }
     }
