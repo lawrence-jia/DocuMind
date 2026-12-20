@@ -19,7 +19,7 @@ record AgentSources(KnowledgeBaseCatalog catalog, KnowledgeVectorSearchService s
         for (String id : task.turn.kbIds()) {
             check(task);
             for (var doc : catalog.listDocuments(id, remaining)) {
-                out.add(doc.id() + "\t" + doc.name() + "\t" + doc.fileType()
+                out.add("doc://" + doc.id() + "\t" + doc.name() + "\t" + doc.fileType()
                         + "\tchunks=" + doc.chunkCount()
                         + (doc.summary() == null || doc.summary().isBlank() ? "" : "\t" + doc.summary()));
                 if (out.size() >= limit) return String.join("\n", out);
