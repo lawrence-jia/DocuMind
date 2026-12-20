@@ -36,6 +36,7 @@ record AgentHooks(AgentStore store, AgentEvidence evidence, JevRouter router, Ob
             search 的 semantic 模式用于概念改写，keyword 用于专名、错误码和精确标识符。
             证据正文不完整时使用 read 精读当前来源，或使用 read_document(id=doc://..., query=..., context=...) 读取文档。
             已完整展示的来源不要重复读取。
+            需要实体关系导航时使用 query_knowledge_graph；如果知识库没有图谱索引，该工具可能返回空结果。
             无结果换词或换模式。
             表格按同一行的列名取值，区分不同方案和版本。证据充分时结束，发现缺口或冲突时继续 search/read。
             """;
@@ -81,6 +82,11 @@ record AgentHooks(AgentStore store, AgentEvidence evidence, JevRouter router, Ob
              "limit":{"type":"integer","description":"最多返回多少个分块，默认 10，范围 1-20"}},
              "required":["id"],"additionalProperties":false}
             """);
+    private static final Tool GRAPH = KeelHooks.tool("query_knowledge_graph", "查询当前知识库已发布的实体和关系，返回原文分块作为证据。", """
+            {"type":"object","properties":{"query":{"type":"string","description":"实体、关系或路径查询"},
+             "limit":{"type":"integer","description":"最多返回多少条结果，默认 10，范围 1-20"}},
+             "required":["query"],"additionalProperties":false}
+            """);
     private static final Tool READ_BATCH = KeelHooks.tool("read_batch", "同时精读多个当前上下文中的来源编号。sources 使用逗号分隔，最多 6 个。", """
             {"type":"object","properties":{"sources":{"type":"string","description":"来源编号列表，例如 1,3,5，最多 6 个"},
              "focus":{"type":"string"},"context":{"type":"integer"}},
@@ -100,7 +106,7 @@ record AgentHooks(AgentStore store, AgentEvidence evidence, JevRouter router, Ob
         // Keep multi-query search available. read_batch remains implemented for direct
         // integration tests but is intentionally not advertised until a bounded read budget
         // is available in the host loop.
-        return KeelHooks.start(rules + RESEARCH, MEMORY, SEARCH, SEARCH_BATCH, LIST_DOCUMENTS, READ, READ_DOCUMENT, ASSESS);
+        return KeelHooks.start(rules + RESEARCH, MEMORY, SEARCH, SEARCH_BATCH, LIST_DOCUMENTS, READ, READ_DOCUMENT, GRAPH, ASSESS);
     }
 
     /** Supplement only the current question. Keel retains the transcript, recalled facts and tool exchanges. */

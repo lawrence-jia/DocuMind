@@ -47,6 +47,20 @@ record AgentSources(KnowledgeBaseCatalog catalog, KnowledgeVectorSearchService s
         return "文档不在当前知识库范围内或已不可用";
     }
 
+    String graphSearch(AgentTask task, String query, int limit) {
+        if (query == null || query.isBlank()) return "请提供实体或关系查询";
+        int max = Math.max(1, Math.min(limit, 20));
+        var out = new java.util.ArrayList<String>();
+        for (String kbId : task.turn.kbIds()) {
+            check(task);
+            var scope = catalog.requireReady(kbId);
+            var hits = limits.database.call(() -> search.searchEntities(scope.collectionName(), query.strip(), max, task.asOf));
+            for (var hit : hits) out.add(hit.content());
+            if (out.size() >= max) break;
+        }
+        return out.isEmpty() ? "当前知识库没有可用的图谱实体命中" : String.join("\n\n", out.stream().limit(max).toList());
+    }
+
     Optional<List<Hit>> keyword(AgentTask task, String query, int limit) {
         var hits = new ArrayList<Hit>();
         boolean enabled = false;
