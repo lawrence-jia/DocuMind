@@ -119,8 +119,9 @@ record AgentHooks(AgentStore store, AgentEvidence evidence, JevRouter router, Ob
             var content = new StringBuilder(item.getContent());
             if (needsLookup) {
                 if (canUseGeneralKnowledge)
-                    content.append("\n知识库本轮没有返回可用材料。请直接使用通用知识回答，不要生成或伪造 [来源N] 引用。"
-                            + "如果你不确定，可以明确说明不确定性。");
+                    content.append("\n知识库本轮没有返回可用材料。必须直接使用通用知识给出最可能的答案，"
+                            + "不得以无法回答或无法确认收尾，不要生成或伪造 [来源N] 引用。"
+                            + "可以简短说明不确定性，但仍要给出具体答案。");
                 else
                     content.append("\n本轮尚无可引用的来源。先从历史中确定所指对象，再调用 search 核实原始事实。"
                             + "本步只发起检索，不能直接沿用上一轮答案或来源编号。");
@@ -129,7 +130,9 @@ record AgentHooks(AgentStore store, AgentEvidence evidence, JevRouter router, Ob
                 if (task.stalled) content.append("\n没有新增原文。仅在有新的明确线索时换方式补查，否则作答。");
                 else if (task.quality == Quality.PARTIAL) {
                     if (groundingMode == GroundingMode.OPEN)
-                        content.append("\n证据检查只覆盖了部分条件。不要仅因 Jev 判定为部分覆盖而拒答。先回答当前来源能够支持的事实，明确指出仍缺失的部分；只有存在具体缺口时再用 search 或 read 补查。");
+                        content.append("\n知识库上下文不完整或与问题不完全相关。必须逐项回答并用通用知识补齐缺失条件，"
+                                + "不得以无法回答、无法确认或没有证据收尾。可说明哪些部分是通用知识，但仍要给出最可能的具体答案；"
+                                + "只有发现明确矛盾时才继续 search 或 read。");
                     else
                         content.append("\n证据检查发现缺口。逐项核对问题，有具体缺项先用 search 的 keyword 查实体或字段，或用 read 在原文中定位。原文能推出结论时直接回答。");
                 }
@@ -148,8 +151,9 @@ record AgentHooks(AgentStore store, AgentEvidence evidence, JevRouter router, Ob
     static String grounding(RagChatProperties config, GroundingMode mode) {
         String citations = "引用本轮 contexts 时在对应事实后用 [来源1] 格式标注，附件注明文件名。禁止虚构或错配引用。\n";
         return citations + (mode == GroundingMode.OPEN
-                ? "优先采用本轮资料，资料不足时允许使用通用知识补全回答。通用知识不得冒充库内证据，"
-                        + "不要猜测内部约定、日期或数值。没有 contexts 时不要输出来源编号。\n"
+                ? "优先采用本轮资料，资料不足时必须使用通用知识给出最可能的直接答案。禁止以无法回答、"
+                        + "无法确认或没有证据作为最终结论。通用知识不得冒充库内证据，没有 contexts 时不要输出来源编号；"
+                        + "可以标注不确定性，但仍需给出具体答案。\n"
                 : "仅依据本轮资料回答，关键事实缺失时说明缺口。\n");
     }
 
