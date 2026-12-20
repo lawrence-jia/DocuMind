@@ -35,7 +35,7 @@
 | RocketMQ | 127.0.0.1:9876 / 10909 / 10911 / 10912 | NameServer 及 Broker |
 | 向量服务 | `https://api.siliconflow.cn/v1/embeddings` | `BAAI/bge-m3`，1,024 维 |
 | 文本重排 | `https://api.siliconflow.cn/v1/rerank` | `BAAI/bge-reranker-v2-m3` |
-| JEV 证据判定 | `127.0.0.1:3425/v1/chat/completions` | `openai-chat` 协议，使用 `workbuddy-ai/deepseek-v4.1-flash` |
+| JEV 证据判定 | `https://opencode.ai/inference/go/systemone/v1/systemone` | 本机通过独立配置使用 `systemone` 协议和 `jev-1.16` |
 | 对话和工具规划 | `127.0.0.1:3425/v1` | `workbuddy-ai/deepseek-v4.1-flash` |
 
 `compose.yaml` 定义中间件，`application.yml` 定义 Spring、检索、模型和存储。两者读取同一份私有 `deploy/.env`。新工作区需根据 [变量模板](.env.example) 填写现有服务凭据并设置文件权限为 600。已有数据库以库中密码为准，修改 `APP_ADMIN_PASSWORD` 不会重置管理员密码。请勿分享凭据、日志或包含变量展开结果的 Compose 配置。
@@ -44,13 +44,18 @@
 
 ### 模型与并发
 
-在私有 `deploy/.env` 中设置 `SILICONFLOW_API_KEY`。向量和重排接口共用该密钥。证据判定与回答经本机网关调用，读取 `CHAT_API_KEY`。请求会将待处理的查询或文本发送给外部服务，批量导入前需确认语料可外发并核对费用。
+在私有 `deploy/.env` 中设置 `SILICONFLOW_API_KEY`，供向量和 BGE 重排接口使用。回答与 Agent 规划经本机网关调用，读取 `CHAT_API_KEY`。
+
+本机 JEV 使用 [OpenCode Go 的 System One 接口](https://opencode.ai/docs/console/go/)。Java 启动时从仓库外的 `~/.config/documind/jev.properties` 读取 `rag.jev.protocol`、`rag.jev.url`、`rag.jev.model` 和 `rag.jev.api-key`。目录权限设为 `700`，文件权限设为 `600`。切换供应商时应同时更新这四项，重启后在管理端「系统诊断」核对生效值。未提供该文件的环境沿用 `application.yml` 中的本机 DeepSeek 网关配置。
+
+JEV 会将相关查询、对话上下文或候选片段发给判定服务。批量处理前需确认语料可外发并核对额度。默认关闭跨请求合批，单次重排最多处理 20 条候选。快速问答可额外让 JEV 从最多 4 个宿主准备的证据片段中选择一个直接回答，JEV 只返回候选 ID，正文由本机从快照中组装。低置信度或复杂问题自动回到对话模型。
 
 - 默认向量模型为 `bge-m3-1024`。客户端向 `/v1/embeddings` 发送文本数组，使用模型原生 1,024 维浮点输出。服务不接受 `dimensions` 参数，因此保留 `send-dimensions: false`。客户端仍逐条校验向量长度和数值。
 - 文档向量化每批最多 64 条、64,000 个字符。单实例按 `ai.embedding-ingest-rpm` 和 `ai.embedding-ingest-tpm` 平滑发出请求，分别设为 1,500 次和 440,000 token 每分钟。先按文本的 UTF-8 字节数估算用量，再用响应中的 `usage` 修正下一批发送时间。缺少用量时沿用估算。设置为 0 可关闭对应限制。
 - 以上参数只控制后台入库，在线查询和入库仍共享单实例的 8 个向量请求名额（`rag.limits.embedding`）。多实例共用同一账户时按实例分配额度，并给查询留出余量。遇到 HTTP 429，仅重试当前小批次，最多四次。在线查询、超时及其他 HTTP 错误不使用该重试策略。
 - Flyway V24 将文档向量和检索补丁向量迁至 `vector(1024)`。如存在旧模型向量，迁移会中止以保护数据。先保留原始文档和标注、确认旧索引已安全退役，再迁移并重新入库。不同模型的旧向量不能通过填零或截断转换。
 - 有多个候选时，优先使用 JEV 判断证据必要性。JEV 不可用或没有返回排序时，使用 BGE 重排，再失败时保留 RRF 顺序。BGE 请求设置 `return_documents=true`，`top_n` 为当前批次的候选数。系统按返回的索引和分数排序，引用正文取自本地分块。
+- `rag.chat.jev-quick-answer-enabled=true` 时，简单且证据充分的快速问答会走 JEV choice 选择路径。`RAG_CHAT_JEV_QUICK_ANSWER_SIMPLE_ONLY=false` 才允许复杂问题尝试该路径，生产环境建议保持默认值。
 
 本地配置启用检索诊断和动态补查，使用 `HYBRID_LABELED`，允许标明来源的模型补充。问答并发上限为每个 JVM 8 个任务。双实例验证脚本单独限制为每个 JVM 4 个。
 

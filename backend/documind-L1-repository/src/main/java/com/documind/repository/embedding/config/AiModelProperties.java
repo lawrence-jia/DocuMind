@@ -21,7 +21,7 @@ public class AiModelProperties {
     private int embeddingIngestRateRetries = 0;
     private int embeddingIngestRpm = 0;
     private int embeddingIngestTpm = 0;
-    private int embeddingMaxConcurrent = 4;
+    private int embeddingMaxConcurrent = 8;
     private int embeddingBatchSize = 32;
     private int embeddingBatchMaxChars = 32_000;
     /** 在线查询动态合批参数：空闲直发，繁忙时短窗口合批（2~5ms），高积压直接满批。 */

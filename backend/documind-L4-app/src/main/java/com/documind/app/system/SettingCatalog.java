@@ -76,7 +76,8 @@ final class SettingCatalog {
         var jev = binder.bindOrCreate("rag.jev", JevProperties.class);
         group("JEV 证据判定", "rag.jev", jev,
                 "enabled=启用JEV model=模型名称 protocol=请求协议 reasoningEffort=推理强度 " +
-                "url=服务地址 apiKey=API密钥 timeoutSeconds=请求超时（秒）:5:3600 batchSize=单批条数:1:50");
+                "url=服务地址 apiKey=API密钥 timeoutSeconds=请求超时（秒）:5:3600 batchSize=单批条数:1:50 " +
+                "quickAnswerMinConfidence=快速直答置信度:0.5:1");
         group("JEV 合批", "rag.jev", jev,
                 "crossUserBatchEnabled=启用跨请求合批 isolationDomain=隔离域 " +
                 "crossUserBatchMinSize=最小批量:1:50 crossUserBatchMaxSize=最大批量:1:50 " +
@@ -137,7 +138,9 @@ final class SettingCatalog {
         group("自适应检索", "rag.chat", p,
                 "followUpEnabled=证据不足时按需补查 statisticalPassEnabled=统计放行 " +
                 "skipL1Similarity=跳过深搜相似度下限 skipL1Coverage=跳过深搜覆盖率下限 " +
-                "fastSimilarity=快路径相似度 fastAgreement=快路径一致度 fastCoverage=快路径覆盖率");
+                "fastSimilarity=快路径相似度 fastAgreement=快路径一致度 fastCoverage=快路径覆盖率 " +
+                "jevQuickAnswerEnabled=JEV快速直答 jevQuickAnswerMaxCandidates=直答候选上限:1:8 " +
+                "jevQuickAnswerMaxChars=直答片段字符上限:64:4000 jevQuickAnswerSimpleOnly=仅处理简单问题");
         group("检索智能体", "rag.chat", p,
                 "minimalAgentEnabled=启用工具循环 minimalAgentMaxSteps=最多工具步数 " +
                 "minimalAgentMaxOutputTokens=单步输出Token上限 " +

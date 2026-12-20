@@ -18,7 +18,8 @@ flowchart LR
     APP <--> REDIS[("Redis 6380<br/>会话、限流、SSE 快照")]
     APP <--> MQ["RocketMQ 9876 / 10911<br/>分块、图片与清理任务"]
     APP -->|"S3"| FS[("RustFS 9010<br/>源文件、媒体、受控资源")]
-    APP --> GW["模型网关 3425<br/>JEV、规划、回答"]
+    APP --> GW["模型网关 3425<br/>规划、回答"]
+    APP --> JEV["OpenCode Go · Jev 1.16<br/>上下文依赖、证据充分性与必要性判定"]
     APP --> SF["SiliconFlow<br/>向量化、常规重排"]
 ```
 

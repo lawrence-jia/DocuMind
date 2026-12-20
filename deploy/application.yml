@@ -7,7 +7,9 @@ server:
 
 spring:
   config:
-    import: "file:../deploy/.env[.properties]"
+    import:
+      - "file:../deploy/.env[.properties]"
+      - "optional:file:${user.home}/.config/documind/jev.properties"
   application:
     name: DocuMind
   datasource:
@@ -60,6 +62,10 @@ rag:
     intent-routing-enabled: false
     multihop-expansion-enabled: false
     retrieval-diagnostics-enabled: true
+    jev-quick-answer-enabled: ${RAG_CHAT_JEV_QUICK_ANSWER_ENABLED:true}
+    jev-quick-answer-max-candidates: ${RAG_CHAT_JEV_QUICK_ANSWER_MAX_CANDIDATES:4}
+    jev-quick-answer-max-chars: ${RAG_CHAT_JEV_QUICK_ANSWER_MAX_CHARS:720}
+    jev-quick-answer-simple-only: ${RAG_CHAT_JEV_QUICK_ANSWER_SIMPLE_ONLY:true}
     max-output-tokens: 16384
     max-concurrent-tasks: 8
     sse-writer-threads: 8
@@ -72,6 +78,7 @@ rag:
     reasoning-effort: ""
     timeout-seconds: 60
     batch-size: 20
+    quick-answer-min-confidence: ${RAG_JEV_QUICK_ANSWER_MIN_CONFIDENCE:0.80}
   limits:
     database: 16
     jev: 8
@@ -125,6 +132,7 @@ ai:
   embedding-ingest-rate-retries: 4
   embedding-ingest-rpm: 1500
   embedding-ingest-tpm: 440000
+  embedding-max-concurrent: 8
   embedding-batch-size: 64
   embedding-batch-max-chars: 64000
   embedding:

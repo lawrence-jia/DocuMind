@@ -18,6 +18,8 @@ public class JevProperties {
     private String reasoningEffort = "none";
     private int timeoutSeconds = 60;
     private int batchSize = 20;
+    /** Minimum confidence required before a host-prepared quick-answer candidate is used. */
+    private double quickAnswerMinConfidence = .80;
     /** Official/systemone cross-user micro-batching; disabled by default until verified on target JEV. */
     private boolean crossUserBatchEnabled = false;
     private int crossUserBatchMinSize = 4;

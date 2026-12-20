@@ -82,12 +82,15 @@ def judge(case, retry=False):
             text = choice["message"]["content"].strip()
             text = re.sub(r"^```(?:json)?\s*|\s*```$", "", text)
             raw = json.loads(text)
-            if retry and len(case["evidence"]) == 1 and isinstance(raw, dict):
+            if retry and isinstance(raw, dict):
                 ids = raw.get("ids")
-                headings = re.findall(r"(?m)^## Passage (\d+)", case["evidence"][0]["text"])
-                if isinstance(ids, list) and ids and all(str(i) in headings for i in ids):
-                    raw["ids"] = [1]
+                heading_to_outer = {}
+                for outer, evidence in enumerate(case["evidence"], 1):
+                    for passage_id in re.findall(r"(?m)^## Passage (\d+)", evidence["text"]):
+                        heading_to_outer[passage_id] = outer
+                if isinstance(ids, list) and ids and all(str(i) in heading_to_outer for i in ids):
                     raw["passage_ids"] = ids
+                    raw["ids"] = [heading_to_outer[str(i)] for i in ids]
             grade = validate(raw, case)
             if raw.get("passage_ids"):
                 grade["mapped_passage_ids"] = raw["passage_ids"]

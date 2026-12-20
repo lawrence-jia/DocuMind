@@ -2,28 +2,29 @@
 
 **固定 200 道题，共用一个包含 24,265 条原始语料的知识库。** 同一问题在不同版本上面对相同的干扰文档。目标是验证混合检索、证据选择和动态补查的收益，并定位退化发生在哪个阶段。
 
-DM200 使用 `BAAI/bge-m3` 生成 1,024 维向量，`run_003` 的 JEV 和生成使用 `workbuddy-ai/deepseek-v4.1-flash`，常规重排使用 `BAAI/bge-reranker-v2-m3`。索引完整性核对和检索质量测评分别进行。
+DM200 使用 `BAAI/bge-m3` 生成 1,024 维向量，Jev 1.16 通过 SystemOne 进行证据判定，常规重排使用 `BAAI/bge-reranker-v2-m3`，规划与回答使用 DeepSeek V4.1 Flash。
 
-## 2026-12-18 封版结果
+## 2026-12-20 测评结果
 
-`run_003` 对应统一证据快照版本 `55c679f`，`run_002` 对应 `22201af`。四组各保留 200 道成功回答。以下使用同一 DeepSeek V4.1 Flash 裁判，在 180 道有标准证据的题上对比。企业题是其中的 80 道。
+DocuMind 本次运行编号为 `jev_quick_on_20261220_c8`，使用 8 并发完成全量 200 题。WeKnora 两种模式沿用 12 月 18 日的同题回答。三组各 200 题，都用 DeepSeek V4.1 Flash 判分。检索和回答指标取 180 道有标准证据的题，其中 80 道为企业题。
 
 | 系统 | Recall@5 | 前五完整命中 | 全部证据覆盖 | 有据正确 | 企业题有据正确 |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| DocuMind `run_003` | 84.95% | 73.33% | 89.12% | 148/180 | 73/80 |
-| DocuMind `run_002` | 85.19% | 73.33% | 90.37% | 152/180 | 71/80 |
+| DocuMind Jev 1.16 快速回答 | 83.75% | 72.78% | 88.47% | 148/180 | 71/80 |
 | WeKnora 智能推理 | 81.34% | 67.22% | 94.21% | 157/180 | 77/80 |
 | WeKnora 快速问答 | 71.81% | 61.11% | 73.06% | 106/180 | 44/80 |
 
-新版 200 题的末轮证据指纹与最终提示词均一致。新版对智能推理有据正确率相差 −5.00 个百分点，配对重采样 95% 区间为 [−10.56, +0.56] 个百分点。两组可见证据口径和长度不同，结果只能描述这组问答。新版 Q88 首次超时，重试成功，可靠性按 200/201 记录。
+DocuMind 以并发 8 运行，200/200 请求成功且 trace 完整。首字耗时 P50/P95 为 5.21/25.09 秒，完整耗时 P50/P95 为 6.53/28.57 秒。20 道无答案题中有 4 次未披露且缺少充分依据的断言。
 
-### 在有本地数据的工作区查阅
+DocuMind 与智能推理的有据正确率相差 −2.22 个百分点，配对重采样 95% 区间为 [−7.22, +2.78] 个百分点。两组可见证据的范围和长度不同，结果只描述本次测评。
 
-`data/` 与 `results/` 由 Git 忽略。以下路径相对 `evaluation/results/dm200/`。查阅结果无需启动模型。
+### 本机查阅
 
-- `report.md` 是入库验收，`run_003/` 存放新版问答和链路。`judged_003/report.html` 或 `judged_003/report.md` 是四组对比，`judged_003/review.html` 可按题号查看回答、证据及两套评分。
-- `judged_003/deepseek/answers.csv` 和 `judged_003/deepseek/summary.json` 是统一裁判的 800 条明细与汇总。旧三组中已有 122 条 DeepSeek 评分，另行复核原先由 MiniMax 判过的 478 条，再合并新版 200 条 DeepSeek 评分。原始判分保留在 `judged/` 和 `judged_003/`。
-- `judged_003/audit.json` 记录逐题核验。统计按原始题号配对，每份回答在同一套统计里只出现一次。旧版 131/180、智能推理 144/180 是混用裁判的结果，跨组比较使用上表。
+`data/` 与 `results/` 由 Git 忽略。以下路径相对 `evaluation/results/dm200/`，查看与复算无需调用模型。
+
+- `report.md` 记录知识库入库验收。
+- `jev_quick_on_20261220_c8/judged/report.html` 支持逐题对照原文、证据及判分。`report.md` 位于同目录，汇总性能、质量及执行路径。
+- `jev_quick_on_20261220_c8/judged/answers.csv` 包含 600 条回答及判分。`summary.json` 保存指标与统计区间。
 
 ## 一套题，三个分母
 
@@ -93,15 +94,11 @@ WHERE q.qid = 3;
 
 ### WeKnora 本机对照
 
-`prepare_weknora_dm200.py` 和 `run_weknora_dm200.py` 需要 Python 的 `requests` 包和本机私有文件 `evaluation/weknora.local.json`，文件权限设为 `600`。JSON 根对象的 `weknora` 字段包含 `base_url`、`email`、`password`。只填写本机测试服务的地址和账号，默认地址是 `http://127.0.0.1:8080/api/v1`。文件已加入 Git 忽略规则。离线构建、查看历史结果和复算 MuSiQue 无需登录。
-
-### 历史实验
-
-`evaluation/results/history/5add26a/` 留存旧版三库的 400 题及旧指标实现。`python3 evaluation/results/dm200/musique30_agent_001/rescore.py` 离线复核 30 道同题结果。其余历史评测的有效输出归档于 `evaluation/results/history/experiments.zip`，与本次 DM200 分开统计。历史内容均保存在本机。
+`prepare_weknora_dm200.py` 和 `run_weknora_dm200.py` 需要 Python 的 `requests` 包和本机私有文件 `evaluation/weknora.local.json`，文件权限设为 `600`。JSON 根对象的 `weknora` 字段包含 `base_url`、`email`、`password`。只填写本机测试服务的地址和账号，默认地址是 `http://127.0.0.1:8080/api/v1`。文件已加入 Git 忽略规则。离线构建、查看结果和离线复算 无需登录。
 
 ## 留存问答与判分
 
-运行 `python3 evaluation/run_dm200.py --help` 可查看在线跑测参数。新实验用 `--out` 指定独立目录，保留旧版的 `config.json`、`predictions.jsonl`、`traces.jsonl` 和失败记录。正式跑测会新建会话并调用模型。判分可以独立使用已经生成的回答。
+运行 `python3 evaluation/run_dm200.py --help` 可查看在线跑测参数。新实验用 `--out` 指定独立目录，每次运行保留 `config.json`、`predictions.jsonl`、`traces.jsonl` 和失败记录。正式跑测会新建会话并调用模型。判分可以独立使用已经生成的回答。
 
 ### 主指标和诊断项
 
@@ -116,26 +113,24 @@ WHERE q.qid = 3;
 
 证据匹配先消除段落标题和空白，做 NFKC 规范化及大小写折叠。分块与题目标注的同文件正文必须共享一段连续、在文件中唯一的 32 字符文本。短于 32 字符时要求整段匹配。命中反映看到了段落的一部分，关键答案是否得到支持由裁判另判。顺序分别为 DocuMind 最终提示词引用、快速问答的返回引用、智能推理工具结果首次出现的顺序。智能模式按分块 ID 去重，只有 ID 时通过原库查回正文，校验知识库、文件名及更新时间。报告另列排除还原正文后的覆盖率。不同分块长度和工具上下文预算会影响指标。
 
-### 基础脚本的复现范围
+### 离线复算与判分
 
-仓库根目录的以下命令对应 `prepare_judge.py` 默认配置的三组输入，即 DocuMind `run_002` 和 WeKnora 的 `weknora_quick_answer`、`weknora_smart_reasoning`，输出到 `judged/`。每题每组必须恰好有一条成功回答。封版的四组对照额外使用 `run_003` 和本地 `judged_003/` 下的复核材料。需要重做实验时在独立副本中操作，避免覆盖冻结结果。
+`prepare_judge.py` 对应三组输入 `jev_quick_on_20261220_c8`、`weknora_quick_answer` 和 `weknora_smart_reasoning`。脚本中的 `OUT` 指向 DocuMind 本轮目录下的 `judged/`。每题每组恰有一条成功回答。
 
-脚本使用 Python 3.9+ 标准库。首次准备需要 Docker 中原来的 WeKnora PostgreSQL。若已有冻结输入 `judged/cases.jsonl` 和清单，可以跳过第一步。检索计算读取原始记录与冻结题库，独立于模型判分。
+已有本机数据时，在仓库根目录运行以下命令即可重建交互报告与逐题对照表。该命令校验三组原始记录、证据和评分，重新计算检索和回答指标。
+
+新实验请先在 `prepare_judge.py` 设置独立的运行目录。首次冻结智能推理的证据需要原 WeKnora PostgreSQL，已有冻结输入可跳过准备。以下命令依次准备输入、计算检索指标、判分和汇总，最后一步生成 `judged/` 下的基础报告。
 
 ```bash
 python3 evaluation/prepare_judge.py
 python3 evaluation/measure_dm200.py
-python3 evaluation/judge_dm200.py --workers 4 --qids 1 4 6 39
-python3 evaluation/judge_dm200.py --workers 8
-python3 evaluation/judge_dm200.py --retry-failed --workers 3
+python3 evaluation/judge_dm200.py --workers 4
 python3 evaluation/report_dm200.py
 ```
 
-本轮保留已经通过校验的 478 条 MiniMax M4 评分，剩下 122 条由 DeepSeek V4.1 Flash 补齐。原评分及规则保存在 `judged/minimax/`，汇总时逐条校验。切换时 12 条重复冒烟结果单独保存在 `duplicate_check.jsonl`，不参与评分。各组按实际裁判数量披露，另列三个回答均由同一裁判评价的题目子集。没有历史评分的新实验会使用 DeepSeek 全量判分。
-
 只有判分命令会向本机 WorkBuddy 网关 `127.0.0.1:3425` 发送模型请求，使用 `workbuddy-ai/deepseek-v4.1-flash`。每次仅发送一题、一份回答、参考答案和该系统的编号证据，不传组名、任务 ID、历史成绩或其他系统答案。保留回答原文，措辞和引用格式仍可能透露系统来源。参考答案只用于判断正确性，不能充当证据。请求按固定种子打乱，判分结果逐条落盘。裁判与生成系统使用同一模型系列，可能存在自评偏差，尤其需要复核边界样本。
 
-首次输出上限 2,048 token。格式或服务错误单条最多尝试 3 次。仍有缺项时判分命令以非零状态退出，先检查 `judged/errors.jsonl`，再执行上面的补判命令。补判只处理未成功的记录，提醒合法证据编号并将上限提高到 8,192 token。中断后可重复执行常规判分命令，已成功项自动跳过。汇总要求全部 600 个结果无重复，按请求哈希核验题目、证据、模型与规则。
+首次输出上限 2,048 token。格式或服务错误单条最多尝试 3 次。仍有缺项时判分命令以非零状态退出，先检查 `judged/errors.jsonl`，再运行 `python3 evaluation/judge_dm200.py --retry-failed --workers 3`。补判只处理未成功的记录，提醒合法证据编号并将上限提高到 8,192 token。中断后可重复执行常规判分命令，已成功项自动跳过。汇总要求全部 600 个结果无重复，按请求哈希核验题目、证据、模型与规则。
 
 - `judged/manifest.json` 和 `cases.jsonl` 固定输入、哈希与证据还原记录。原始分块或语料变化时应换目录重新准备。
 - `judged/retrieval.jsonl` 保存逐题检索命中和补查前后的证据。 `rubric.json`、`grades.jsonl` 和 `errors.jsonl` 保存裁判规则、逐题判定和未通过的尝试。

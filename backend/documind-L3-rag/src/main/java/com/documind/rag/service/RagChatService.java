@@ -16,6 +16,7 @@ import com.documind.repository.chat.*;
 import com.documind.repository.embedding.config.AiModelProperties;
 import jakarta.annotation.PreDestroy;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.stereotype.Service;
 import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
@@ -48,7 +49,10 @@ public class RagChatService {
 
     private final RagTraceRecorder traceRecorder;
     private final ConversationSummaryDispatcher summaryDispatcher;
+    private final JevQuickAnswerService quickAnswers;
 
+    /** Spring entry point. The bounded JEV path is optional at runtime and falls back to ChatClient. */
+    @Autowired
     public RagChatService(ChatTaskService tasks, RetrievalPipeline pipeline, RagPromptBuilder prompts,
                           RagHistoryStore history, ChatClient client, AiModelProperties models, RagChatProperties properties,
                           @Qualifier("ragChatExecutor") Executor executor,
@@ -56,7 +60,29 @@ public class RagChatService {
                           @Qualifier("ragChatDeadlines") ScheduledExecutorService deadlines,
                           ChatAttachmentService attachments, RagTraceRecorder traceRecorder,
                           ConversationSummaryDispatcher summaryDispatcher, ResourceLimiter limits,
+                          Optional<ChatTaskCluster> cluster, JevQuickAnswerService quickAnswers) {
+        this(tasks, pipeline, prompts, history, client, models, properties, executor, sseExecutor, deadlines,
+                attachments, traceRecorder, summaryDispatcher, limits, cluster, quickAnswers, true);
+    }
+
+    /** Compatibility constructor for focused tests and callers that do not install the JEV path. */
+    public RagChatService(ChatTaskService tasks, RetrievalPipeline pipeline, RagPromptBuilder prompts,
+                          RagHistoryStore history, ChatClient client, AiModelProperties models, RagChatProperties properties,
+                          Executor executor, Executor sseExecutor, ScheduledExecutorService deadlines,
+                          ChatAttachmentService attachments, RagTraceRecorder traceRecorder,
+                          ConversationSummaryDispatcher summaryDispatcher, ResourceLimiter limits,
                           Optional<ChatTaskCluster> cluster) {
+        this(tasks, pipeline, prompts, history, client, models, properties, executor, sseExecutor, deadlines,
+                attachments, traceRecorder, summaryDispatcher, limits, cluster, null, false);
+    }
+
+    private RagChatService(ChatTaskService tasks, RetrievalPipeline pipeline, RagPromptBuilder prompts,
+                           RagHistoryStore history, ChatClient client, AiModelProperties models, RagChatProperties properties,
+                           Executor executor, Executor sseExecutor, ScheduledExecutorService deadlines,
+                           ChatAttachmentService attachments, RagTraceRecorder traceRecorder,
+                           ConversationSummaryDispatcher summaryDispatcher, ResourceLimiter limits,
+                           Optional<ChatTaskCluster> cluster, JevQuickAnswerService quickAnswers,
+                           boolean springManaged) {
         this.cluster = cluster.orElse(null);
         this.tasks = tasks;
         this.pipeline = pipeline;
@@ -65,6 +91,7 @@ public class RagChatService {
         this.attachments = attachments;
         this.traceRecorder = traceRecorder;
         this.summaryDispatcher = summaryDispatcher;
+        this.quickAnswers = quickAnswers;
         this.history = history;
         this.client = client;
         this.models = models;
@@ -631,6 +658,26 @@ public class RagChatService {
                 }
                 promptExtra.put("messageCount", prepared.messages().size());
                 trace.completeStage(promptExtra);
+
+                if (quickAnswers != null) {
+                    var direct = quickAnswers.select(plan.question(), result.snapshot(),
+                            result.quality() == RetrievalPipeline.Quality.SUFFICIENT,
+                            !historyMessages.isEmpty(), summary != null && !summary.isBlank(),
+                            attachmentContext.present());
+                    if (direct.attempted()) {
+                        trace.startStage("LLM_PROVIDER", "JEV 快速直答", "JevQuickAnswerService", "select",
+                                Map.of("mode", "jev-direct", "reason", direct.reason()));
+                        trace.completeStage(Map.of("selected", direct.selected(), "confidence", direct.confidence(),
+                                "citationIndex", direct.citation() == null ? 0 : direct.citation().index()));
+                    }
+                    if (direct.selected()) {
+                        phase = "model";
+                        progress("answer");
+                        delta(direct.text());
+                        succeed();
+                        return;
+                    }
+                }
 
                 // 【业务节点 6: 大模型流式推断与 SSE 实时输出】
                 // 调用 ChatClient 流式获取模型 Token 并通过 SseEmitter 实时推送前端打字机效果

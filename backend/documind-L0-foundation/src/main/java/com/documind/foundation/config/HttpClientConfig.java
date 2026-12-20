@@ -2,6 +2,7 @@ package com.documind.foundation.config;
 
 
 import okhttp3.OkHttpClient;
+import okhttp3.Dispatcher;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Primary;
@@ -22,12 +23,26 @@ import java.time.Duration;
 public class HttpClientConfig {
 
     /**
+     * OkHttp defaults to five in-flight requests per host. That silently throttles the
+     * retrieval pipeline when several user queries concurrently call the same embedding,
+     * reranker, or chat endpoint. The application already bounds work with its own resource
+     * limiters, so the transport pool only needs enough headroom for those bounded callers.
+     */
+    private static Dispatcher dispatcher() {
+        var dispatcher = new Dispatcher();
+        dispatcher.setMaxRequests(32);
+        dispatcher.setMaxRequestsPerHost(16);
+        return dispatcher;
+    }
+
+    /**
      * 流式 HTTP 客户端（Primary）
      */
     @Bean
     @Primary
     public OkHttpClient steamingHttpClient(){
         return new OkHttpClient.Builder()
+                .dispatcher(dispatcher())
                 .connectTimeout(Duration.ofSeconds(30))
                 .writeTimeout(Duration.ofSeconds(60))
                 .readTimeout(Duration.ZERO)
@@ -42,6 +57,7 @@ public class HttpClientConfig {
     @Bean
     public OkHttpClient syncHttpClient() {
         return new OkHttpClient.Builder()
+                .dispatcher(dispatcher())
                 .connectTimeout(Duration.ofSeconds(10))
                 .writeTimeout(Duration.ofSeconds(30))
                 .readTimeout(Duration.ofSeconds(30))

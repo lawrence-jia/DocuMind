@@ -10,8 +10,8 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 DATA = HERE / "data/dm200"
 RAW = HERE / "results/dm200"
-OUT = RAW / "judged"
-RUNS = {"documind": "run_002", "quick": "weknora_quick_answer", "smart": "weknora_smart_reasoning"}
+RUNS = {"documind": "jev_quick_on_20261220_c8", "quick": "weknora_quick_answer", "smart": "weknora_smart_reasoning"}
+OUT = RAW / RUNS["documind"] / "judged"
 
 
 def require(value, message):

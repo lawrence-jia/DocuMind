@@ -13,6 +13,5 @@
 
 本机打开同目录的 `本机资料.md` 可直接查看原始数据和三份论文。它们未纳入 Git。下列路径相对仓库根目录。
 
-- `evaluation/results/dm200/judged_003/` 保留原分、统一裁判结果及逐题对照。
-- `evaluation/results/dm200/run_001/comparison-5add26a.md` 对照旧版三库 400 题和 DM200，包含 30 道 MuSiQue 同题分析。耗时拆分见 `evaluation/results/dm200/musique30_agent_001/latency-analysis.md`。
+- `evaluation/results/dm200/jev_quick_on_20261220_c8/` 保存当前 DocuMind 快速回答分支与 WeKnora 两种模式的统一裁判结果及逐题对照。旧的 `run_004_jev116/` 仍作为历史归档保留。
 - `evaluation/results/history/` 保留旧版三库原始结果、治理实验的 SQLite 快照和其他实验归档。旧环境和部分大语料未纳入归档。

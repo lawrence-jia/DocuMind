@@ -31,6 +31,11 @@ public class RagChatProperties {
     private double fastSimilarity = .65;
     private double fastAgreement = .40;
     private double fastCoverage = .90;
+    /** Use a bounded JEV choice to answer very simple, single-evidence questions without chat generation. */
+    private boolean jevQuickAnswerEnabled = false;
+    @Min(1) @Max(8) private int jevQuickAnswerMaxCandidates = 4;
+    @Min(64) @Max(4000) private int jevQuickAnswerMaxChars = 720;
+    private boolean jevQuickAnswerSimpleOnly = true;
 
     @Min(1) @Max(200) private int topK = 8;
     /** WeKnora 宽进严出粗召回池深度（默认每路召回 30 条送入 RRF 与 Rerank）。 */

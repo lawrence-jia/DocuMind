@@ -44,7 +44,9 @@ from prepare_dm200 import (  # noqa: E402
     sql,
 )
 
-BASE_URL = "http://127.0.0.1:9090/api/documind"
+# A benchmark may target a freshly started backend on a handover port while the
+# existing instance continues serving users.
+BASE_URL = os.environ.get("DOCUMIND_BASE_URL", "http://127.0.0.1:9090/api/documind").rstrip("/")
 LOG_PATH = ROOT / "deploy" / "run" / "documind.log"
 SENSITIVE_KEY_RE = re.compile(
     r"(apikey|api_key|password|secret|access_token|refresh_token|auth_token)",

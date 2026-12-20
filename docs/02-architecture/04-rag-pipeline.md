@@ -22,6 +22,10 @@
 4. `EvidenceBuilder` 从当轮候选构建只读的 `EvidenceSnapshot`。统计放行按快照正文计算词覆盖率，JEV 充分性判断、MinimalAgent 的 `evidence` 与最终回答复用同一组已转义的 `<context>`。检索排序仍可使用原候选。
 5. `RagPromptBuilder` 拼接问题、证据、对话背景与附件，直接返回快照中的 `RagCitation`。严格模式下，证据为空或不足时走兜底。`HYBRID_LABELED` 要求标注模型补充，`OPEN` 可使用通用知识。
 
+6. 简单问题在生成前可走 JEV 快速直答。仅当本轮没有历史、摘要或附件，证据判定为 `SUFFICIENT`，快照未被裁剪，且问题不包含对比、总结、多跳等复杂结构时触发。宿主从已排序快照中最多取 `jev-quick-answer-max-candidates` 条证据，编号为 `candidate_1` 等。JEV 只返回一个候选 ID 和置信度，服务端重新从原始快照截取连续正文并添加 `[来源N]`，不接受 JEV 生成的自由文本。候选为空、低置信度、协议不支持或请求失败时回到原有 `ChatClient` 生成链路。
+
+该路径由 `rag.chat.jev-quick-answer-enabled` 控制，默认部署配置开启。`rag.chat.jev-quick-answer-simple-only`、`jev-quick-answer-max-candidates` 和 `jev-quick-answer-max-chars` 控制范围。它的目标是减少简单问答的完整对话模型调用，复杂问题仍由原有生成模型处理。
+
 ### 证据快照
 
 - **预算** 先为系统规则、问题、附件、XML 包装和请求余量保留字节。每轮按 `rag.chat.max-context-chars`（默认 24,000 个 Unicode 码点）、`rag.chat.evidence-tokens`（默认估算 8,192 个 token）及 `rag.chat.max-input-bytes`（默认 65,536 字节）共同限制证据。历史和摘要只能使用余量。
