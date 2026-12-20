@@ -5,6 +5,7 @@ import com.documind.kb.service.KnowledgeVectorSearchService;
 import com.documind.rag.attachment.ChatAttachmentService;
 import com.documind.rag.prompt.RagPromptBuilder;
 import com.documind.repository.chat.ChatClient;
+import com.documind.repository.embedding.config.AiModelProperties;
 import com.documind.repository.rerank.JevDecisionClient;
 import com.documind.repository.rerank.ResourceLimiter;
 import com.documind.rag.config.RagChatProperties;
@@ -56,10 +57,11 @@ class KeelAgentConfiguration {
     AgentHooks docuMindHooks(AgentStore store, RagRetrievalService retrieval, RetrievalPipeline pipeline,
                             RagPromptBuilder prompts, RagChatProperties config, JevDecisionClient jev, ObjectMapper json,
                             KnowledgeBaseCatalog catalog, KnowledgeVectorSearchService search, ResourceLimiter limits,
-                            @Value("${rag.agent.grounding-mode:OPEN}") String mode) {
+                            @Value("${rag.agent.grounding-mode:OPEN}") String mode, ChatClient chat,
+                            AiModelProperties models) {
         var sources = new AgentSources(catalog, search, limits);
         return new AgentHooks(store, new AgentEvidence(retrieval, pipeline, prompts, config, sources), new JevRouter(jev),
-                json, GroundingMode.valueOf(mode.trim().toUpperCase()));
+                json, GroundingMode.valueOf(mode.trim().toUpperCase()), new AgentAnswerRepair(chat, models));
     }
 
     @Bean OnRunStartHook agentStart(AgentHooks hooks) { return hooks::start; }

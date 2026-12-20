@@ -134,10 +134,27 @@ record AgentEvidence(RagRetrievalService retrieval, RetrievalPipeline pipeline,
         return snapshot(task);
     }
 
+    /** Deterministic WeKnora-style preflight before Keel chooses its first model action. */
+    void preflight(AgentTask task) {
+        var current = present(task);
+        if (task.quality == RetrievalPipeline.Quality.SUFFICIENT) return;
+        for (String candidate : keywordCandidates(task.turn.question())) {
+            var hits = sources.keyword(task, candidate, task.selectionLimit);
+            if (hits.isPresent() && !hits.get().isEmpty()) merge(task, hits.get(), "keyword-preflight");
+        }
+        if (!task.shown.isEmpty() && task.quality == RetrievalPipeline.Quality.PARTIAL)
+            fallback(task);
+        present(task);
+    }
+
     private void apply(AgentTask task, List<String> queries, RetrievalPipeline.Round result) {
         task.queries.addAll(queries);
         var previous = task.selection;
-        task.selection = result.selection();
+        var merged = new LinkedHashMap<String, Vector>();
+        result.selection().hits().forEach(hit -> merged.put(identity(hit), hit));
+        previous.hits().forEach(hit -> merged.putIfAbsent(identity(hit), hit));
+        task.selection = new Selection(merged.values().stream().limit(task.selectionLimit).toList(),
+                result.selection().scores(), result.selection().bridges());
         task.assessed = result.snapshot().id();
         task.quality = result.quality();
         if (result.snapshot().passages().isEmpty()) {

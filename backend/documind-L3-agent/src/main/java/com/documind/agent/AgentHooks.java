@@ -19,10 +19,14 @@ import static com.keel.hook.ChatMessage.Role.USER;
 
 /** Business decisions live in hooks. Keel alone advances the ReAct loop and executes tool batches. */
 @Slf4j
-record AgentHooks(AgentStore store, AgentEvidence evidence, JevRouter router, ObjectMapper json,
-                  GroundingMode groundingMode) {
+    record AgentHooks(AgentStore store, AgentEvidence evidence, JevRouter router, ObjectMapper json,
+                  GroundingMode groundingMode, AgentAnswerRepair repair) {
+    AgentHooks(AgentStore store, AgentEvidence evidence, JevRouter router, ObjectMapper json,
+               GroundingMode groundingMode) {
+        this(store, evidence, router, json, groundingMode, null);
+    }
     AgentHooks(AgentStore store, AgentEvidence evidence, JevRouter router, ObjectMapper json) {
-        this(store, evidence, router, json, evidence.properties().getGroundingMode());
+        this(store, evidence, router, json, evidence.properties().getGroundingMode(), null);
     }
     private static final Pattern CITATION = Pattern.compile("(?:\\[(?:来源)?([0-9]+)]|【(?:来源)?([0-9]+)】)");
     private static final Pattern ENGLISH_CITATION = Pattern.compile("(?i)\\[source\\h*([0-9]+)]");
@@ -120,6 +124,11 @@ record AgentHooks(AgentStore store, AgentEvidence evidence, JevRouter router, Ob
                 && "RESEARCH".equals(task.jev.route()))
             evidence.lookup(task, evidence.initialQueries(task.turn.question()));
         var snapshot = evidence.present(task);
+        if (ctx.getStep() == 0 && !followUp && task.queries.isEmpty()
+                && (task.quality == Quality.PARTIAL || task.quality == Quality.EMPTY)) {
+            evidence.preflight(task);
+            snapshot = evidence.present(task);
+        }
         // A Jev EMPTY result is not proof that the index has no matching source. Give the
         // deterministic keyword/read fallback one chance before the model decides to abstain.
         if (snapshot.passages().isEmpty() && !followUp && evidence.fallback(task))
@@ -209,6 +218,14 @@ record AgentHooks(AgentStore store, AgentEvidence evidence, JevRouter router, Ob
         var mode = groundingMode;
         if (mode == GroundingMode.OPEN) answer = sanitizeOpenAnswer(answer, snapshot);
         int count = citationCount(answer, snapshot);
+        if (mode == GroundingMode.OPEN && repair != null && !snapshot.passages().isEmpty()
+                && count > 0 && snapshot.passages().size() >= 8) {
+            String corrected = repair.rewrite(task.turn.question(), answer, snapshot);
+            if (corrected != null && !corrected.isBlank()) {
+                answer = sanitizeOpenAnswer(corrected, snapshot);
+                count = citationCount(answer, snapshot);
+            }
+        }
         boolean noEvidence = snapshot.passages().isEmpty();
         // OPEN follows WeKnora's behavior. Valid source references are retained when present,
         // while a model answer without library evidence is still answerable from general knowledge.

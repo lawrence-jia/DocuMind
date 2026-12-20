@@ -1,0 +1,34 @@
+package com.documind.agent;
+
+import com.documind.rag.prompt.EvidenceSnapshot;
+import com.documind.repository.chat.ChatClient;
+import com.documind.repository.chat.ChatMessage;
+import com.documind.repository.chat.ChatRequest;
+import com.documind.repository.embedding.config.AiModelProperties;
+
+import java.util.List;
+
+/** A DocuMind-side final editor for multi-hop answers. Keel remains the loop host. */
+record AgentAnswerRepair(ChatClient client, AiModelProperties models) {
+    String rewrite(String question, String candidate, EvidenceSnapshot snapshot) {
+        String model = models.getChat().getDefaultModel();
+        if (model == null || model.isBlank()) return candidate;
+        String contexts = String.join("", snapshot.contexts());
+        var messages = List.of(
+                new ChatMessage(ChatMessage.Role.SYSTEM,
+                        "你是 DocuMind 的最终答案校对器。根据问题、候选答案和 contexts 重写答案。"
+                                + "必须逐跳核对实体、关系和最终事实，修正候选答案中的错误。"
+                                + "只输出最终答案，不输出分析过程。保留正确的 [来源N] 引用，禁止编造引用。"),
+                new ChatMessage(ChatMessage.Role.USER,
+                        "问题：\n" + question + "\n\n候选答案：\n" + candidate
+                                + "\n\ncontexts：\n" + contexts));
+        var call = client.newCall(new ChatRequest(model, messages, 2048, 0.0));
+        var out = new StringBuilder();
+        try {
+            call.execute(out::append);
+            return out.toString().strip();
+        } catch (RuntimeException failure) {
+            return candidate;
+        }
+    }
+}
