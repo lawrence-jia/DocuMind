@@ -32,7 +32,9 @@ record AgentHooks(AgentStore store, AgentEvidence evidence, JevRouter router, Ob
             这是一个单一 ReAct 轨迹。先用 search 获取证据，再用 read 精读当前来源，保留完整工具轨迹。
             不要人为拆分或维护子问题状态。每次 search 都围绕原问题的一个明确缺口，必要时可以继续多轮检索。
             hybrid 用原文语言提出完整问题；标识符、专名、字段或版本用 keyword 查原文短语。
-            需要同时查多个独立缺口时使用 search_batch。
+            需要同时查多个独立缺口时使用 search_batch。检索面不明确时先使用 list_documents 查看当前知识库内容。
+            search 的 semantic 模式用于概念改写，keyword 用于专名、错误码和精确标识符。
+            证据正文不完整时使用 read 精读当前来源，已完整展示的来源不要重复读取。
             无结果换词或换模式。
             表格按同一行的列名取值，区分不同方案和版本。证据充分时结束，发现缺口或冲突时继续 search/read。
             """;
@@ -63,6 +65,10 @@ record AgentHooks(AgentStore store, AgentEvidence evidence, JevRouter router, Ob
              "mode":{"type":"string","description":"hybrid（默认）或 keyword"}},
              "required":["queries"],"additionalProperties":false}
             """);
+    private static final Tool LIST_DOCUMENTS = KeelHooks.tool("list_documents", "查看当前知识库中可用文档的名称、类型和摘要。", """
+            {"type":"object","properties":{"limit":{"type":"integer","description":"最多返回多少个文档，默认 30，范围 1-50"}},
+             "additionalProperties":false}
+            """);
     private static final Tool READ = KeelHooks.tool("read", "按当前来源编号精读。focus 在该文档内查原文短语，context 读取前后各 1 或 2 块。", """
             {"type":"object","properties":{"source":{"type":"integer"},"focus":{"type":"string"},"context":{"type":"integer"}},"required":["source"],"additionalProperties":false}
             """);
@@ -85,7 +91,7 @@ record AgentHooks(AgentStore store, AgentEvidence evidence, JevRouter router, Ob
         // Keep multi-query search available. read_batch remains implemented for direct
         // integration tests but is intentionally not advertised until a bounded read budget
         // is available in the host loop.
-        return KeelHooks.start(rules + RESEARCH, MEMORY, SEARCH, SEARCH_BATCH, READ, ASSESS);
+        return KeelHooks.start(rules + RESEARCH, MEMORY, SEARCH, SEARCH_BATCH, LIST_DOCUMENTS, READ, ASSESS);
     }
 
     /** Supplement only the current question. Keel retains the transcript, recalled facts and tool exchanges. */

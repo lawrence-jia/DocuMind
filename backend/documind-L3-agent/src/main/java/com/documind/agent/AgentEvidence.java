@@ -31,6 +31,7 @@ record AgentEvidence(RagRetrievalService retrieval, RetrievalPipeline pipeline,
         return switch (name) {
             case "search" -> search(task, args.path("query").asText().strip(), args.path("mode").asText("hybrid"));
             case "search_batch" -> searchBatch(task, args);
+            case "list_documents" -> sources.listDocuments(task, args.path("limit").asInt(30));
             case "read" -> read(task, args.path("source").asInt(), args.path("focus").asText("").strip(),
                     args.path("context").asInt());
             case "read_batch" -> readBatch(task, args);

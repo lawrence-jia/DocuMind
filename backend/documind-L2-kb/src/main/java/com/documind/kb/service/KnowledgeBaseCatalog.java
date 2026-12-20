@@ -6,7 +6,9 @@ import java.util.List;
 public interface KnowledgeBaseCatalog {
     List<Scope> listReady();
     Scope requireReady(String kbId);
+    List<Document> listDocuments(String kbId, int limit);
 
     /** Collection 和 Embedding 模型由服务端确定；HTTP 选择列表只展示 id/name。 */
     record Scope(String id, String name, String collectionName, String embeddingModel, boolean vectorEnabled, boolean keywordEnabled) { public Scope(String id,String name,String collectionName,String embeddingModel){this(id,name,collectionName,embeddingModel,true,true);} }
+    record Document(String id, String name, String fileType, int chunkCount, String status, String summary) {}
 }

@@ -148,6 +148,13 @@ class AgentHooksTest {
         assertEquals(List.of(second, first), task.selection.hits());
     }
 
+    @Test void listDocumentsIsAvailableAsAProgressiveRagDiscoveryTool() throws Exception {
+        when(sources.listDocuments(task, 30)).thenReturn("doc-1\\tManual.md\\tmd\\tchunks=12");
+        var result = evidence.execute(task, "list_documents", json.readTree("{\"limit\":30}"));
+        assertTrue(result.contains("Manual.md"));
+        verify(sources).listDocuments(task, 30);
+    }
+
     @Test void openModeAllowsAPlainAnswerWhenAContextWasFoundButCitationWasOmitted() {
         var openHooks = new AgentHooks(store, evidence, new JevRouter(jev), json,
                 RagChatProperties.GroundingMode.OPEN);
@@ -174,7 +181,7 @@ class AgentHooksTest {
         task.searchRounds = 1;
         var result = openHooks.context(ctx, question());
         assertEquals(Action.MODIFY, result.getAction());
-        assertTrue(result.getMessages().getItems(0).getContent().contains("通用知识回答"));
+        assertTrue(result.getMessages().getItems(0).getContent().contains("必须直接使用通用知识"));
     }
 
     @Test void partialStateUsesKeywordAndDocumentReadFallbackWithoutRoundLimit() {
@@ -259,7 +266,7 @@ class AgentHooksTest {
                 .thenReturn(selection("answer", .96, .93));
         var reply = start();
         assertEquals("ANSWER_CANDIDATE", task.jev.route());
-        assertEquals(List.of("propose_memory", "search", "search_batch", "read", "assess"), reply.getToolsList().stream().map(Tool::getName).toList());
+        assertEquals(List.of("propose_memory", "search", "search_batch", "list_documents", "read", "assess"), reply.getToolsList().stream().map(Tool::getName).toList());
         assertTrue(task.queries.isEmpty() && task.tools.isEmpty());
         hooks.context(startCtx, question());
         assertEquals(candidate.id(), task.snapshot);
@@ -281,7 +288,7 @@ class AgentHooksTest {
         assertEquals("ANSWER_CANDIDATE", task.jev.route());
         assertEquals(List.of("latency"), task.queries);
         assertEquals(2, task.selection.hits().size());
-        assertEquals(List.of("propose_memory", "search", "search_batch", "read", "assess"),
+        assertEquals(List.of("propose_memory", "search", "search_batch", "list_documents", "read", "assess"),
                 reply.getToolsList().stream().map(Tool::getName).toList());
         verify(pipeline).lookup(anyList(), anyList(), any(), any(), any(), anyMap(), any());
         verify(jev).select(anyMap(), anyMap(), anyLong());
@@ -304,7 +311,7 @@ class AgentHooksTest {
         var earlier = hit("a", "latency");
         preview(earlier);
         when(jev.select(anyMap(), anyMap(), anyLong())).thenReturn(selection("research", .1, .9));
-        assertEquals(5, start().getToolsCount());
+        assertEquals(6, start().getToolsCount());
         assertEquals("RESEARCH", task.jev.route());
         assertFalse(evidence.snapshot(task).passages().isEmpty());
         when(pipeline.lookup(anyList(), eq(List.of("latency")), eq(task.asOf), any(),
@@ -337,7 +344,7 @@ class AgentHooksTest {
 
         String content = openHooks.context(ctx, question()).getMessages().getItems(0).getContent();
 
-        assertTrue(content.contains("不要仅因 Jev 判定为部分覆盖而拒答"));
+        assertTrue(content.contains("必须逐项回答并用通用知识补齐缺失条件"));
         assertFalse(content.contains("证据检查发现缺口。逐项核对问题"));
     }
 
@@ -398,7 +405,7 @@ class AgentHooksTest {
         preview(hit("a", "latency"));
         when(jev.select(anyMap(), anyMap(), anyLong())).thenReturn(json.createObjectNode(), json.createObjectNode());
         for (int i = 0; i < 2; i++) {
-            assertEquals(5, start().getToolsCount());
+            assertEquals(6, start().getToolsCount());
             assertEquals("INVALID", task.jev.route());
             assertFalse(task.selection.hits().isEmpty());
         }
@@ -411,7 +418,7 @@ class AgentHooksTest {
                         selection("answer", .99), selection("answer", 1.1, .99))
                 .thenThrow(new IllegalStateException("connection failed"));
         for (int i = 0; i < 6; i++) {
-            assertEquals(5, start().getToolsCount());
+            assertEquals(6, start().getToolsCount());
             assertFalse(task.selection.hits().isEmpty());
             assertTrue(task.queries.isEmpty());
         }
@@ -419,18 +426,18 @@ class AgentHooksTest {
 
     @Test void emptyPreviewNeverContactsTheSelector() {
         preview();
-        assertEquals(5, start().getToolsCount());
+        assertEquals(6, start().getToolsCount());
         assertEquals("EMPTY", task.jev.route());
         verify(jev, never()).select(anyMap(), anyMap(), anyLong());
     }
 
     @Test void attachmentsAndShortDeadlinesUseNormalToolsWithoutASpeculativeSearch() {
         when(jev.canRouteAgent()).thenReturn(true);
-        assertEquals(5, hooks.start(ctx.toBuilder().setRemainingMs(500).build(),
+        assertEquals(6, hooks.start(ctx.toBuilder().setRemainingMs(500).build(),
                 Question.newBuilder().setQuery("latency").build()).getToolsCount());
         var files = new ChatAttachmentService.Context("private", List.of());
         task.turn = new AgentChat.Turn("task", "conv", "user", "latency", List.of("a"), files, turn().deadline());
-        assertEquals(5, start().getToolsCount());
+        assertEquals(6, start().getToolsCount());
         verifyNoInteractions(retrieval);
         verify(jev, never()).select(anyMap(), anyMap(), anyLong());
     }
