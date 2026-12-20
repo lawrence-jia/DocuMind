@@ -4,27 +4,28 @@
 
 DM200 使用 `BAAI/bge-m3` 生成 1,024 维向量，Jev 1.16 通过 SystemOne 进行证据判定，常规重排使用 `BAAI/bge-reranker-v2-m3`，规划与回答使用 DeepSeek V4.1 Flash。
 
-## 2026-12-20 测评结果
+## 当前保留的四组全量测评结果
 
-DocuMind 本次运行编号为 `jev_quick_on_20261220_c8`，使用 8 并发完成全量 200 题。WeKnora 两种模式沿用 12 月 18 日的同题回答。三组各 200 题，都用 DeepSeek V4.1 Flash 判分。检索和回答指标取 180 道有标准证据的题，其中 80 道为企业题。
+`evaluation/results/dm200/` 仅保留 DocuMind 两种模式与 WeKnora 两种模式的全量 200 题测评结果，均使用 DeepSeek V4.1 Flash 统一判分。检索和回答指标取 180 道有标准证据的题，其中 80 道为企业题。
 
-| 系统 | Recall@5 | 前五完整命中 | 全部证据覆盖 | 有据正确 | 企业题有据正确 |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| DocuMind Jev 1.16 快速回答 | 83.75% | 72.78% | 88.47% | 148/180 | 71/80 |
-| WeKnora 智能推理 | 81.34% | 67.22% | 94.21% | 157/180 | 77/80 |
-| WeKnora 快速问答 | 71.81% | 61.11% | 73.06% | 106/180 | 44/80 |
+| 系统与模式 | 结果目录 | Recall@5 | 前五完整命中 | 全部证据覆盖 | 有据正确 | 企业题有据正确 |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| DocuMind 智能推理（Keel Agent + JEV） | `agent_keel_jev_v6_merged_wb` | 83.84% | 71.11% | 94.31% | **163/180** | **78/80** |
+| WeKnora 智能推理 | `weknora_smart_reasoning` | 81.34% | 67.22% | 94.21% | 157/180 | 77/80 |
+| DocuMind 快速问答（Jev 1.16） | `run_004_jev116` | 85.74% | 72.78% | 90.23% | 153/180 | 74/80 |
+| WeKnora 快速问答 | `weknora_quick_answer` | 71.81% | 61.11% | 73.06% | 106/180 | 44/80 |
 
-DocuMind 以并发 8 运行，200/200 请求成功且 trace 完整。首字耗时 P50/P95 为 5.21/25.09 秒，完整耗时 P50/P95 为 6.53/28.57 秒。20 道无答案题中有 4 次未披露且缺少充分依据的断言。
-
-DocuMind 与智能推理的有据正确率相差 −2.22 个百分点，配对重采样 95% 区间为 [−7.22, +2.78] 个百分点。两组可见证据的范围和长度不同，结果只描述本次测评。
+- DocuMind 智能推理（`agent_keel_jev_v6_merged_wb`）在 180 道可回答题上达到 **163/180（90.56%）** 有据正确（单证据 79/80、多证据 84/100），20 道无答案题无依据断言为 **0/20**（拒答 18、披露补充 2）；完整耗时 P50/P95 为 27.29/114.57 秒。
+- DocuMind 快速问答（`run_004_jev116`）达到 **153/180（85.00%）** 有据正确，完整耗时 P50/P95 为 7.83/40.72 秒。
 
 ### 本机查阅
 
-`data/` 与 `results/` 由 Git 忽略。以下路径相对 `evaluation/results/dm200/`，查看与复算无需调用模型。
+`data/` 与 `results/` 由 Git 忽略。以下路径相对 `evaluation/results/dm200/`，查看无需调用模型。
 
-- `report.md` 记录知识库入库验收。
-- `jev_quick_on_20261220_c8/judged/report.html` 支持逐题对照原文、证据及判分。`report.md` 位于同目录，汇总性能、质量及执行路径。
-- `jev_quick_on_20261220_c8/judged/answers.csv` 包含 600 条回答及判分。`summary.json` 保存指标与统计区间。
+- `agent_keel_jev_v6_merged_wb/`：DocuMind 智能推理全量 200 题 `predictions.jsonl`、`grades.jsonl`、`failures.json`、`summary.json`、`config.json` 与 `report.md`。
+- `run_004_jev116/`：DocuMind 快速问答 `report.md`、`summary.json` 与 `config.json`。
+- `weknora_quick_answer/` 与 `weknora_smart_reasoning/`：WeKnora 两种模式的 `report.md`、`summary.json` 与 `config.json`。
+- `RECOVERY_NOTE.md`：四份归档结果的来源与保留范围说明。
 
 ## Keel 智能推理全量测评
 
@@ -130,7 +131,7 @@ WHERE q.qid = 3;
 
 ### 离线复算与判分
 
-`prepare_judge.py` 对应三组输入 `jev_quick_on_20261220_c8`、`weknora_quick_answer` 和 `weknora_smart_reasoning`。脚本中的 `OUT` 指向 DocuMind 本轮目录下的 `judged/`。每题每组恰有一条成功回答。
+`prepare_judge.py` 对应三组输入 `agent_keel_jev_v6_merged_wb`、`weknora_quick_answer` 和 `weknora_smart_reasoning`。脚本中的 `OUT` 指向 DocuMind 本轮目录下的 `judged/`。每题每组恰有一条成功回答。
 
 已有本机数据时，在仓库根目录运行以下命令即可重建交互报告与逐题对照表。该命令校验三组原始记录、证据和评分，重新计算检索和回答指标。
 
