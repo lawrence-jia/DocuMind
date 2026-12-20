@@ -122,13 +122,19 @@ public class RetrievalPipeline {
     /** One ranked lookup for an external planner. Never rewrites history, invokes MinimalAgent or generates text. */
     public Optional<Round> lookup(List<String> ids, List<String> queries, OffsetDateTime asOf, EvidenceBuilder builder,
                                   Selection prior, Map<String, String> excerpts, BooleanSupplier cancelled) {
+        return lookup(ids, queries, asOf, builder, prior, excerpts, cancelled, config.getTopK());
+    }
+
+    public Optional<Round> lookup(List<String> ids, List<String> queries, OffsetDateTime asOf, EvidenceBuilder builder,
+                                  Selection prior, Map<String, String> excerpts, BooleanSupplier cancelled, int requestedTopK) {
         var control = new Control(cancelled, new AtomicReference<>());
         control.check();
         var scope = ids.stream().distinct().toList();
         var diagnostics = RetrievalDiagnostics.online(false);
         var session = retrieval.open(cancelled, config.getFeedbackKinds(), null, diagnostics, asOf);
         var plan = Plan.fixed(builder.question(), queries.stream().map(this::normalize).distinct().toList());
-        var run = new Run(plan, scope, config.getTopK(), diagnostics, control, session, builder);
+        int topK = Math.max(1, Math.min(requestedTopK, 100));
+        var run = new Run(plan, scope, topK, diagnostics, control, session, builder);
         run.evidence = session.restore(scope, prior);
         for (var item : run.evidence) {
             String quote = excerpts.get(RagRetrievalService.identity(item));

@@ -29,7 +29,8 @@ record AgentEvidence(RagRetrievalService retrieval, RetrievalPipeline pipeline,
     String execute(AgentTask task, String name, JsonNode args) {
         task.tools.add(name);
         return switch (name) {
-            case "search" -> search(task, args.path("query").asText().strip(), args.path("mode").asText("hybrid"));
+            case "search" -> search(task, args.path("query").asText().strip(), args.path("mode").asText("hybrid"),
+                    args.path("limit").asInt(properties.getTopK()));
             case "search_batch" -> searchBatch(task, args);
             case "list_documents" -> sources.listDocuments(task, args.path("limit").asInt(30));
             case "read_document" -> sources.readDocument(task, args.path("id").asText(""),
@@ -52,22 +53,25 @@ record AgentEvidence(RagRetrievalService retrieval, RetrievalPipeline pipeline,
                 : List.<String>of();
         if (queries.isEmpty() || queries.size() > 4) return "queries 必须包含 1 至 4 个检索问题";
         String mode = args.path("mode").asText("hybrid");
+        int limit = args.path("limit").asInt(properties.getTopK());
         var summaries = new ArrayList<String>();
         for (String query : queries) {
-            summaries.add(query + " -> " + search(task, query, mode));
+            summaries.add(query + " -> " + search(task, query, mode, limit));
         }
         return summaries.isEmpty() ? "没有有效检索问题" : "批量检索完成\n" + String.join("\n", summaries);
     }
 
-    private String search(AgentTask task, String query, String mode) {
+    private String search(AgentTask task, String query, String mode, int requestedLimit) {
+        int limit = Math.max(properties.getTopK(), Math.min(requestedLimit, 50));
+        task.selectionLimit = Math.max(task.selectionLimit, limit);
         if (query.isBlank() || query.codePointCount(0, query.length()) > 2000) return "请提供简短检索词";
         if ("keyword".equals(mode)) {
             if (query.lines().count() != 1 || query.length() > 256) return "keyword 仅接受一条简短原文术语";
             String key = query.toLowerCase(Locale.ROOT);
             if (task.keywords.contains(key)) return "关键词已查，请改用其他线索";
             task.keywordTried = true;
-            var hits = sources.keyword(task, query, properties.getTopK());
-            if (hits.isEmpty()) return "当前库未启用关键词索引。" + search(task, query, "hybrid");
+            var hits = sources.keyword(task, query, limit);
+            if (hits.isEmpty()) return "当前库未启用关键词索引。" + search(task, query, "hybrid", limit);
             task.keywords.add(key);
             if (hits.get().isEmpty()) return "keyword 未命中。换用原文术语或用 hybrid 提出完整问题。";
             return merge(task, hits.get(), "keyword");
@@ -77,14 +81,21 @@ record AgentEvidence(RagRetrievalService retrieval, RetrievalPipeline pipeline,
         String normalized = query.strip();
         if (task.queries.stream().anyMatch(normalized::equalsIgnoreCase))
             return "已经检索过，请改用尚未核对的实体或条件";
-        return lookup(task, List.of(normalized));
+        return lookup(task, List.of(normalized), limit);
     }
 
     String lookup(AgentTask task, List<String> queries) {
+        return lookup(task, queries, properties.getTopK());
+    }
+
+    String lookup(AgentTask task, List<String> queries, int limit) {
         task.searchRounds++;
         var turn = task.turn;
-        var round = pipeline.lookup(turn.kbIds(), queries, task.asOf, builder(task), task.selection,
-                task.excerpts, cancelled(task));
+        var round = limit == properties.getTopK()
+                ? pipeline.lookup(turn.kbIds(), queries, task.asOf, builder(task), task.selection,
+                task.excerpts, cancelled(task))
+                : pipeline.lookup(turn.kbIds(), queries, task.asOf, builder(task), task.selection,
+                task.excerpts, cancelled(task), limit);
         if (round == null || round.isEmpty()) return "补查暂不可用，请根据已核实的证据作答";
         var previous = task.selection;
         var result = round.get();
@@ -157,11 +168,11 @@ record AgentEvidence(RagRetrievalService retrieval, RetrievalPipeline pipeline,
                 .forEach(v -> selected.putIfAbsent(identity(v), v));
         var old = previous.hits().iterator();
         var fresh = hits.stream().skip(1).map(Vector::new).iterator();
-        while (selected.size() < properties.getTopK() && (old.hasNext() || fresh.hasNext())) {
+        while (selected.size() < task.selectionLimit && (old.hasNext() || fresh.hasNext())) {
             if (old.hasNext()) add(selected, old.next());
             if (fresh.hasNext()) add(selected, fresh.next());
         }
-        var keep = selected.values().stream().limit(properties.getTopK()).toList();
+        var keep = selected.values().stream().limit(task.selectionLimit).toList();
         var keys = keep.stream().map(RagRetrievalService::identity).toList();
         bridges.add(identity(first));
         bridges.retainAll(keys);

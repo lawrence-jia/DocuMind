@@ -58,12 +58,14 @@ record AgentHooks(AgentStore store, AgentEvidence evidence, JevRouter router, Ob
     private static final Tool MEMORY = KeelHooks.builtin("propose_memory");
     private static final Tool SEARCH = KeelHooks.tool("search", "在已选知识库检索一个完整问题或一个明确缺口。", """
             {"type":"object","properties":{"query":{"type":"string"},
-             "mode":{"type":"string","description":"hybrid（默认）或 keyword。semantic 可作为 hybrid 的语义检索别名"}},
+             "mode":{"type":"string","description":"hybrid（默认）、keyword 或 semantic"},
+             "limit":{"type":"integer","description":"候选证据数量，默认 10，范围 1-50"}},
              "required":["query"],"additionalProperties":false}
             """);
     private static final Tool SEARCH_BATCH = KeelHooks.tool("search_batch", "批量检索多个独立缺口。queries 使用换行分隔，最多 4 个 query。", """
             {"type":"object","properties":{"queries":{"type":"string","description":"多个检索问题，每行一个，最多 4 行"},
-             "mode":{"type":"string","description":"hybrid（默认）或 keyword"}},
+             "mode":{"type":"string","description":"hybrid（默认）、keyword 或 semantic"},
+             "limit":{"type":"integer","description":"每个 query 的候选证据数量，默认 10，范围 1-50"}},
              "required":["queries"],"additionalProperties":false}
             """);
     private static final Tool LIST_DOCUMENTS = KeelHooks.tool("list_documents", "查看当前知识库中可用文档的名称、类型和摘要。", """
