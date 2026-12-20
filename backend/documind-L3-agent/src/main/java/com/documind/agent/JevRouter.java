@@ -27,11 +27,8 @@ record JevRouter(JevDecisionClient client) {
         questions.put("consistent", noul("Are the passages mutually consistent for this question, with no wrong "
                 + "entity, version or relation silently mixed into the answer? Answer no when the distinction "
                 + "cannot be established from the passages."));
-        for (int i = 1; i <= passages; i++) {
-            questions.put("fit_" + i, noul("Does passage 来源" + i + " provide a necessary fact or necessary "
-                    + "intermediate identification in a supported answer chain? Exclude merely related background "
-                    + "and wrong-entity facts."));
-        }
+        // The ReAct loop owns retrieval and keeps every candidate. Per-passage fit questions
+        // made the first JEV request grow with topK while never changing the route decision.
         return questions;
     }
 
@@ -92,15 +89,11 @@ record JevRouter(JevDecisionClient client) {
     }
 
     private static String review(EvidenceSnapshot snapshot, JsonNode answers) {
-        int expected = 3 + snapshot.passages().size();
-        if (answers == null || !answers.isObject() || answers.size() != expected) return "INVALID";
+        if (answers == null || !answers.isObject() || answers.size() < 3) return "INVALID";
         double sufficient = noulScore(answers.path("sufficient"));
         double coverage = noulScore(answers.path("coverage"));
         double consistent = noulScore(answers.path("consistent"));
-        double bestFit = 0;
-        for (int i = 1; i <= snapshot.passages().size(); i++)
-            bestFit = Math.max(bestFit, noulScore(answers.path("fit_" + i)));
-        return sufficient >= PASS && coverage >= PASS && consistent >= PASS && bestFit >= PASS
+        return sufficient >= PASS && coverage >= PASS && consistent >= PASS
                 ? "ANSWER_CANDIDATE" : "RESEARCH";
     }
 

@@ -30,11 +30,30 @@ record AgentEvidence(RagRetrievalService retrieval, RetrievalPipeline pipeline,
         task.tools.add(name);
         return switch (name) {
             case "search" -> search(task, args.path("query").asText().strip(), args.path("mode").asText("hybrid"));
+            case "search_batch" -> searchBatch(task, args);
             case "read" -> read(task, args.path("source").asInt(), args.path("focus").asText("").strip(),
                     args.path("context").asInt());
+            case "read_batch" -> readBatch(task, args);
             case "assess" -> assess(task, snapshot(task)).name();
             default -> throw new IllegalArgumentException("未知工具");
         };
+    }
+
+    private String searchBatch(AgentTask task, JsonNode args) {
+        JsonNode values = args.path("queries");
+        var queries = values.isTextual()
+                ? Arrays.stream(values.asText().split("\\R"))
+                .map(String::strip).filter(q -> !q.isBlank()).limit(5).toList()
+                : values.isArray() ? java.util.stream.StreamSupport.stream(values.spliterator(), false)
+                .map(JsonNode::asText).map(String::strip).filter(q -> !q.isBlank()).limit(5).toList()
+                : List.<String>of();
+        if (queries.isEmpty() || queries.size() > 4) return "queries 必须包含 1 至 4 个检索问题";
+        String mode = args.path("mode").asText("hybrid");
+        var summaries = new ArrayList<String>();
+        for (String query : queries) {
+            summaries.add(query + " -> " + search(task, query, mode));
+        }
+        return summaries.isEmpty() ? "没有有效检索问题" : "批量检索完成\n" + String.join("\n", summaries);
     }
 
     private String search(AgentTask task, String query, String mode) {
@@ -50,7 +69,8 @@ record AgentEvidence(RagRetrievalService retrieval, RetrievalPipeline pipeline,
             if (hits.get().isEmpty()) return "keyword 未命中。换用原文术语或用 hybrid 提出完整问题。";
             return merge(task, hits.get(), "keyword");
         }
-        if (!"hybrid".equals(mode)) return "mode 仅支持 hybrid 或 keyword";
+        if ("semantic".equals(mode)) mode = "hybrid";
+        if (!"hybrid".equals(mode)) return "mode 仅支持 hybrid、semantic 或 keyword";
         String normalized = query.strip();
         if (task.queries.stream().anyMatch(normalized::equalsIgnoreCase))
             return "已经检索过，请改用尚未核对的实体或条件";
@@ -155,10 +175,40 @@ record AgentEvidence(RagRetrievalService retrieval, RetrievalPipeline pipeline,
         selected.putIfAbsent(identity(hit), hit);
     }
 
+    private String readBatch(AgentTask task, JsonNode args) {
+        JsonNode values = args.path("sources");
+        var indexes = values.isTextual()
+                ? Arrays.stream(values.asText().split(","))
+                .map(String::strip).filter(s -> !s.isBlank()).limit(7).toList()
+                : values.isArray() ? java.util.stream.StreamSupport.stream(values.spliterator(), false)
+                .map(JsonNode::asText).map(String::strip).filter(s -> !s.isBlank()).limit(7).toList()
+                : List.<String>of();
+        if (indexes.isEmpty() || indexes.size() > 6) return "sources 必须包含 1 至 6 个当前来源编号";
+        String focus = args.path("focus").asText("").strip();
+        int radius = args.path("context").asInt();
+        if (radius < 0 || radius > 4 || focus.length() > 256) return "context 取 0 至 4，focus 限 256 字符";
+        var keys = new ArrayList<String>();
+        var initial = snapshot(task);
+        for (String value : indexes) {
+            int index;
+            try { index = Integer.parseInt(value); }
+            catch (NumberFormatException invalid) { return "sources 只能包含整数编号"; }
+            if (index < 1 || index > initial.passages().size()) return "请使用当前上下文中存在的来源编号";
+            keys.add(identity(initial.passages().get(index - 1).source()));
+        }
+        var summaries = new ArrayList<String>();
+        for (String key : keys) summaries.add(readKey(task, key, focus, radius));
+        return "批量精读完成\n" + String.join("\n", summaries);
+    }
+
     private String read(AgentTask task, int index, String focus, int radius) {
-        if (radius < 0 || radius > 2 || focus.length() > 256) return "context 取 0 至 2，focus 限 256 字符";
+        if (radius < 0 || radius > 4 || focus.length() > 256) return "context 取 0 至 4，focus 限 256 字符";
         if (index < 1 || index > task.shown.size()) return "请使用当前上下文中存在的来源编号";
         String key = task.shown.get(index - 1);
+        return readKey(task, key, focus, radius);
+    }
+
+    private String readKey(AgentTask task, String key, String focus, int radius) {
         var passage = snapshot(task).passages().stream().filter(p -> identity(p.source()).equals(key)).findFirst().orElse(null);
         if (passage == null) return "来源已更新，请重新检索";
         String content = passage.source().content();

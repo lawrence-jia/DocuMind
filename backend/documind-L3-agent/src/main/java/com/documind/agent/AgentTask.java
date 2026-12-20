@@ -39,6 +39,10 @@ final class AgentTask {
     public Quality quality;
     public boolean stalled;
     public String approved;
+    /** Finalize hook outcome, retained for trace/debugging without exposing the raw answer. */
+    public String finishReason;
+    public boolean answerReviewAttempted;
+    public boolean answerReviewPassed;
     public List<RagCitation> sources = List.of();
     @JsonIgnore String previous;
 

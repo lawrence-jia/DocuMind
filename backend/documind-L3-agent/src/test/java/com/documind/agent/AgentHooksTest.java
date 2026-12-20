@@ -115,10 +115,10 @@ class AgentHooksTest {
         evidence.execute(task, "search", json.readTree("{\"mode\":\"keyword\",\"query\":\"term\"}"));
         assertEquals(List.of("term"), task.queries);
         evidence.present(task);
-        evidence.execute(task, "read", json.readTree("{\"source\":1,\"context\":3}"));
+        evidence.execute(task, "read", json.readTree("{\"source\":1,\"context\":5}"));
         verify(sources, never()).read(any(), any(), any(), anyInt());
-        evidence.execute(task, "read", json.readTree("{\"source\":1,\"context\":2}"));
-        verify(sources).read(eq(task), any(), eq(""), eq(2));
+        evidence.execute(task, "read", json.readTree("{\"source\":1,\"context\":4}"));
+        verify(sources).read(eq(task), any(), eq(""), eq(4));
     }
 
     @Test void searchesKeepOneReActTrajectoryWithoutSubQuestionState() throws Exception {
@@ -131,6 +131,50 @@ class AgentHooksTest {
         assertTrue(result.contains("新增 2"));
         assertEquals(List.of("first entity\nsecond entity"), task.queries);
         assertEquals(1, task.searchRounds);
+    }
+
+    @Test void batchSearchCanCoverIndependentGapsInOneToolTurn() throws Exception {
+        var first = hit("a", "first entity");
+        var second = hit("b", "second entity");
+        when(pipeline.lookup(eq(List.of("a", "b")), eq(List.of("first entity")), eq(task.asOf),
+                any(), any(), anyMap(), any())).thenReturn(ranked(SUFFICIENT, first));
+        when(pipeline.lookup(eq(List.of("a", "b")), eq(List.of("second entity")), eq(task.asOf),
+                any(), any(), anyMap(), any())).thenReturn(ranked(SUFFICIENT, second, first));
+        var result = evidence.execute(task, "search_batch", json.readTree(
+                "{\"queries\":\"first entity\\nsecond entity\",\"mode\":\"hybrid\"}"));
+        assertTrue(result.contains("批量检索完成"));
+        assertEquals(List.of("first entity", "second entity"), task.queries);
+        assertEquals(2, task.searchRounds);
+        assertEquals(List.of(second, first), task.selection.hits());
+    }
+
+    @Test void openModeAllowsAPlainAnswerWhenAContextWasFoundButCitationWasOmitted() {
+        var openHooks = new AgentHooks(store, evidence, new JevRouter(jev), json,
+                RagChatProperties.GroundingMode.OPEN);
+        task.selection = Selection.unranked(List.of(hit("a", "latency 200 ms")));
+        openHooks.context(ctx, question());
+        assertEquals("The model answer", openHooks.finish(ctx, "The model answer").getAnswer());
+        assertTrue(task.sources.isEmpty());
+        assertEquals("ACCEPTED", task.finishReason);
+    }
+
+    @Test void openModeCleansOutOfRangeCitationsInsteadOfDroppingTheAnswer() {
+        var openHooks = new AgentHooks(store, evidence, new JevRouter(jev), json,
+                RagChatProperties.GroundingMode.OPEN);
+        task.selection = Selection.unranked(List.of(hit("a", "latency 200 ms")));
+        openHooks.context(ctx, question());
+        assertEquals("The answer", openHooks.finish(ctx, "The answer [来源99]").getAnswer());
+        assertTrue(task.sources.isEmpty());
+        assertEquals("ACCEPTED", task.finishReason);
+    }
+
+    @Test void openModeCanUseGeneralKnowledgeAfterAnEmptySearch() {
+        var openHooks = new AgentHooks(store, evidence, new JevRouter(jev), json,
+                RagChatProperties.GroundingMode.OPEN);
+        task.searchRounds = 1;
+        var result = openHooks.context(ctx, question());
+        assertEquals(Action.MODIFY, result.getAction());
+        assertTrue(result.getMessages().getItems(0).getContent().contains("通用知识回答"));
     }
 
     @Test void partialStateUsesKeywordAndDocumentReadFallbackWithoutRoundLimit() {
@@ -215,7 +259,7 @@ class AgentHooksTest {
                 .thenReturn(selection("answer", .96, .93));
         var reply = start();
         assertEquals("ANSWER_CANDIDATE", task.jev.route());
-        assertEquals(List.of("propose_memory", "search", "read", "assess"), reply.getToolsList().stream().map(Tool::getName).toList());
+        assertEquals(List.of("propose_memory", "search", "search_batch", "read", "assess"), reply.getToolsList().stream().map(Tool::getName).toList());
         assertTrue(task.queries.isEmpty() && task.tools.isEmpty());
         hooks.context(startCtx, question());
         assertEquals(candidate.id(), task.snapshot);
@@ -237,7 +281,7 @@ class AgentHooksTest {
         assertEquals("ANSWER_CANDIDATE", task.jev.route());
         assertEquals(List.of("latency"), task.queries);
         assertEquals(2, task.selection.hits().size());
-        assertEquals(List.of("propose_memory", "search", "read", "assess"),
+        assertEquals(List.of("propose_memory", "search", "search_batch", "read", "assess"),
                 reply.getToolsList().stream().map(Tool::getName).toList());
         verify(pipeline).lookup(anyList(), anyList(), any(), any(), any(), anyMap(), any());
         verify(jev).select(anyMap(), anyMap(), anyLong());
@@ -260,7 +304,7 @@ class AgentHooksTest {
         var earlier = hit("a", "latency");
         preview(earlier);
         when(jev.select(anyMap(), anyMap(), anyLong())).thenReturn(selection("research", .1, .9));
-        assertEquals(4, start().getToolsCount());
+        assertEquals(5, start().getToolsCount());
         assertEquals("RESEARCH", task.jev.route());
         assertFalse(evidence.snapshot(task).passages().isEmpty());
         when(pipeline.lookup(anyList(), eq(List.of("latency")), eq(task.asOf), any(),
@@ -354,7 +398,7 @@ class AgentHooksTest {
         preview(hit("a", "latency"));
         when(jev.select(anyMap(), anyMap(), anyLong())).thenReturn(json.createObjectNode(), json.createObjectNode());
         for (int i = 0; i < 2; i++) {
-            assertEquals(4, start().getToolsCount());
+            assertEquals(5, start().getToolsCount());
             assertEquals("INVALID", task.jev.route());
             assertFalse(task.selection.hits().isEmpty());
         }
@@ -367,7 +411,7 @@ class AgentHooksTest {
                         selection("answer", .99), selection("answer", 1.1, .99))
                 .thenThrow(new IllegalStateException("connection failed"));
         for (int i = 0; i < 6; i++) {
-            assertEquals(4, start().getToolsCount());
+            assertEquals(5, start().getToolsCount());
             assertFalse(task.selection.hits().isEmpty());
             assertTrue(task.queries.isEmpty());
         }
@@ -375,18 +419,18 @@ class AgentHooksTest {
 
     @Test void emptyPreviewNeverContactsTheSelector() {
         preview();
-        assertEquals(4, start().getToolsCount());
+        assertEquals(5, start().getToolsCount());
         assertEquals("EMPTY", task.jev.route());
         verify(jev, never()).select(anyMap(), anyMap(), anyLong());
     }
 
     @Test void attachmentsAndShortDeadlinesUseNormalToolsWithoutASpeculativeSearch() {
         when(jev.canRouteAgent()).thenReturn(true);
-        assertEquals(4, hooks.start(ctx.toBuilder().setRemainingMs(500).build(),
+        assertEquals(5, hooks.start(ctx.toBuilder().setRemainingMs(500).build(),
                 Question.newBuilder().setQuery("latency").build()).getToolsCount());
         var files = new ChatAttachmentService.Context("private", List.of());
         task.turn = new AgentChat.Turn("task", "conv", "user", "latency", List.of("a"), files, turn().deadline());
-        assertEquals(4, start().getToolsCount());
+        assertEquals(5, start().getToolsCount());
         verifyNoInteractions(retrieval);
         verify(jev, never()).select(anyMap(), anyMap(), anyLong());
     }
@@ -479,8 +523,9 @@ class AgentHooksTest {
         evidence.present(task);
         assertEquals("General knowledge", openHooks.finish(ctx, "General knowledge").getAnswer());
         assertTrue(task.sources.isEmpty());
-        for (var invalid : List.of(" ", "answer [来源1]", "answer [来源X]", "answer [Source ?]", "answer 【来源0】"))
-            assertEquals(config.getFallbackFixedMessage(), openHooks.finish(ctx, invalid).getAnswer());
+        assertEquals(config.getFallbackFixedMessage(), openHooks.finish(ctx, " ").getAnswer());
+        for (var invalid : List.of("answer [来源1]", "answer [来源X]", "answer [Source ?]", "answer 【来源0】"))
+            assertEquals("answer", openHooks.finish(ctx, invalid).getAnswer());
         task.selection = Selection.unranked(List.of(hit("a", "200 ms")));
         evidence.present(task);
         assertEquals("200 ms [来源1]", openHooks.finish(ctx, "200 ms [source 1]").getAnswer());

@@ -23,7 +23,7 @@ def jev_reply(body):
     answers = {key: {'type': 'noul', 'noul': .98} for key in questions}
     if 'sufficient' in questions:
         count = len(body['state']['passages'])
-        assert set(questions) == {'sufficient', 'coverage', 'consistent'} | {f'fit_{i + 1}' for i in range(count)}
+        assert set(questions) == {'sufficient', 'coverage', 'consistent'}
         state = body['state']
         assert set(state) == {'query', 'passages'} and 0 < len(state['passages']) <= 4
         question = state['query']
@@ -64,11 +64,10 @@ def model_reply(body):
     calls = [msg['name'] for msg in messages if msg['role'] == 'tool']
     tools = {t['function']['name'] for t in body['tools']}
     if question in routed:
-        assert tools in ({'search', 'read', 'propose_memory'},
-                         {'search', 'read', 'assess', 'propose_memory'}) and evidence and not calls
+        assert tools == {'search', 'search_batch', 'read', 'assess', 'propose_memory'} and evidence and not calls
         sequence = []
     else:
-        assert tools == {'search', 'read', 'assess', 'propose_memory'}
+        assert tools == {'search', 'search_batch', 'read', 'assess', 'propose_memory'}
         if not calls:
             # Fresh questions have already had a ranked pass. Follow-ups must resolve the subject first.
             if question != 'follow-up':

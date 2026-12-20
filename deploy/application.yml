@@ -67,7 +67,7 @@ rag:
     max-concurrent-tasks: 8
     sse-writer-threads: 8
   agent:
-    grounding-mode: HYBRID_LABELED
+    grounding-mode: OPEN
   jev:
     enabled: true
     protocol: openai-chat

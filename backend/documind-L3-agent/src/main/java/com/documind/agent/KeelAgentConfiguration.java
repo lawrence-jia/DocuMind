@@ -56,7 +56,7 @@ class KeelAgentConfiguration {
     AgentHooks docuMindHooks(AgentStore store, RagRetrievalService retrieval, RetrievalPipeline pipeline,
                             RagPromptBuilder prompts, RagChatProperties config, JevDecisionClient jev, ObjectMapper json,
                             KnowledgeBaseCatalog catalog, KnowledgeVectorSearchService search, ResourceLimiter limits,
-                            @Value("${rag.agent.grounding-mode:HYBRID_LABELED}") String mode) {
+                            @Value("${rag.agent.grounding-mode:OPEN}") String mode) {
         var sources = new AgentSources(catalog, search, limits);
         return new AgentHooks(store, new AgentEvidence(retrieval, pipeline, prompts, config, sources), new JevRouter(jev),
                 json, GroundingMode.valueOf(mode.trim().toUpperCase()));
@@ -65,7 +65,9 @@ class KeelAgentConfiguration {
     @Bean OnRunStartHook agentStart(AgentHooks hooks) { return hooks::start; }
     @Bean BuildContextHook agentContext(AgentHooks hooks) { return hooks::context; }
     @Bean ExecuteToolHook searchTool(AgentHooks hooks) { return hooks.tool("search"); }
+    @Bean ExecuteToolHook searchBatchTool(AgentHooks hooks) { return hooks.tool("search_batch"); }
     @Bean ExecuteToolHook readTool(AgentHooks hooks) { return hooks.tool("read"); }
+    @Bean ExecuteToolHook readBatchTool(AgentHooks hooks) { return hooks.tool("read_batch"); }
     @Bean ExecuteToolHook assessTool(AgentHooks hooks) { return hooks.tool("assess"); }
     @Bean FinalizeAnswerHook agentFinish(AgentHooks hooks) { return hooks::finish; }
 }
