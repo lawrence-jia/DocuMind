@@ -18,7 +18,7 @@ from prepare_judge import DATA, HERE, digest, lines, require
 SYSTEMS = ("baseline", "candidate")
 
 
-def read_reply(stream):
+def read_reply(stream, timing=None):
     event, answer, sources = "", "", []
     for raw in stream:
         line = raw.decode().strip()
@@ -26,6 +26,8 @@ def read_reply(stream):
             event = line[6:].strip()
         elif line.startswith("data:"):
             value = json.loads(line[5:])
+            if timing is not None and event == "meta":
+                timing["task"] = value.get("taskId")
             if event == "message":
                 answer += value.get("delta", "")
             elif event == "snapshot":
@@ -36,10 +38,12 @@ def read_reply(stream):
                 return answer, sources
             elif event in ("error", "cancel", "replaced"):
                 break
+            if timing is not None and answer and "first" not in timing:
+                timing["first"] = time.monotonic()
     return None, []
 
 
-def request(port, token, kb, question):
+def request(port, token, kb, question, timing=None):
     body = json.dumps(dict(mode="AGENT", requestId=uuid.uuid4().hex, kbIds=[kb], question=question))
     conn = http.client.HTTPConnection("127.0.0.1", port, timeout=160)
     begin = time.monotonic()
@@ -49,7 +53,7 @@ def request(port, token, kb, question):
         with conn.getresponse() as resp:
             require(resp.status == 200 and resp.headers.get_content_type() == "text/event-stream",
                     f"Expected chat SSE on port {port}, received HTTP {resp.status}")
-            answer, sources = read_reply(resp)
+            answer, sources = read_reply(resp, timing)
     except ConnectionRefusedError:
         raise SystemExit(f"Cannot reach DocuMind on port {port}") from None
     except (OSError, http.client.HTTPException) as exc:
@@ -57,6 +61,8 @@ def request(port, token, kb, question):
         answer, sources = None, []
     finally:
         conn.close()
+    if timing is not None and "first" in timing:
+        timing["ttft"] = round((timing.pop("first") - begin) * 1000)
     return round((time.monotonic() - begin) * 1000), answer, sources
 
 

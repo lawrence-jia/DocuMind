@@ -24,27 +24,33 @@ record KeelAgentChat(KeelClient client, AgentStore store, String agentId, Object
         private final Turn turn;
         private final AtomicReference<String> active = new AtomicReference<>();
         private final AtomicReference<ChatClient.Call> vision = new AtomicReference<>();
+        private final AtomicReference<Thread> worker = new AtomicReference<>();
         private volatile boolean stopped;
 
         Query(Turn turn) { this.turn = turn; }
 
         @Override public Reply execute(Consumer<String> progress) {
-            check();
-            if (!turn.attachments().imageRefs().isEmpty()) progress.accept("vision");
-            var input = attachments.prepare(turn, vision, this::check);
-            check();
-            String session = store.session(turn, () -> client.createSession(turn.userId(), agentId));
-            var task = new AgentTask(input, session);
-            store.open(task);
+            worker.set(Thread.currentThread());
             try {
-                var result = query(session, progress);
-                var saved = verified(result);
                 check();
-                return new Reply(result.getAnswer(), List.copyOf(saved.sources), saved.snapshot,
-                        result.getRunId(), List.copyOf(saved.tools), saved.jev);
+                if (!turn.attachments().imageRefs().isEmpty()) progress.accept("vision");
+                var input = attachments.prepare(turn, vision, this::check);
+                check();
+                String session = store.session(turn, () -> client.createSession(turn.userId(), agentId));
+                var task = new AgentTask(input, session);
+                store.open(task);
+                try {
+                    var result = query(session, progress);
+                    var saved = verified(result);
+                    check();
+                    return new Reply(result.getAnswer(), List.copyOf(saved.sources), saved.snapshot,
+                            result.getRunId(), List.copyOf(saved.tools), saved.jev);
+                } finally {
+                    try { store.close(turn.taskId()); }
+                    catch (RuntimeException e) { log.warn("Agent task {} will expire by TTL", turn.taskId()); }
+                }
             } finally {
-                try { store.close(turn.taskId()); }
-                catch (RuntimeException e) { log.warn("Agent task {} will expire by TTL", turn.taskId()); }
+                worker.compareAndSet(Thread.currentThread(), null);
             }
         }
 
@@ -90,7 +96,7 @@ record KeelAgentChat(KeelClient client, AgentStore store, String agentId, Object
         }
 
         private void check() {
-            if (stopped || System.currentTimeMillis() >= turn.deadline())
+            if (stopped || Thread.currentThread().isInterrupted() || System.currentTimeMillis() >= turn.deadline())
                 throw new CancellationException("推理请求已结束");
         }
 
@@ -99,6 +105,8 @@ record KeelAgentChat(KeelClient client, AgentStore store, String agentId, Object
             var call = vision.get();
             if (call != null) call.cancel();
             cancelActive();
+            var thread = worker.get();
+            if (thread != null && thread != Thread.currentThread()) thread.interrupt();
         }
 
         private void cancelActive() {

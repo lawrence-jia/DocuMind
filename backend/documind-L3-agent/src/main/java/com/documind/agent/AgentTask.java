@@ -1,7 +1,7 @@
 package com.documind.agent;
 
 import com.documind.rag.prompt.RagCitation;
-import com.documind.rag.retrieval.RagEvidence.Vector;
+import com.documind.rag.retrieval.RagRetrievalService.Selection;
 import com.documind.rag.retrieval.RetrievalPipeline.Quality;
 import com.documind.rag.service.AgentChat.JevDecision;
 import com.documind.rag.service.AgentChat.Turn;
@@ -13,6 +13,8 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.HashSet;
+import java.util.Set;
 
 /** Short-lived business state. No SDK object, credentials or process-local retrieval session crosses replicas. */
 final class AgentTask {
@@ -20,15 +22,22 @@ final class AgentTask {
     public String session;
     public String run;
     public OffsetDateTime asOf;
-    public List<Vector> hits = new ArrayList<>();
+    public Selection selection = Selection.unranked(List.of());
     public Map<String, String> excerpts = new LinkedHashMap<>();
     public List<String> queries = new ArrayList<>();
+    public Set<String> keywords = new HashSet<>();
+    public Set<String> seen = new HashSet<>();
+    public int searchRounds;
+    public int noProgressRounds;
+    public boolean keywordTried;
+    public boolean readTried;
     public List<String> tools = new ArrayList<>();
     public List<String> shown = List.of();
     public String snapshot;
     public JevDecision jev;
     public String assessed;
     public Quality quality;
+    public boolean stalled;
     public String approved;
     public List<RagCitation> sources = List.of();
     @JsonIgnore String previous;

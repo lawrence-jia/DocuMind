@@ -25,6 +25,21 @@ DM200 使用 `BAAI/bge-m3` 生成 1,024 维向量，`run_003` 的 JEV 和生成�
 - `judged_003/deepseek/answers.csv` 和 `judged_003/deepseek/summary.json` 是统一裁判的 800 条明细与汇总。旧三组中已有 122 条 DeepSeek 评分，另行复核原先由 MiniMax 判过的 478 条，再合并新版 200 条 DeepSeek 评分。原始判分保留在 `judged/` 和 `judged_003/`。
 - `judged_003/audit.json` 记录逐题核验。统计按原始题号配对，每份回答在同一套统计里只出现一次。旧版 131/180、智能推理 144/180 是混用裁判的结果，跨组比较使用上表。
 
+## Keel 智能推理全量测评
+
+[agent_dm200.py](agent_dm200.py) 通过 DocuMind 的 `AGENT` 接口实测。同一份 DM200 必须已完整入库，模型、索引和分块配置需保持固定。请用独立测试账号及测试知识库，确保测试模型和本机裁判可用。每题新建会话，单并发，首题计入统计。首次运行在仓库根目录执行下面几条命令。请为每次新实验指定新目录，脚本会提示输入令牌，也可以通过 `DOCUMIND_TOKEN` 提供。
+
+```sh
+out=evaluation/results/dm200/agent_001
+python3 evaluation/agent_dm200.py run --port 9090 --kb-id "$DM200_KB_ID" --out "$out"
+python3 evaluation/judge_dm200.py --out "$out" --workers 2
+python3 evaluation/agent_dm200.py report --out "$out"
+```
+
+- 题库在其他工作区时，第一条 Python 命令追加 `--data-dir /path/to/evaluation/data/dm200`。中途退出后可原样续跑。已记录的失败请求默认不重发。只补缺失成功回答时显式加 `--retry-failed`，保留原始尝试和失败题号。已有相同格式的逐题观测文件时可用 `freeze` 代替 `run`，不再请求 Agent。
+- 收齐 200 份唯一成功回答后才可冻结和判分。按原始顺序匹配返回的正文片段，另按回答中的显式编号计算引全标准段落数。沿用原有[正文匹配](measure_dm200.py)和[盲评规则](judge_dm200.py)，判分只看到问题、参考答案、回答及返回的正文。裁判格式错误时只给判分命令加 `--retry-failed`。
+- `summary.json` 给出完整耗时、首字、分组质量和无答案题行为。`review.html` 支持逐题核对，`results.csv` 保留判分理由。目录中的回答、证据和判分材料仅保存在本地。详细实测见[首版故障复盘](../docs/02-architecture/08-agent-dm200.md)和[共享检索后的 DM200 对照](../docs/02-architecture/09-agent-shared.md)。
+
 ## 一套题，三个分母
 
 | 题源 | 题数 | 单证据 | 多证据 | 无答案 | 原始语料 | 主要场景 |

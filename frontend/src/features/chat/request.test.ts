@@ -42,3 +42,9 @@ it('keeps quick requests compatible and requires a KB for agent tools', () => {
     }),
   ).toThrow('需要选择知识库')
 })
+it('allows longer Agent input without changing the quick retrieval limit', () => {
+  const agent = { ...draft, mode: 'AGENT' as const, question: '📘'.repeat(8000) }
+  expect(problem(agent)).toBe('')
+  expect(problem({ ...agent, question: agent.question + 'x' })).toContain('8000')
+  expect(problem({ ...draft, question: agent.question })).toContain('2000')
+})

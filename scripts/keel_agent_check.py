@@ -21,25 +21,23 @@ def jev_reply(body):
     assert body['model'] == 'jev-test'
     questions = body['questions']
     answers = {key: {'type': 'noul', 'noul': .98} for key in questions}
-    if 'select' in questions:
+    if 'sufficient' in questions:
         count = len(body['state']['passages'])
-        assert set(questions) == {'select', 'enough'} | {f'fit_{i + 1}' for i in range(count)}
-        assert set(questions['select']['criteria']) == {'answer', 'research'}
-        assert questions['enough']['type'] == 'noul'
+        assert set(questions) == {'sufficient', 'coverage', 'consistent'} | {f'fit_{i + 1}' for i in range(count)}
         state = body['state']
         assert set(state) == {'query', 'passages'} and 0 < len(state['passages']) <= 4
         question = state['query']
         selections.append(question)
-        direct = question in routed or question in ('weak', 'invalid')
-        probabilities = {'answer': .99, 'research': .01} if direct else {'answer': .01, 'research': .99}
-        answers['select'] = dict(type='choice', choice='answer' if direct else 'research',
-                                 confidence=.95, probabilities=probabilities)
+        direct = question in routed
+        score = .98 if direct else .05
+        for key in ('sufficient', 'coverage', 'consistent'):
+            answers[key]['noul'] = score
         if question == 'partial':
-            answers['enough']['noul'] = .05
+            answers['sufficient']['noul'] = .05
         if question == 'weak':
-            answers['enough']['noul'] = .51
+            answers['sufficient']['noul'] = .51
         if question == 'invalid':
-            answers['select']['choice'] = 'unknown'
+            answers.pop('coverage')
     return {'model': 'jev-test', 'answers': answers}
 
 
@@ -66,23 +64,43 @@ def model_reply(body):
     calls = [msg['name'] for msg in messages if msg['role'] == 'tool']
     tools = {t['function']['name'] for t in body['tools']}
     if question in routed:
-        assert tools == {'search', 'read', 'propose_memory'} and evidence and not calls
+        assert tools in ({'search', 'read', 'propose_memory'},
+                         {'search', 'read', 'assess', 'propose_memory'}) and evidence and not calls
         sequence = []
     else:
         assert tools == {'search', 'read', 'assess', 'propose_memory'}
         if not calls:
-            assert not evidence
-        sequence = [('search', {'query': 'latency'})]
+            # Fresh questions have already had a ranked pass. Follow-ups must resolve the subject first.
+            if question != 'follow-up':
+                assert evidence
+            if evidence:
+                assert '200 ms' in evidence and '证据检查' in reminder
+        sequence = [('search', {'query': 'response time' if question == 'latency' else 'latency'})]
+    if question == 'batch' and not calls:
+        return {'content': '', 'tool_calls': [
+            {'id': f'op{i}', 'type': 'function', 'function': {'name': 'search', 'arguments': json.dumps({'query': q})}}
+            for i, q in enumerate(('latency', 'response time'))]}
     if question == 'latency':
-        sequence.extend([('read', {'source': 1, 'focus': 'ms'}), ('assess', {})])
+        if len(calls) == 1:
+            return {'content': '', 'tool_calls': [
+                {'id': 'read', 'type': 'function', 'function': {'name': 'read', 'arguments': '{"source":1,"focus":"ms"}'}},
+                {'id': 'assess', 'type': 'function', 'function': {'name': 'assess', 'arguments': '{}'}}]}
     if question == 'remember format bullets and check latency':
         sequence.append(('propose_memory', {'key': 'format', 'value': 'bullets'}))
+    if question in ('reader', 'lexical'):
+        if not calls:
+            assert 'Zircon' not in evidence
+        sequence = [('read', {'source': 1, 'focus': 'Zircon'})] if question == 'reader' else [
+            ('search', {'query': 'Zircon', 'mode': 'keyword'})]
     if len(calls) < len(sequence):
         name, args = sequence[len(calls)]
         return {'content': '', 'tool_calls': [{'id': 'op' + str(len(calls)), 'type': 'function',
                 'function': {'name': name, 'arguments': json.dumps(args)}}]}
     if question == 'uncited':
         return {'content': 'No evidence [来源99]'}
+    if question in ('reader', 'lexical'):
+        assert 'Zircon' in evidence and 'hidden' not in evidence
+        return {'content': 'Zircon [来源1]'}
     assert ('200 ms' in evidence) == (question != 'second-kb')
     assert ('120 ms' in evidence) == (question in ('second-kb', 'both'))
     if question == 'withdraw':
@@ -234,8 +252,8 @@ def verify(h, stack, work, jar, pg, db_port, password, settings, sql, model_port
         assert 'finish' in dict(h.frames(r))
     print('PASS Keel proposal, confirmation, cross-session recall, user isolation and dependency invalidation', flush=True)
 
-    for question, route_name in [('one-step', 'ANSWER'), ('partial', 'SUPPLEMENT'),
-                                 ('weak', 'ABSTAIN'), ('invalid', 'INVALID')]:
+    for question, route_name in [('one-step', 'ANSWER_CANDIDATE'), ('partial', 'RESEARCH'),
+                                 ('weak', 'RESEARCH'), ('invalid', 'INVALID')]:
         with chat(question, question) as r:
             checked = dict(h.frames(r))
             assert checked['message']['delta'] == '200 ms [来源1]' and 'finish' in checked
@@ -243,7 +261,14 @@ def verify(h, stack, work, jar, pg, db_port, password, settings, sql, model_port
         detail = agent_trace(checked['meta']['taskId'])
         assert detail['jev']['route'] == route_name
         assert detail['tools'] == ([] if question == 'one-step' else ['search'])
-    print('PASS one Jev request per run, first-step answer, partial evidence, uncertain and invalid selections', flush=True)
+    assert h.Model.plans == 0
+    print('PASS one Jev routing decision, ranked expansion and tool calls without a nested planner', flush=True)
+
+    with chat('batch', 'multi-search') as r:
+        checked = dict(h.frames(r))
+        assert checked['message']['delta'] == '200 ms [来源1]' and 'finish' in checked
+    assert agent_trace(checked['meta']['taskId'])['tools'] == ['search', 'search']
+    print('PASS same-step searches share one authorized tool execution', flush=True)
 
     with chat('uncited', 'bad-ref') as r:
         result = dict(h.frames(r))
@@ -294,6 +319,17 @@ def verify(h, stack, work, jar, pg, db_port, password, settings, sql, model_port
         assert not checked['sources']['sources']
         sql("UPDATE t_knowledge_document SET enabled=1 WHERE id='doc'")
     print('PASS source withdrawn during inference is filtered before publication', flush=True)
+
+    sql("""INSERT INTO t_knowledge_chunk(id,kb_id,doc_id,chunk_index,content,created_by,start_offset,end_offset,parse_version,enabled)
+           VALUES ('next','kb','doc',1,'Zircon','tester',27,33,1,1),
+                  ('hidden','kb','doc',2,'hidden Zircon','tester',33,46,1,0)""")
+    for question, tool in [('reader', 'read'), ('lexical', 'search')]:
+        with chat(question, question) as r:
+            result = dict(h.frames(r))
+        assert 'finish' in result and result['message']['delta'] == 'Zircon [来源1]', result
+        assert result['sources']['sources'][0]['chunkId'] == 'next'
+        assert agent_trace(result['meta']['taskId'])['tools'] == [tool]
+    print('PASS document focus and keyword search include published text only', flush=True)
 
     keel('/admin/hook-services', 'PUT', dict(route, token=secrets.token_hex(32)))
     with chat('latency', 'bad-credential') as r:

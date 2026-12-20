@@ -8,6 +8,7 @@ import com.documind.rag.prompt.EvidenceBuilder;
 import com.documind.rag.prompt.EvidenceSnapshot;
 import com.documind.rag.prompt.RagCitation;
 import com.documind.rag.prompt.RagPromptBuilder;
+import com.documind.rag.retrieval.RagRetrievalService.Selection;
 import com.documind.rag.service.QueryRewriteService;
 import com.documind.rag.service.QueryRewriteService.QueryIntent;
 import com.documind.rag.service.QueryTermNormalizer;
@@ -60,11 +61,17 @@ public class RetrievalPipeline {
     public enum Quality { EMPTY, PARTIAL, SUFFICIENT, UNCHECKED }
     public record Result(EvidenceSnapshot snapshot, Quality quality, List<String> followUp) {}
 
+    private String normalize(String question) {
+        try { return terms.normalize(question); }
+        catch (RuntimeException unavailable) {
+            log.warn("Term normalization unavailable");
+            return question;
+        }
+    }
+
     public Plan plan(String question, List<ChatMessage> turns, boolean attachment, Control control) {
         control.check();
-        String normalized = question;
-        try { normalized = terms.normalize(question); }
-        catch (RuntimeException unavailable) { log.warn("Term normalization unavailable"); }
+        String normalized = normalize(question);
         String model = models.getChat().getDefaultModel();
         if (!config.isIntentRoutingEnabled()) {
             if (config.isQueryRewriteEnabled() && !turns.isEmpty()
@@ -108,6 +115,30 @@ public class RetrievalPipeline {
         }
         var session = retrieval.open(control.cancelled(), kinds, options.draft(), diagnostics, asOf);
         return new Run(plan, scope, topK, diagnostics, control, session, builder).execute();
+    }
+
+    public record Round(Selection selection, EvidenceSnapshot snapshot, Quality quality) {}
+
+    /** One ranked lookup for an external planner. Never rewrites history, invokes MinimalAgent or generates text. */
+    public Optional<Round> lookup(List<String> ids, List<String> queries, OffsetDateTime asOf, EvidenceBuilder builder,
+                                  Selection prior, Map<String, String> excerpts, BooleanSupplier cancelled) {
+        var control = new Control(cancelled, new AtomicReference<>());
+        control.check();
+        var scope = ids.stream().distinct().toList();
+        var diagnostics = RetrievalDiagnostics.online(false);
+        var session = retrieval.open(cancelled, config.getFeedbackKinds(), null, diagnostics, asOf);
+        var plan = Plan.fixed(builder.question(), queries.stream().map(this::normalize).distinct().toList());
+        var run = new Run(plan, scope, config.getTopK(), diagnostics, control, session, builder);
+        run.evidence = session.restore(scope, prior);
+        for (var item : run.evidence) {
+            String quote = excerpts.get(RagRetrievalService.identity(item));
+            if (quote != null) run.quotes.put(item, quote);
+        }
+        // A preview is not a scored round. Expand against the original question before filling individual gaps.
+        boolean expand = prior.scores().isEmpty() || run.evidence.isEmpty();
+        if (!run.search(expand ? Step.EXPAND : Step.SEARCH, plan.queries(), expand ? run.evidence : List.of()))
+            return Optional.empty();
+        return Optional.of(new Round(session.selection(run.evidence), run.snapshot, run.quality));
     }
 
     private enum Step { STANDARD, QUICK, EXPAND, PLAN_SEARCH, SEARCH }

@@ -1,65 +1,175 @@
 package com.documind.agent;
 
+import cn.hutool.crypto.digest.DigestUtil;
+import com.documind.kb.service.KnowledgeVectorSearchService.Hit;
 import com.documind.rag.config.RagChatProperties;
 import com.documind.rag.prompt.EvidenceBuilder;
 import com.documind.rag.prompt.EvidenceSnapshot;
+import com.documind.rag.prompt.RagPromptBuilder;
 import com.documind.rag.retrieval.RagEvidence;
 import com.documind.rag.retrieval.RagEvidence.Vector;
 import com.documind.rag.retrieval.RagRetrievalService;
+import com.documind.rag.retrieval.RagRetrievalService.Selection;
 import com.documind.rag.retrieval.RetrievalPipeline;
 import com.fasterxml.jackson.databind.JsonNode;
 import io.grpc.Context;
 
 import java.util.*;
 import java.util.function.BooleanSupplier;
+import java.util.regex.Pattern;
 
 import static com.documind.rag.retrieval.RagRetrievalService.identity;
 
-/** A tool may refine a search or inspect a previously shown passage, never choose a KB or document ID. */
+/** Tools may refine a question or inspect a shown passage, never choose the scope or supply a document ID. */
 record AgentEvidence(RagRetrievalService retrieval, RetrievalPipeline pipeline,
-                     RagChatProperties properties) {
-    private static final int MAX_HITS = 16;
+                     RagPromptBuilder prompts, RagChatProperties properties, AgentSources sources) {
+    private static final Pattern QUOTED = Pattern.compile("[\"“]([^\"”]{2,80})[\"”]");
+    private static final Pattern IDENTIFIER = Pattern.compile("\\b(?:[A-Z][A-Za-z0-9_-]{2,}|[A-Za-z]*\\d[A-Za-z0-9_-]*)\\b");
 
     String execute(AgentTask task, String name, JsonNode args) {
         task.tools.add(name);
         return switch (name) {
-            case "search" -> search(task, args.path("query").asText().strip());
-            case "read" -> read(task, args.path("source").asInt(), args.path("focus").asText("").strip());
+            case "search" -> search(task, args.path("query").asText().strip(), args.path("mode").asText("hybrid"));
+            case "read" -> read(task, args.path("source").asInt(), args.path("focus").asText("").strip(),
+                    args.path("context").asInt());
             case "assess" -> assess(task, snapshot(task)).name();
             default -> throw new IllegalArgumentException("未知工具");
         };
     }
 
-    private String search(AgentTask task, String query) {
+    private String search(AgentTask task, String query, String mode) {
         if (query.isBlank() || query.codePointCount(0, query.length()) > 2000) return "请提供简短检索词";
-        if (task.queries.contains(query)) return "该问题已检索，请改用尚未核对的实体或条件";
-        task.queries.add(query);
-        int topK = Math.min(MAX_HITS, properties.getTopK());
-        var targets = task.turn.kbIds().stream()
-                .map(id -> new RagRetrievalService.Target(id, List.of(query), topK)).toList();
-        var found = retrieval.retrieveRouted(targets, cancelled(task), properties.getFeedbackKinds(),
-                null, null, task.asOf);
-
-        // Interleave rather than replace: a follow-up question often depends on an earlier hit.
-        var ranked = new LinkedHashMap<String, Vector>();
-        for (var old : task.hits)
-            if (task.excerpts.containsKey(identity(old))) ranked.put(identity(old), old);
-        for (int i = 0; i < Math.max(found.size(), task.hits.size()); i++) {
-            if (i < found.size()) ranked.putIfAbsent(identity(found.get(i)), (Vector) found.get(i));
-            if (i < task.hits.size()) ranked.putIfAbsent(identity(task.hits.get(i)), task.hits.get(i));
+        if ("keyword".equals(mode)) {
+            if (query.lines().count() != 1 || query.length() > 256) return "keyword 仅接受一条简短原文术语";
+            String key = query.toLowerCase(Locale.ROOT);
+            if (task.keywords.contains(key)) return "关键词已查，请改用其他线索";
+            task.keywordTried = true;
+            var hits = sources.keyword(task, query, properties.getTopK());
+            if (hits.isEmpty()) return "当前库未启用关键词索引。" + search(task, query, "hybrid");
+            task.keywords.add(key);
+            if (hits.get().isEmpty()) return "keyword 未命中。换用原文术语或用 hybrid 提出完整问题。";
+            return merge(task, hits.get(), "keyword");
         }
-        task.hits = ranked.values().stream().limit(MAX_HITS).toList();
-        return "本次检索命中 " + found.size() + " 条，合并后的证据见最新上下文";
+        if (!"hybrid".equals(mode)) return "mode 仅支持 hybrid 或 keyword";
+        String normalized = query.strip();
+        if (task.queries.stream().anyMatch(normalized::equalsIgnoreCase))
+            return "已经检索过，请改用尚未核对的实体或条件";
+        return lookup(task, List.of(normalized));
     }
 
-    private String read(AgentTask task, int index, String focus) {
+    String lookup(AgentTask task, List<String> queries) {
+        task.searchRounds++;
+        var turn = task.turn;
+        var round = pipeline.lookup(turn.kbIds(), queries, task.asOf, builder(task), task.selection,
+                task.excerpts, cancelled(task));
+        if (round == null || round.isEmpty()) return "补查暂不可用，请根据已核实的证据作答";
+        var previous = task.selection;
+        var result = round.get();
+        apply(task, queries, result);
+        if (result.snapshot().passages().isEmpty())
+            return "hybrid 没有可见结果。请改查关键实体或原文标识符。";
+        return feedback("hybrid", previous, result.snapshot());
+    }
+
+    /**
+     * Build the first complete evidence snapshot before Jev chooses the loop path.
+     * The old four-hit preview was too small to decide whether a question was answerable.
+     * A failed full lookup falls back to the cheap preview so the normal ReAct loop can
+     * still recover with its search tool.
+     */
+    EvidenceSnapshot initial(AgentTask task) {
+        if (!task.selection.hits().isEmpty()) return snapshot(task);
+        var queries = initialQueries(task.turn.question());
+        if (queries.isEmpty()) return EvidenceSnapshot.EMPTY;
+        var round = pipeline.lookup(task.turn.kbIds(), queries, task.asOf, builder(task), task.selection,
+                task.excerpts, cancelled(task));
+        if (round == null || round.isEmpty()) {
+            var preview = preview(task);
+            if (!preview.passages().isEmpty()) {
+                var vectors = preview.passages().stream().map(item -> (Vector) item.source()).toList();
+                task.selection = Selection.unranked(vectors);
+                task.assessed = null;
+                task.quality = null;
+            }
+            return preview;
+        }
+        task.searchRounds++;
+        apply(task, queries, round.get());
+        return snapshot(task);
+    }
+
+    private void apply(AgentTask task, List<String> queries, RetrievalPipeline.Round result) {
+        task.queries.addAll(queries);
+        var previous = task.selection;
+        task.selection = result.selection();
+        task.assessed = result.snapshot().id();
+        task.quality = result.quality();
+        if (result.snapshot().passages().isEmpty()) {
+            task.noProgressRounds++;
+            return;
+        }
+        if (result.selection().hits().stream().map(RagRetrievalService::identity).toList()
+                .equals(previous.hits().stream().map(RagRetrievalService::identity).toList()))
+            task.noProgressRounds++;
+        else
+            task.noProgressRounds = 0;
+    }
+
+    private static String feedback(String mode, Selection previous, EvidenceSnapshot snapshot) {
+        var old = previous.hits().stream().map(RagRetrievalService::identity).toList();
+        long added = snapshot.passages().stream().filter(p -> !old.contains(identity(p.source()))).count();
+        return mode + " 新增 " + added + " 条，当前可见 " + snapshot.passages().size()
+                + " 条。以最新 contexts 编号为准。" + (added == 0 ? "请换检索方式或停止重复查找。" : "");
+    }
+
+    /** One bounded selection for every tool. Keep earlier bridge facts and explicit reads across lookups. */
+    private String merge(AgentTask task, List<Hit> hits, String mode) {
+        var previous = task.selection;
+        var selected = new LinkedHashMap<String, Vector>();
+        var bridges = new LinkedHashSet<>(previous.bridges());
+        var scores = new LinkedHashMap<>(previous.scores());
+        var first = new Vector(hits.get(0));
+        selected.put(identity(first), first);
+        previous.hits().stream().filter(v -> task.excerpts.containsKey(identity(v)) || bridges.contains(identity(v)))
+                .forEach(v -> selected.putIfAbsent(identity(v), v));
+        var old = previous.hits().iterator();
+        var fresh = hits.stream().skip(1).map(Vector::new).iterator();
+        while (selected.size() < properties.getTopK() && (old.hasNext() || fresh.hasNext())) {
+            if (old.hasNext()) add(selected, old.next());
+            if (fresh.hasNext()) add(selected, fresh.next());
+        }
+        var keep = selected.values().stream().limit(properties.getTopK()).toList();
+        var keys = keep.stream().map(RagRetrievalService::identity).toList();
+        bridges.add(identity(first));
+        bridges.retainAll(keys);
+        scores.keySet().retainAll(keys);
+        for (String key : keys) scores.putIfAbsent(key, 0d);
+        task.selection = new Selection(keep, scores, List.copyOf(bridges));
+        task.noProgressRounds = keep.stream().map(RagRetrievalService::identity)
+                .toList().equals(previous.hits().stream().map(RagRetrievalService::identity).toList())
+                ? task.noProgressRounds + 1 : 0;
+        return feedback(mode, previous, snapshot(task));
+    }
+
+    private static void add(Map<String, Vector> selected, Vector hit) {
+        selected.putIfAbsent(identity(hit), hit);
+    }
+
+    private String read(AgentTask task, int index, String focus, int radius) {
+        if (radius < 0 || radius > 2 || focus.length() > 256) return "context 取 0 至 2，focus 限 256 字符";
         if (index < 1 || index > task.shown.size()) return "请使用当前上下文中存在的来源编号";
         String key = task.shown.get(index - 1);
-        var item = current(task).stream().filter(e -> identity(e).equals(key)).findFirst().orElse(null);
-        if (item == null) return "来源已更新，请重新检索";
-        String content = item.content();
+        var passage = snapshot(task).passages().stream().filter(p -> identity(p.source()).equals(key)).findFirst().orElse(null);
+        if (passage == null) return "来源已更新，请重新检索";
+        String content = passage.source().content();
         int offset = content.indexOf(focus);
-        if (offset < 0) return "原文未找到指定片段，请选择原文中的词语";
+        if (offset < 0 || radius > 0) {
+            var anchor = ((Vector) passage.source()).hit();
+            var hits = sources.read(task, anchor, offset < 0 ? focus : "", radius);
+            if (hits.isEmpty()) return "该文档未找到更多匹配原文。请换用文中短语。";
+            return merge(task, hits, "read");
+        }
+        if (content.equals(passage.citation().snippet())) return "当前来源已展示全文";
         int position = content.codePointCount(0, offset);
         int length = content.codePointCount(0, content.length());
         int begin = Math.max(0, Math.min(length - 1200, position - 400));
@@ -70,25 +180,74 @@ record AgentEvidence(RagRetrievalService retrieval, RetrievalPipeline pipeline,
     }
 
     private List<RagEvidence> current(AgentTask task) {
-        var valid = retrieval.revalidate(task.turn.kbIds(), task.hits, task.asOf, cancelled(task));
-        if (valid.size() != task.hits.size()) {
-            task.hits = valid.stream().map(Vector.class::cast).toList();
+        var selected = task.selection;
+        var valid = retrieval.revalidate(task.turn.kbIds(), selected.hits(), task.asOf, cancelled(task));
+        if (valid.size() != selected.hits().size()) {
+            task.selection = new Selection(valid.stream().map(Vector.class::cast).toList(),
+                    selected.scores(), selected.bridges());
             task.excerpts.keySet().retainAll(valid.stream().map(RagRetrievalService::identity).toList());
         }
         return valid;
     }
 
+    private EvidenceBuilder builder(AgentTask task) {
+        return prompts.evidenceBuilder(task.turn.question(), task.turn.attachments().text());
+    }
+
     EvidenceSnapshot preview(AgentTask task) {
         var turn = task.turn;
         var hits = retrieval.preview(turn.kbIds(), turn.question(), 4, cancelled(task), task.asOf);
-        return render(task, hits, Map.of());
+        return builder(task).build(hits, Map.of());
+    }
+
+    /** Keep one natural-language query. The model can refine it through the normal ReAct search tool. */
+    List<String> initialQueries(String question) {
+        String query = question == null ? "" : question.strip();
+        return query.isBlank() ? List.of() : List.of(query);
+    }
+
+    /** Try cheap deterministic fallbacks before asking the model to invent another tool call. */
+    boolean fallback(AgentTask task) {
+        String seed = task.queries.isEmpty() ? task.turn.question()
+                : task.queries.get(task.queries.size() - 1);
+        if (!task.keywordTried) {
+            for (String candidate : keywordCandidates(seed)) {
+                var hits = sources.keyword(task, candidate, properties.getTopK());
+                if (hits != null && hits.isPresent() && !hits.get().isEmpty()) {
+                    task.keywordTried = true;
+                    task.keywords.add(candidate.toLowerCase(Locale.ROOT));
+                    merge(task, hits.get(), "keyword-fallback");
+                    return true;
+                }
+            }
+            task.keywordTried = true;
+        }
+        if (!task.readTried && !task.shown.isEmpty()) {
+            var anchor = snapshot(task).passages().stream().findFirst()
+                    .map(p -> ((Vector) p.source()).hit()).orElse(null);
+            if (anchor != null) {
+                task.readTried = true;
+                var hits = sources.read(task, anchor, "", 1);
+                if (hits != null && !hits.isEmpty()) {
+                    merge(task, hits, "read-fallback");
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static List<String> keywordCandidates(String text) {
+        var result = new LinkedHashSet<String>();
+        var matcher = QUOTED.matcher(text);
+        while (matcher.find() && result.size() < 3) result.add(matcher.group(1).strip());
+        matcher = IDENTIFIER.matcher(text);
+        while (matcher.find() && result.size() < 3) result.add(matcher.group());
+        return result.stream().filter(item -> item.length() >= 2 && item.length() <= 256).toList();
     }
 
     EvidenceSnapshot snapshot(AgentTask task) {
-        if (task.hits.isEmpty()) return EvidenceSnapshot.EMPTY;
-        // Keep useful leads for merging, but never allow an incomplete preview to justify a first-step answer.
-        if (task.queries.isEmpty() && task.jev != null && "SUPPLEMENT".equals(task.jev.route()))
-            return EvidenceSnapshot.EMPTY;
+        if (task.selection.hits().isEmpty()) return EvidenceSnapshot.EMPTY;
         var valid = new ArrayList<>(current(task));
         var quotes = new HashMap<RagEvidence, String>();
         for (var item : valid) {
@@ -96,15 +255,33 @@ record AgentEvidence(RagRetrievalService retrieval, RetrievalPipeline pipeline,
             if (excerpt != null) quotes.put(item, excerpt);
         }
         valid.sort(Comparator.comparing(e -> !quotes.containsKey(e)));
-        return render(task, valid, quotes);
+        return builder(task).build(valid, quotes);
     }
 
-    private EvidenceSnapshot render(AgentTask task, List<RagEvidence> valid, Map<RagEvidence, String> quotes) {
-        var turn = task.turn;
-        // Bound only the business material. Keel budgets the complete model input.
-        int attachmentBytes = turn.attachments().text().getBytes(java.nio.charset.StandardCharsets.UTF_8).length;
-        int budget = Math.max(4096, Math.min(32_000, properties.getMaxInputBytes()) - attachmentBytes);
-        return new EvidenceBuilder(properties, turn.question(), budget).build(valid, quotes);
+    /** Assess what the model will actually see, including a changed excerpt or a withdrawn source. */
+    EvidenceSnapshot present(AgentTask task) {
+        int before = task.selection.hits().size();
+        var snapshot = snapshot(task);
+        // Revalidation may withdraw one stale hit after the initial Jev review. Keep the
+        // remaining current hits instead of discarding the whole snapshot. The snapshot ID,
+        // citation validation and final answer review still prevent stale references from
+        // crossing the boundary, while the loop can continue with usable evidence.
+        if (task.snapshot == null && task.jev != null && before != task.selection.hits().size()) {
+            task.assessed = null;
+            task.quality = null;
+        }
+        String key = snapshot.id();
+        if (!task.queries.isEmpty() || !task.selection.scores().isEmpty() || !task.excerpts.isEmpty()) assess(task, snapshot);
+        // Source numbers and ranking can change without yielding any new text.
+        boolean progress = false;
+        for (var p : snapshot.passages()) {
+            String id = identity(p.source());
+            progress |= task.seen.add(DigestUtil.sha256Hex(id + "\n" + task.excerpts.getOrDefault(id, "")));
+        }
+        task.stalled = task.snapshot != null && !progress;
+        task.shown = snapshot.passages().stream().map(p -> identity(p.source())).toList();
+        task.snapshot = key;
+        return snapshot;
     }
 
     RetrievalPipeline.Quality assess(AgentTask task, EvidenceSnapshot snapshot) {

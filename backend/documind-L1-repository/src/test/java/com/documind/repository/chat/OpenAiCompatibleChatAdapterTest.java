@@ -145,6 +145,7 @@ class OpenAiCompatibleChatAdapterTest {
         assertTrue(body.get().get("stream").getAsBoolean());
         assertEquals(123, body.get().get("max_tokens").getAsInt());
         assertFalse(body.get().has("apiKey"));
+        assertFalse(body.get().has("reasoning_effort"));
         var messages = body.get().getAsJsonArray("messages");
         assertEquals(List.of("system", "user", "assistant"), messages.asList().stream()
                 .map(item -> item.getAsJsonObject().get("role").getAsString()).toList());
@@ -186,6 +187,18 @@ class OpenAiCompatibleChatAdapterTest {
         assertEquals("/gateway/v1/chat/completions", path.get());
         assertEquals(123, body.get().get("max_completion_tokens").getAsInt());
         assertFalse(body.get().has("max_tokens"));
+    }
+
+    @Test void reasoningEffortIsOptInPerRequest() {
+        var body = new AtomicReference<JsonObject>();
+        handler = exchange -> {
+            body.set(JsonParser.parseString(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8)).getAsJsonObject());
+            respond(exchange, 200, "text/event-stream", completeStream());
+        };
+        var finalAnswer = new ChatRequest("alias", request().messages(), 123, 0.0, "none");
+        adapter.newCall(finalAnswer, model).execute(delta -> {});
+        assertEquals("none", body.get().get("reasoning_effort").getAsString());
+        assertFalse(body.get().has("tools"));
     }
 
     @Test void optionalKeyDoesNotSendAuthorizationHeader() {

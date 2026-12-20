@@ -1,11 +1,15 @@
 import io
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
 
+from agent_dm200 import cases_for
 from compare_agent import observation, read_reply
 from judge_dm200 import payload, validate
 from measure_dm200 import normalize, windows
 from prepare_judge import tool_evidence
-from report_dm200 import paired, quantile
+from report_dm200 import paired, quantile, review_page
 
 
 class EvaluationTest(unittest.TestCase):
@@ -67,6 +71,35 @@ class EvaluationTest(unittest.TestCase):
         self.assertEqual("no-citation", observation("candidate", item, 1, "unknown", [])["result"])
         with self.assertRaises(ValueError):
             observation("candidate", item, 1, "answer [3]", sources)
+
+    def test_agent_review_accepts_evidence_with_its_own_index(self):
+        case = {**self.case, "refs": [1], "evidence": [dict(index=1, text="Source A")]}
+        row = dict(**case, **self.grade, source="s", kind="t", group="single", blocks=1,
+                   total_s=1, grounded=True, judge="test")
+        with TemporaryDirectory() as folder:
+            (Path(folder) / "cases.jsonl").write_text(json.dumps(case) + "\n")
+            page = review_page([row], Path(folder), {case["system"]: "Agent"})
+        self.assertIn("Source A", page)
+        self.assertIn('"citations": [1]', page)
+
+    def test_agent_first_response_time_starts_with_text(self):
+        events = (b'event:meta\ndata:{"taskId":"t"}\n\nevent:message\ndata:{"delta":""}\n\n'
+                  b'event:message\ndata:{"delta":"answer"}\n\nevent:finish\ndata:{}\n\n')
+        timing = {}
+        self.assertEqual(("answer", []), read_reply(io.BytesIO(events), timing))
+        self.assertEqual("t", timing["task"])
+        self.assertGreater(timing["first"], 0)
+
+    def test_agent_freeze_keeps_one_success_and_rejects_missing_or_misaligned_evidence(self):
+        items = {5: dict(question="What?", answer="Yes", pids=[7], source="s", question_type="t")}
+        good = dict(qid=5, finish="finish", answer="Yes [1]", evidence=[
+            dict(doc="dm200_001.md", text="Yes", restored=False)], refs=[1], ttft=12, ms=20)
+        failure = dict(qid=5, finish="error")
+        row, = cases_for(items, [failure, good])
+        self.assertEqual((5, [7], 12, 20), (row["qid"], row["gold"], row["first_ms"], row["total_ms"]))
+        for rows in ([failure], [good, good], [dict(good, refs=[2])], [dict(good, ttft=30)]):
+            with self.assertRaises(ValueError):
+                list(cases_for(items, rows))
 
     def test_pairing_and_quantiles(self):
         self.assertEqual(190, quantile(range(1, 201), .95))

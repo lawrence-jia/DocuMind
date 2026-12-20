@@ -915,6 +915,24 @@ public class KnowledgeChunkMapper {
                 .fetch(this::toVectorHit);
     }
 
+    public List<VectorHit> readDocument(String collection, String docId, String chunkId, long version,
+                                         String phrase, int radius, OffsetDateTime asOf) {
+        return dsl.resultQuery("SELECT c.id, c.doc_id, c.kb_id, " + DISPLAY_CONTENT + " AS content,"
+                        + " c.source_locators::text AS source_locators, d.doc_name, d.file_type, 0.0 AS distance, "
+                        + GOVERNANCE_COLUMNS + "\n" + SCOPE_JOIN + """
+                        JOIN t_knowledge_chunk a ON a.id=? AND a.doc_id=c.doc_id AND a.kb_id=c.kb_id
+                          AND a.parse_version=c.parse_version AND a.enabled=1 AND a.deleted=0 AND a.published
+                        WHERE """ + ELIGIBLE_FILTER + """
+                          AND c.doc_id=? AND c.parse_version=? AND c.id<>a.id AND c.chunk_type='text'
+                          AND CASE WHEN ?='' THEN abs(c.chunk_index-a.chunk_index)<=?
+                                   ELSE strpos(lower(""" + DISPLAY_CONTENT + """
+                                   ), lower(?))>0 END
+                        ORDER BY abs(c.chunk_index-a.chunk_index), c.chunk_index, c.id
+                        LIMIT 4
+                        """, chunkId, collection, JooqPgSupport.timestamptz(asOf), JooqPgSupport.timestamptz(asOf),
+                        docId, version, phrase, radius, phrase).fetch(this::toVectorHit);
+    }
+
     public List<KnowledgeChunkDO> eligibleChunks(String collectionName, List<String> ids) {
         return eligibleChunks(collectionName, ids, OffsetDateTime.now(ZoneOffset.UTC));
     }

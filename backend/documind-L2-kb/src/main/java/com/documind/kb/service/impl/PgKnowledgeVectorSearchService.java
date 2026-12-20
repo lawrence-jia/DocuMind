@@ -613,6 +613,16 @@ public class PgKnowledgeVectorSearchService implements KnowledgeVectorSearchServ
     }
 
     @Override
+    public List<Hit> readDocument(String collection, Hit anchor, String phrase, int radius, OffsetDateTime asOf) {
+        if (radius < 0 || radius > 2 || phrase.length() > 256 || phrase.isBlank() && radius == 0)
+            throw new IllegalArgumentException("精读范围不合法");
+        if (retainCurrent(collection, List.of(anchor), asOf).isEmpty()) return List.of();
+        return chunks.readDocument(collection, anchor.docId(), anchor.chunkId(), anchor.publishedParseVersion(),
+                        phrase, radius, asOf).stream()
+                .map(row -> lexicalHit(row, "document")).toList();
+    }
+
+    @Override
     public boolean hasPublishedVersionDrift(String collectionName, List<Hit> rejected, OffsetDateTime asOf) {
         var versioned = rejected.stream()
                 .filter(hit -> hit.publishedParseVersion() != null && hit.docId() != null).toList();

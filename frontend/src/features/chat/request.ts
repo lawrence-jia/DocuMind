@@ -1,7 +1,8 @@
 import type { Draft } from '../../api/types'
 export function problem(d: Draft) {
   if (!d.question.trim()) return '输入你的问题'
-  if (Array.from(d.question).length > 2000) return '问题不能超过 2000 个字符'
+  const limit = d.mode === 'AGENT' ? 8000 : 2000
+  if (Array.from(d.question).length > limit) return `问题不能超过 ${limit} 个字符`
   if (d.ids.length > 6) return '最多选择 6 个知识库'
   if (d.attachments.length > 5) return '最多添加 5 个附件'
   if (d.attachments.some((a) => a.status !== 'ready')) return '请先移除不可用的附件'

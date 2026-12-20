@@ -22,6 +22,9 @@ final class AgentStore {
             redis.call('set',KEYS[1],ARGV[2],'KEEPTTL')
             return 1
             """, Long.class);
+    private static final DefaultRedisScript<Long> RELEASE_LOCK = new DefaultRedisScript<>("""
+            if redis.call('get',KEYS[1]) == ARGV[1] then return redis.call('del',KEYS[1]) else return 0 end
+            """, Long.class);
     private final DSLContext db;
     private final StringRedisTemplate redis;
     private final ObjectMapper json;
@@ -43,12 +46,32 @@ final class AgentStore {
         var binding = db.select(c.AGENT_ID, c.AGENT_SESSION_ID).from(c).where(owned).fetchSingle();
         if (agent.equals(binding.value1())) return binding.value2();
 
-        // Admission allows one running task per conversation. Do not hold a database lock across RPC.
-        String id = create.get();
-        int changed = db.update(c).set(c.AGENT_ID, agent).set(c.AGENT_SESSION_ID, id)
-                .where(owned).and(c.AGENT_ID.isNotDistinctFrom(binding.value1())).execute();
-        if (changed != 1) throw new CancellationException("会话已变更");
-        return id;
+        String lockKey = sessionLockKey(turn);
+        String token = java.util.UUID.randomUUID().toString();
+        long deadline = System.currentTimeMillis() + 5_000L;
+        boolean locked = false;
+        try {
+            while (!(locked = Boolean.TRUE.equals(redis.opsForValue().setIfAbsent(
+                    lockKey, token, Duration.ofSeconds(10))))) {
+                if (System.currentTimeMillis() >= deadline)
+                    throw new CancellationException("会话初始化等待超时");
+                try { Thread.sleep(25L); }
+                catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    throw new CancellationException("会话初始化已取消");
+                }
+            }
+            // Re-read after acquiring the lock so concurrent first requests reuse the winner's session.
+            binding = db.select(c.AGENT_ID, c.AGENT_SESSION_ID).from(c).where(owned).fetchSingle();
+            if (agent.equals(binding.value1())) return binding.value2();
+            String id = create.get();
+            int changed = db.update(c).set(c.AGENT_ID, agent).set(c.AGENT_SESSION_ID, id)
+                    .where(owned).and(c.AGENT_ID.isNotDistinctFrom(binding.value1())).execute();
+            if (changed != 1) throw new CancellationException("会话已变更");
+            return id;
+        } finally {
+            if (locked) redis.execute(RELEASE_LOCK, List.of(lockKey), token);
+        }
     }
 
     void open(AgentTask task) {
@@ -94,6 +117,9 @@ final class AgentStore {
     void close(String taskId) { redis.delete(key(taskId)); }
 
     private String key(String taskId) { return prefix + "task:" + taskId; }
+    private String sessionLockKey(Turn turn) {
+        return prefix + "session-lock:" + turn.userId() + ":" + turn.conversationId();
+    }
 
     private String encode(AgentTask task) {
         try {

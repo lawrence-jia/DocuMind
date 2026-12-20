@@ -72,6 +72,9 @@ public interface KnowledgeVectorSearchService {
     /** Verifies all provenance against the current publication in a fresh read. */
     List<Hit> retainCurrent(String collectionName, List<Hit> hits, OffsetDateTime asOf);
 
+    /** Read around a previously shown chunk, or find a literal phrase in the same published document. */
+    List<Hit> readDocument(String collectionName, Hit anchor, String phrase, int radius, OffsetDateTime asOf);
+
     /** Whether a rejected hit's document now serves a different publication. */
     boolean hasPublishedVersionDrift(String collectionName, List<Hit> rejected, OffsetDateTime asOf);
 

@@ -9,6 +9,7 @@ nav,.bar{display:flex;align-items:center;gap:10px;flex-wrap:wrap}nav{justify-con
 button,select{font:inherit;color:inherit;border:1px solid #c8d1ce;background:white;border-radius:7px;padding:6px 12px;cursor:pointer}button:disabled{opacity:.35}
 h1,h2,h3,p{margin:0}h1{font-size:21px;letter-spacing:.03em}h2{font-size:clamp(17px,2vw,23px);margin:7px 0 10px;font-weight:580;line-height:1.45}h3{font-size:17px}
 small,#meta{color:#596a70}small{font-size:13px}#meta{letter-spacing:.03em;margin-top:21px}
+#cards>article:only-child{grid-column:1/-1}
 #cards{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:15px;margin-top:20px}
 article{background:#fff;border:1px solid #dae0dd;padding:18px;border-radius:10px;overflow-wrap:anywhere}article>header{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap}
 #gold, .answer, .evidence{white-space:pre-wrap;overflow-wrap:anywhere;max-height:48vh;overflow:auto}
@@ -18,7 +19,7 @@ summary{cursor:pointer;color:#265e65}article details{border-top:1px solid #e1e5e
 @media(max-width:950px){#cards{grid-template-columns:1fr}.answer{max-height:none}}
 </style>
 <nav><h1>DM200 · 逐题复核</h1><div class="bar">
-<select aria-label="选择分组" id="filter"><option value="all">全部题目</option><option value="single">单证据</option><option value="multi">多证据</option><option value="null">无答案</option><option value="diff">有据正确判定不同</option><option value="mixed">裁判不同</option><option value="flag">引用告警</option></select>
+<select aria-label="选择分组" id="filter"><option value="all">全部题目</option><option value="single">单证据</option><option value="multi">多证据</option><option value="null">无答案</option><option value="miss">未达标的可回答题</option><option value="diff">有据正确判定不同</option><option value="mixed">裁判不同</option><option value="flag">引用告警</option></select>
 <button id="prev">上一题</button><select aria-label="选择题号" id="picker"></select><button id="next">下一题</button></div></nav>
 <div id="meta"></div><h2 id="question"></h2><details open><summary>参考答案</summary><div id="gold"></div></details>
 <section id="cards"></section>
@@ -40,14 +41,22 @@ function draw(){
    add(c,'small',r.judge+'　·　'+r.total_s.toFixed(1)+' 秒　·　'+r.blocks+' 条证据');
    add(c,'div','正确性 '+label[r.correct]+'　支持度 '+label[r.support]+(r.bad_citation?'　引用待核对':''),'grade');
    add(c,'div',r.reason,'reason');add(c,'div',r.answer,'answer');
-   for(const e of r.refs){const d=add(c,'details','');add(d,'summary','证据 '+e.index+' · '+e.doc+(e.restored?' · 还原':''));add(d,'div',e.text,'evidence')}
+   for(const e of r.refs){
+     const d=add(c,'details','');
+     const tags=[r.citations?.includes(e.index)&&'回答引用',r.assessed?.includes(e.index)&&'裁判标注',e.restored&&'还原'];
+     add(d,'summary',['证据 '+e.index,e.doc,...tags].filter(Boolean).join(' · '));
+     add(d,'div',e.text,'evidence')
+   }
  }
+}
+if(Object.values(questions).every(q=>q.rows.length===1)){
+ for(const opt of $('filter').options)if(['diff','mixed'].includes(opt.value))opt.hidden=true;
 }
 function filter(){
  const p=$('picker'),old=p.value,f=$('filter').value;p.replaceChildren();
  for(const [id,q] of Object.entries(questions)){
  const mixed=k=>new Set(q.rows.map(v=>v[k])).size>1;
- if(f==='all'||f===q.group||f==='diff'&&mixed('grounded')||f==='mixed'&&mixed('judge')||f==='flag'&&q.rows.some(v=>v.bad_citation))
+ if(f==='all'||f===q.group||f==='miss'&&q.group!=='null'&&q.rows.some(v=>!v.grounded)||f==='diff'&&mixed('grounded')||f==='mixed'&&mixed('judge')||f==='flag'&&q.rows.some(v=>v.bad_citation))
  p.add(new Option('Q'+id,id))}
  if([...p.options].find(o=>o.value===old))p.value=old;draw()
 }

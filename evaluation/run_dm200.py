@@ -44,7 +44,8 @@ from prepare_dm200 import (  # noqa: E402
     sql,
 )
 
-BASE_URL = "http://127.0.0.1:9090/api/documind"
+BASE_URL = os.environ.get("DOCUMIND_BASE_URL", "http://127.0.0.1:9090/api/documind").rstrip("/")
+RUN_MODE = "QUICK"
 LOG_PATH = ROOT / "deploy" / "run" / "documind.log"
 SENSITIVE_KEY_RE = re.compile(
     r"(apikey|api_key|password|secret|access_token|refresh_token|auth_token)",
@@ -267,6 +268,19 @@ def evaluate_trace_completeness(
     for node in nodes:
         by_type.setdefault(str(node.get("nodeType") or ""), []).append(node)
 
+    # Keel owns retrieval and generation inside a single external Agent run. The
+    # DocuMind trace therefore has an AGENT node instead of QUICK's RETRIEVAL /
+    # PROMPT / LLM_PROVIDER chain.
+    agent_nodes = by_type.get("AGENT", [])
+    if agent_nodes:
+        agent = agent_nodes[-1]
+        if agent.get("status") != "SUCCESS":
+            return False, f"agent_node_status_{agent.get('status')}"
+        extra = agent.get("extra") or {}
+        if not extra.get("runs"):
+            return False, "agent_missing_run_id"
+        return True, None
+
     ret_nodes = by_type.get("RETRIEVAL", [])
     if not ret_nodes:
         return False, "missing_retrieval_node"
@@ -430,6 +444,8 @@ def execute_one_question(
         "conversationId": None,
         "requestId": request_id,
     }
+    if RUN_MODE == "AGENT":
+        req_body["mode"] = "AGENT"
     headers = {
         "Authorization": token,
         "Accept": "text/event-stream",
@@ -806,11 +822,14 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument("--request-timeout", type=float, default=330.0, help="Per-question wall timeout in seconds")
     parser.add_argument("--trace-timeout", type=float, default=15.0, help="Trace flush poll timeout in seconds")
+    parser.add_argument("--mode", choices=("QUICK", "AGENT"), default="QUICK", help="Chat mode (default: QUICK)")
     return parser.parse_args()
 
 
 def main() -> None:
+    global RUN_MODE
     args = parse_args()
+    RUN_MODE = args.mode
     require(args.concurrency >= 1, "--concurrency must be >= 1")
     out_dir = Path(args.out).resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -848,6 +867,7 @@ def main() -> None:
         },
         "execution": {
             "endpoint": f"{BASE_URL}/rag/v3/chat",
+            "mode": args.mode,
             "concurrency": args.concurrency,
             "cooldown_s": args.cooldown if args.concurrency == 1 else None,
             "jev_tpm_budget": args.jev_tpm_budget if args.concurrency == 1 else None,

@@ -11,12 +11,13 @@
 
 1. 请 Keel 管理员为部门签发服务令牌，并用 `POST /api/keel/agents` 登记 `departmentId` 和稳定的 `hookAddress`，保存返回的 `agentId`。同机示例为 `127.0.0.1:9096`。如果已有对应的 Agent 和令牌，直接复用。注册后即可使用。
 2. 准备独立的回调令牌（例如 `openssl rand -hex 32`）。管理员通过 `PUT /api/keel/admin/hook-services` 写入同一组 `departmentId`、`hookAddress` 和回调 `token`。只在服务端保存两种令牌。
-3. 让 Maven 能解析 `com.keel:keel-client:0.1.0`。可使用内部制品库或已安装的 SDK。需要从源码安装时，在 Keel 根目录执行 `./mvnw -pl keel-client -am install -DskipTests`。DocuMind 不依赖 Keel 源码目录。
+3. 让 Maven 能解析 `com.keel:keel-client:0.1.0`。使用带 `KeelClient(Channel, String, Duration)` 构造器的 SDK。若本地已缓存同版本旧包，需重新安装。需要从源码安装时，在 Keel 根目录执行 `./mvnw -pl keel-client -am install -DskipTests`。DocuMind 不依赖 Keel 源码目录。
 4. 完成[常规部署准备](../../deploy/README.md)，从 DocuMind 根目录执行 `mvn -f backend/pom.xml -Pkeel-agent package`。在仓库外创建仅服务进程可读的 `keel.properties`，例如 `$HOME/.config/documind/keel.properties`。下列占位符通过环境变量提供。
 
 ```properties
 keel.host=127.0.0.1
 keel.port=9095
+keel.query-timeout=130s
 keel.service-token=${DOCUMIND_KEEL_TOKEN}
 keel.hooks.agent-id=${DOCUMIND_KEEL_AGENT_ID}
 keel.hooks.port=9096
@@ -47,7 +48,20 @@ rag.jev.model=jev-1.16
 rag.jev.agent-routing-enabled=true
 ```
 
-首轮路由默认随原生协议启用。可在「系统诊断 → JEV 证据判定 → 智能推理首轮路由」单独关闭，按[运行配置流程](../../deploy/README.md)应用。也可在文件中设置 `rag.jev.agent-routing-enabled=false` 并重启 DocuMind。管理端已应用的覆盖项优先。关闭后仍保留候选重排和 `assess`。`openai-chat` 兼容模式不额外发起生成请求来模拟原生路由。没有原生 Jev 仍可使用智能推理。详见[判断条件和对照结果](07-jev-agent.md)。
+首轮 JEV 审查默认随原生协议启用。它只审查首轮证据的完整性、覆盖范围、一致性和必要材料，不决定是否跳过 Keel 的 ReAct 循环。可在「系统诊断 → JEV 证据判定 → 智能推理首轮路由」单独关闭，按[运行配置流程](../../deploy/README.md)应用。也可在文件中设置 `rag.jev.agent-routing-enabled=false` 并重启 DocuMind。管理端已应用的覆盖项优先。关闭后仍保留候选重排和 `assess`。`openai-chat` 兼容模式不额外发起生成请求来模拟原生审查。没有原生 Jev 仍可使用智能推理。详见[判断条件和对照结果](07-jev-agent.md)。
+
+### 智能推理的作答模型
+
+智能推理只使用 Keel 配置的默认模型。Keel 的单一 ReAct 循环保留助手工具调用、工具结果、历史、记忆和当前证据，模型在同一条轨迹中决定继续检索或直接作答。DocuMind 不再另起 ChatClient，也不在最后一次推理时过滤工具消息。Jev 只提供首轮和最终答案的证据审查信号，循环是否继续由模型与证据 Hook 共同决定。
+
+### 输入、输出与超时
+
+- 智能推理每次允许 8,000 个 Unicode 码点，最坏占 16,000 个 Java 字符。快速问答、单次检索词和 Jev 初查仍限 2,000 个码点。长问题直接进入智能体，由模型提取简短检索词。
+- Keel 默认模型按 `KEEL_MAX_INPUT_BYTES=262144` 限制消息与工具的总字节数，按 `KEEL_MAX_OUTPUT_TOKENS=16384` 限制单次生成。最后提交的回答统一受 `KEEL_MAX_ANSWER_CHARS=32000` 限制。输出预算不等于模型一定会生成的长度。
+- Keel 单次模型调用上限为 90 秒，整个 Run 限 120 秒。DocuMind 的 `keel.query-timeout` 默认 130 秒，整个聊天任务默认 300 秒。调大 Run 时限后要同步检查这两个外层超时。任何阶段都受剩余时间约束。
+- 本地测评为支持该参数的 Keel 默认模型设置 `KEEL_REASONING_EFFORT=none`，其他网关可留空。该参数不影响业务方提供的模型。
+
+本地部署可按 Keel 服务支持情况设置默认模型的推理参数。输出截断、请求超时和调用失败都会上报错误。无可引用材料时沿用原来的证据不足提示。详见[首版故障复盘](08-agent-dm200.md)和[共享检索后的 DM200 对照](09-agent-shared.md)。
 
 ## 一次请求
 
@@ -64,16 +78,24 @@ rag.jev.agent-routing-enabled=true
 - **长期记忆**　Keel 默认召回该用户在该 Agent 下已确认的事实。用户明确要求记住偏好时，模型可调用 Keel 内置的 `propose_memory`。提案经 Keel 管理员确认后才成为长期事实。DocuMind 不另存偏好或执行记忆检索。
 - **切换模式**　页面仍展示两种模式的完整对话和引用。快速问答沿用本地历史与摘要。智能推理不读取这份历史、不触发本地摘要，也不会把快速问答自动复制到 Keel。若问题依赖刚才的快速问答，请在本轮问题中明确相关信息。
 
+### 共享检索，独立决策
+
+- 快速问答调用 [RetrievalPipeline.search](../../backend/documind-L3-rag/src/main/java/com/documind/rag/retrieval/RetrievalPipeline.java)。原有的快速召回、扩召回、`MinimalAgent` 规划和生成流程保持独立。
+- 智能推理通过同一组件的 `lookup` 先执行一次完整首轮检索，Jev 直接查看该快照。后续只搜缺失线索，重排时带上原问题和已核实证据。补查会排除重复候选、保留关键中间证据并优先展示新命中。下一步由 Keel 决定。
+- 两条路径共用 `RagPromptBuilder.evidenceBuilder` 的字节、字符和 token 预算。充分性判定与回答引用使用同一份编号快照。跨实例通过本轮任务保存选中片段、分数、关键片段标识及工具状态。每次恢复时检查知识库范围、有效时间和发布版本。
+
 ### 业务回调
 
 DocuMind 校验登录、会话、选库和附件。图片先由 DocuMind 的视觉模型转为文字。回调实例通过 Redis 共享本轮业务数据，校验用户、Agent、会话、请求及运行 ID，任务结束后删除，超时自动过期。
 
 | [Hook](../../backend/documind-L3-agent/src/main/java/com/documind/agent/AgentHooks.java) | DocuMind 的职责 |
 | --- | --- |
-| `OnRunStart` | 按需初查与 Jev 判定。证据充分时保留 `search`、`read`，其余路径同时提供 `assess`。仅有部分证据时，初查片段须在完整检索后才能引用。所有路径保留 Keel 内置记忆提案工具。 |
-| `BuildContext` | 只给当前问题补充附件文字和编号证据。保留 Keel 的历史、长期事实、工具消息及顺序。续问首步缺少本轮资料时，提醒先明确指代并重新检索。 |
-| `ExecuteTool` | `search` 只搜索已选库，`read` 按当前编号精读，`assess` 判断证据充分性。 |
-| `FinalizeAnswer` | 重新核对来源、快照和编号。无有效依据或引用越界时返回固定提示，回调缺失或失败时拒绝发布。 |
+| `OnRunStart` | 先执行完整首轮检索并做 Jev 证据审查。无论审查结果如何，都启动同一条 ReAct 轨迹，提供 `search`、`read`、`assess` 和 Keel 内置记忆提案工具。 |
+| `BuildContext` | 续问先结合历史明确指代。仅为当前消息补充附件、编号证据和充分性提示，保留历史、记忆、助手工具调用和工具结果。首轮失败时才按原问题补查。 |
+| `BeforeLLM`、`AfterLLM` | DocuMind 不注册这两个旁路 Hook。Keel 默认模型在同一条完整轨迹中决定是否调用工具和何时作答。 |
+
+| `ExecuteTool` | `search` 批量检索缺失事实，`read` 按当前编号定位原文，已完整展示的内容不会被截短。`assess` 只复用相同快照的判定。 |
+| `FinalizeAnswer` | 重新核对来源、快照和编号。存在证据时必须有有效引用并通过答案审查。一个证据也没有时允许零引用，但引用越界、快照变化或答案审查失败都会返回固定提示。 |
 
 SSE 先推送进度，校验后一次发送回答和来源。停止、断线续传与原文查看沿用原接口。管理端 `AGENT` 节点记录 Keel 运行 ID、业务工具顺序和引用数。尝试初查时，`extraData.jev` 记录路径、候选数和初查至判定的总毫秒数。启用检索诊断后可查看来源快照。
 

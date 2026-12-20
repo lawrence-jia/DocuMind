@@ -8,7 +8,7 @@ DocuMind 是独立的知识库检索与问答系统。Java 后端负责文档入
 
 快速问答、管理端回放和反馈补丁预览共用 [RetrievalPipeline](backend/documind-L3-rag/src/main/java/com/documind/rag/retrieval/RetrievalPipeline.java)。首轮向量与关键词召回的证据够用时，直接进入回答。证据不足时扩大召回，仍有缺口再由 [MinimalAgent](backend/documind-L3-rag/src/main/java/com/documind/rag/retrieval/MinimalAgent.java) 规划检索词、查找和精读片段。工具只能在当前请求的知识库范围内操作。每一轮都沿用相同的检索实现和原文校验规则。
 
-可选的[智能推理](docs/02-architecture/06-keel-agent.md)使用 Keel 的会话、记忆和工具循环。接入原生 Jev 后，DocuMind 在首次生成前并行召回候选，一次判断是否需要补查及哪些材料有用。详见[Jev 路由与实测](docs/02-architecture/07-jev-agent.md)。
+只有可选的[智能推理](docs/02-architecture/06-keel-agent.md)调用 Keel，由 Keel 管理会话、记忆和工具循环。DocuMind 的 Hook 通过 `RetrievalPipeline.lookup` 复用快速问答的扩召回、重排、跨轮证据合并和充分性判定。原生 Jev 初查通过时可以直接回答，有缺口时按需补查，最多使用三轮工具。快速问答可独立编译、部署和运行。详见[Jev 首轮路由](docs/02-architecture/07-jev-agent.md)和[共享检索后的 DM200 对照](docs/02-architecture/09-agent-shared.md)。
 
 管理端「检索回放」按当前配置重跑单轮问题。「链路追踪」可按任务 ID 查看历史任务实际执行的步骤、证据变化和停止原因。开启检索诊断后还能逐项核对最终送入模型的引用。
 

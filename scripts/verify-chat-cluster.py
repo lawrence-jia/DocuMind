@@ -67,7 +67,9 @@ class Model(http.server.BaseHTTPRequestHandler):
             if self.path == '/v1/systemone':
                 result = jev_reply(json.loads(body))
             else:
-                message = model_reply(json.loads(body))
+                request = json.loads(body)
+                assert request["max_tokens"] == 16384
+                message = model_reply(request)
                 if message is None:  # The active model call was cancelled by the stop test.
                     self.close_connection = True
                     return
@@ -108,6 +110,12 @@ class Model(http.server.BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(payload)
             return
+        final = request.get('reasoning_effort') == 'none' and request.get('stream')
+        if final:
+            assert self.path == '/v1/chat/completions' and not request.get('tools')
+            assert request['max_tokens'] == 16384
+            assert [m['role'] for m in request['messages']] == ['system', 'user']
+            assert '200 ms' in request['messages'][-1]['content']
         action = None
         with Model.lock:
             if b'keep_evidence_ids' in body:
@@ -129,7 +137,11 @@ class Model(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         count = 600 if b'stall' in body else 40 if b'slow' in body else 6
         try:
-            if action and b'agent-cancel' in body:
+            if final:
+                delta = {'index': 0, 'delta': {'content': '200 ms [来源1]'}}
+                self.wfile.write(('data: ' + json.dumps({'choices': [delta]}) + '\n\n').encode())
+                count = 0
+            elif action and b'agent-cancel' in body:
                 Model.planning.set()
                 count = 600
             elif action:

@@ -125,6 +125,16 @@ class RagFrameworkWebTest {
         body = json.writeValueAsString(java.util.Map.of("question", "😀".repeat(2001), "kbIds", List.of("kb"), "requestId", "id"));
         mvc.perform(post("/rag/v3/chat").contentType(MediaType.APPLICATION_JSON).content(body)).andExpect(status().isBadRequest());
     }
+    @Test void agentAcceptsUpToEightThousandCodePoints() throws Exception {
+        var json = new ObjectMapper();
+        var body = new RagChatRequest("😀".repeat(8000), List.of("kb"), null, "id", List.of(), null, RagChatRequest.Mode.AGENT);
+        var result = mvc.perform(post("/rag/v3/chat").contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsString(body)))
+                .andExpect(request().asyncStarted()).andReturn();
+        mvc.perform(asyncDispatch(result)).andExpect(status().isOk());
+        var longer = json.writeValueAsString(body).replace(body.question(), body.question() + "x");
+        mvc.perform(post("/rag/v3/chat").contentType(MediaType.APPLICATION_JSON).content(longer))
+                .andExpect(status().isBadRequest());
+    }
     static Stream<RagChatRequest> chatScopes() {
         return Stream.of(
                 new RagChatRequest("Explain this", List.of(), "conv", "direct", List.of(), true),

@@ -1,48 +1,45 @@
-# 智能推理如何用 Jev 减少检索和生成轮次
+# 智能推理如何用 Jev 审查证据
 
-目标是让已有足够依据的知识库问题，在 Keel 的第一次模型调用中完成回答。Jev 负责选路径和辨别证据，Keel 仍运行一次完整的 Agent 请求，负责会话、长短期记忆、上下文预算和模型调用。配置及开关见[接入说明](06-keel-agent.md#可选的-jev-首轮路由)。
+本文记录 DocuMind Agent 的 Jev 审查设计。Jev 提供结构化证据判断，宿主代码校验返回值，Keel 管理会话、长短期记忆和单一 ReAct 工具循环。Jev 不生成检索词，不决定是否跳过循环，也不替代最终答案校验。配置及开关见[接入说明](06-keel-agent.md#可选的-jev-首轮路由)。
 
 ## 两份参考实现
 
-以下链接固定到本次阅读的源码版本。参考项目 Rust Keel 与 DocuMind 连接的企业 Java Keel 是两个项目。
+以下链接固定到本次阅读的源码版本。参考项目的共同点是让模型提供结构化判断，让宿主代码决定是否继续执行。
 
-| 参考代码 | 真实执行路径 | 在 DocuMind 中的取舍 |
+| 参考代码 | 采用的原则 | 在 DocuMind 中的实现 |
 | --- | --- | --- |
-| [jev-harness 的工具选择](https://github.com/TypeSafeAI/jev-harness/blob/a2eafb98380b8e2a35f2b3a3fb780c83e99f5c8e/src/routing/route.ts) | 宿主限定可用工具，加入澄清选项。一次 `choice` 返回完整概率分布。程序核对模型、选项、概率、置信度，再按相似度窗口、成本和数量选工具。 | 业务只准备两条路径。无需给几个固定工具再建通用目录或调用模型逐个探测。 |
-| [提案审查](https://github.com/TypeSafeAI/jev-harness/blob/a2eafb98380b8e2a35f2b3a3fb780c83e99f5c8e/src/contract/review.ts#L126) 和 [判定规则](https://github.com/TypeSafeAI/jev-harness/blob/a2eafb98380b8e2a35f2b3a3fb780c83e99f5c8e/src/contract/decide.ts) | 读文件和补丁审查把目标、证据、无关改动、澄清需求分成四个 `noul`，共用一次请求。宿主解释结果并决定是否执行。工具选择与审查可以分开调用。 | 同一请求独立提问，区分整组证据是否够用、单条材料是否有效。保留程序校验、原文校验和授权边界。 |
-| [Rust Keel 的选择器](https://github.com/codejunkie99/keel/blob/5cef4569e7f850b3a85dc998cc64c64e944c80a0/crates/jev-core/src/lib.rs#L320) 和 [入口选路](https://github.com/codejunkie99/keel/blob/5cef4569e7f850b3a85dc998cc64c64e944c80a0/crates/engine/src/jev_routing.rs#L157) | 同时询问 `choice` 和每个候选的 `fit_i`。入口只分配一次调用，选中后复查候选能否执行。低置信度、过期或不可用时沿用原路径。 | 限制每次 Run 的新增选择请求为一次。Jev 只能选择预定义路径，不生成检索词、知识库 ID、调用参数或答案。使用 DocuMind 已配置的模型并核对返回值。 |
-| [Rust Keel 的循环](https://github.com/codejunkie99/keel/blob/5cef4569e7f850b3a85dc998cc64c64e944c80a0/crates/dsh/agent-loop/src/agent.rs#L876) 和 [工具派发](https://github.com/codejunkie99/keel/blob/5cef4569e7f850b3a85dc998cc64c64e944c80a0/crates/dsh/agent-loop/src/tool_calls.rs) | 内置循环可按步骤选择检查、实现、验证或回答，限制实际暴露和可执行的工具。另有独立的[电脑操作选择命令](https://github.com/codejunkie99/keel/blob/5cef4569e7f850b3a85dc998cc64c64e944c80a0/apps/keel/src/computer_use.rs#L142)。 | Java Keel 在 `OnRunStart` 绑定本次工具。只在这里选一次。具备初步答案时省去 `assess`，仍允许模型发现遗漏后主动补查、精读，并保留记忆提案。 |
-
-两份参考实现都把模型输出视为判断依据。文档中的上下文重建、模型切换或离线模拟结果不能说明在线检索速度。DocuMind 采用其中的决策方式，直接复用 Java 客户端，无需安装 TypeScript、Rust 依赖或更改 Keel。
+| [jev-harness 的判定规则](https://github.com/TypeSafeAI/jev-harness/blob/a2eafb98380b8e2a35f2b3a3fb780c83e99f5c8e/src/contract/decide.ts) | 模型提交证据和概率，宿主严格校验范围与一致性。 | 每个 `noul` 必须存在，分数必须位于 0 到 1。格式错误只记为 `INVALID`，不会授权提前回答。 |
+| [jev-harness 的提案审查](https://github.com/TypeSafeAI/jev-harness/blob/a2eafb98380b8e2a35f2b3a3fb780c83e99f5c8e/src/contract/review.ts#L126) | 多个独立问题共用一次请求，避免把判断逻辑散落在业务代码中。 | 一次批量审查证据完整性、条件覆盖、事实一致性和材料必要性。 |
+| [Rust Keel 的选择器](https://github.com/codejunkie99/keel/blob/5cef4569e7f850a3b85dc998cc64c64e944c80a0/crates/jev-core/src/lib.rs#L320) | 同时审查整组证据和每个候选材料，低把握时沿用安全路径。 | JEV 只返回 `ANSWER_CANDIDATE`、`RESEARCH` 或错误状态。它不生成检索词、知识库 ID、调用参数或答案。 |
+| [Rust Keel 的循环](https://github.com/codejunkie99/keel/blob/5cef4569e7f850a3b85dc998cc64c64e944c80a0/crates/dsh/agent-loop/src/agent.rs#L876) | 保留完整工具轨迹，由模型决定继续检查还是回答。 | DocuMind 始终启动同一条 ReAct 轨迹，模型可以按需继续 `search` 和 `read`。Jev 不设置搜索轮次上限。 |
 
 ## 请求路径
 
-旧版 Agent 已在多候选重排与 `assess` 中调用 Jev，但必须先让生成模型提出 `search`。一次简单查询通常先规划检索词，再召回和重排，最后重新带着工具记录请求生成。若模型再要求精读和评估，还会增加生成轮次。
-
-1. [AgentHooks](../../backend/documind-L3-agent/src/main/java/com/documind/agent/AgentHooks.java) 校验本轮身份绑定与原问题。已有附件、未启用原生路由、剩余预算小于 4 秒或相关资源池已满时直接沿用原流程。
-2. [RagRetrievalService.preview](../../backend/documind-L3-rag/src/main/java/com/documind/rag/retrieval/RagRetrievalService.java) 复用选定知识库、同一有效时间和当前发布校验。每库并行查询向量与关键词，单通道最多取 10 条，沿用 RRF 融合和父块处理。跳过扩展、多跳和单独重排。最多送出 4 条，仍受 `topK` 和上下文字节预算约束。
-3. [JevRouter](../../backend/documind-L3-agent/src/main/java/com/documind/agent/JevRouter.java) 将原问题及编号材料作为数据，共用一次 `systemone` POST。`select` 选择 `answer` 或 `research`。`enough` 检查整组证据能否回答全部条件。每条材料对应一个 `fit_i`，判断是否提供必要事实、中间证据或相反证据。不会额外读取或提交 Keel 历史、用户记忆或附件。
-4. [JevDecisionClient](../../backend/documind-L1-repository/src/main/java/com/documind/repository/rerank/JevDecisionClient.java) 复用现有配置、连接池与并发额度。选择请求不排队、不重试、不跨用户合批，HTTP 最长 3 秒，给后续执行至少预留 1 秒预算。该上限不包含前面的向量召回。正常重排及严格模式判定仍使用各自的既有规则。
-5. Keel 装配记忆和当前问题。`BuildContext` 重新验证材料并只补充当前消息，筛选后的编号从 1 开始。若直接作答所依赖的材料在首次展示前撤回，丢弃整组初查结果。`FinalizeAnswer` 继续校验发布状态、证据指纹和引用范围，严格模式只复用完全相同快照的充分性判定。
+1. [AgentHooks](../../backend/documind-L3-agent/src/main/java/com/documind/agent/AgentHooks.java) 启动一条统一 ReAct 轨迹，并绑定本轮工具。Jev 不可用时不做投机式审查，检索工具仍然可用。
+2. [AgentEvidence.initial](../../backend/documind-L3-agent/src/main/java/com/documind/agent/AgentEvidence.java) 复用 `RetrievalPipeline.lookup` 完成首轮召回、重排和证据合并。完整检索失败时保留轻量预览，后续由模型自主补查。
+3. [JevRouter](../../backend/documind-L3-agent/src/main/java/com/documind/agent/JevRouter.java) 以原问题和当前编号材料为数据，一次批量审查 `sufficient`、`coverage`、`consistent` 和 `fit_i`。Jev 只提供审查信号，不改变工具集合或绕过循环。
+4. [JevDecisionClient](../../backend/documind-L1-repository/src/main/java/com/documind/repository/rerank/JevDecisionClient.java) 复用现有连接池和并发额度。响应缺字段、越界或类型错误时统一降级为 `INVALID`。
+5. `BuildContext` 每轮补充重新验证的材料，编号从 1 开始。模型可以继续 search/read，不由 DocuMind 设置搜索轮次上限。`FinalizeAnswer` 使用同一份快照做引用校验，并在有证据时执行第二次答案审查。
 
 ## 决策与回退
 
-| `AGENT.extraData.jev.route` | 进入条件 | 模型拿到的资料和工具 |
+| `AGENT.extraData.jev.route` | 进入条件 | 作用 |
 | --- | --- | --- |
-| `ANSWER` | 选择回答，充分性和最佳材料相关性均 ≥ 0.80 | 提供证据，可直接生成。保留 `search`、`read` 和 Keel `propose_memory`。 |
-| `SUPPLEMENT` | 选择研究，充分性 ≤ 0.20 且最佳相关性 ≥ 0.80 | 保留有效线索，首次完整 `search` 后才合并展示。允许全部工具。 |
-| `RESEARCH` | 选择研究，未达到可保留线索的条件 | 从完整工具集开始，Keel 可利用上下文重写检索词。 |
-| `ABSTAIN`、`EMPTY`、`INVALID`、`UNAVAILABLE` | 缺乏把握、没有结果、响应异常、服务不可用等 | 不采纳初查，保留完整工具集。取消信号直接向上传播。 |
+| `ANSWER_CANDIDATE` | 完整性、覆盖、一致性和至少一条必要材料均达到 0.80 | 记录为审查通过候选，仍进入完整 ReAct 轨迹。 |
+| `RESEARCH` | 任一审查项未达到阈值 | 记录为需要继续研究，模型可继续 search/read。 |
+| `EMPTY`、`INVALID`、`UNAVAILABLE` | 没有材料、响应异常或服务不可用 | 不授权提前回答，仍沿用工具路径。 |
 
-选择结果须匹配请求的模型和题型，概率有限且在 [0, 1] 内，分布只包含两条固定路径、合计约为 1，选中项概率最高。选项概率至少 0.80 且置信度至少 0.60。完整材料中只剔除 `fit_i ≤ 0.10` 的低相关项，已经裁剪的快照保留原顺序和范围。这些是保守的初始策略值，不代表已校准的准确率。
+审查结果须是完整的 `noul` 对象，每项分数必须位于 0 到 1。宿主只在四类审查都达到 0.80 时记录 `ANSWER_CANDIDATE`，不因此裁剪证据或提前结束循环。
 
-`jev.passages` 是初查候选数，`jev.elapsedMs` 含初查与路由耗时。`tools` 只记录实际执行的业务工具。初查不计作一次 `search`，因此即使模型发现判断有误，也能按原问题发起完整检索。`ANSWER` 表示建议优先作答，实际生成轮数需查看 Keel 的 `MODEL_FINISHED` 事件。后续补查仍可按需调用重排。若生成阶段失败，成功节点中的附加数据可能缺失。临时启用 `logging.level.com.documind.agent.JevRouter=DEBUG` 可在回调实例按任务号查到路径、候选数和耗时，日志不包含问题、片段或令牌。
+`jev.passages` 是初查候选数，`jev.elapsedMs` 含初查与审查耗时。最终答案审查使用同一份 contexts。存在证据时至少需要一个合法引用。一个证据也没有时允许零引用，但不能出现越界或损坏的引用标记。启用 `logging.level.com.documind.agent.JevRouter=DEBUG` 可按任务号查看审查路径、候选数和耗时，日志不包含问题、片段或令牌。
 
 ## 本机实测
 
 2026-12-19 在隔离的 PostgreSQL、Redis、对象存储和 Java Keel `a053591` 上，对接实际的 `BAAI/bge-m3`、原生 `jev-1.16` 和经本机网关访问的 `workbuddy-ai/deepseek-v4.1-flash`。两端共用数据、上游模型和检索参数，分别使用独立 Agent。单并发，每题轮换请求先后顺序。耗时从提交 `AGENT` 到收到最终 SSE 或失败，包含会话创建、检索、判定、生成和回传。每端先预热一题，预热不计入统计。
 
-### DM200 抽样
+### 历史 DM200 抽样
+
+以下数据来自旧版首轮路由，只用于保留历史对照。当前实现不会用 JEV 跳过 ReAct 循环。
 
 源数据来自已入库的 DM200 副本，47 份文档、32,254 个分块，启用关键词和向量索引。预热 Q1。固定选择 Q5、Q15 至 Q195，每隔 10 题取一题，共 8 道单证据、9 道多证据和 3 道无答案题。基线为 `603df9a`，两端都启用原有 Jev 重排和 `assess`。新版含首轮路由、作答提示及引用格式调整。后续补充了管理端开关、调试日志和仅在有历史时生效的续问提醒。这些单轮测量采用相同的默认选路参数。
 
@@ -61,7 +58,7 @@
 | `search` 工具执行次数，不含初查 | 60 | 42 |
 | 已记录的生成模型输入 token | 355,529 | 230,987 |
 
-- **提速集中在证据齐全的问题。** 14/20 题新版更快。8 道单证据题中位耗时从 13.82 s 降至 5.78 s。7 道进入 `ANSWER` 的题都引全了标准证据，其中 6 道只调用一次生成模型。Q65 额外精读一次。该分组按新版决策事后选出，不能外推到所有请求。
+- **提速集中在证据齐全的问题。** 14/20 题新版更快。8 道单证据题中位耗时从 13.82 s 降至 5.78 s。7 道记录为 `ANSWER_CANDIDATE` 的题都引全了标准证据，其中 6 道只调用一次生成模型。Q65 额外精读一次。该分组按新版决策事后选出，不能外推到所有请求。
 - **初查有成本。** 成功任务中，初查加选路的中位耗时为 756 ms。20 题的生成调用总耗时从 191.95 s 降到 155.03 s。首次模型调用前的准备时间与工具耗时合计从 105.58 s 增至 108.89 s。这里包含会话内准备、检索、判定和其他工具。减少规划和重复生成是这轮的主要收益，无法据此判定数据库查询变快。
 - **多跳仍有风险。** 9 道多证据题中位耗时为 14.56 s 和 14.60 s。新版的 Q25、Q55、Q115 在第 4 次生成记录 `MODEL_FAILED`，Q45、Q75 在第 4 次生成结束后仍未完成请求。Q85 找到了标准材料，答案没有引用它。Q175 引全 3 份证据却耗时 26.59 s。没有用重试覆盖这些结果。
 - **小样本波动大。** 早期版本的另一轮配对中，原版完成 18/20，新路径完成 19/20，两端都引全 12/17，含失败的中位耗时为 15.16 s 和 9.34 s。随后发现部分证据可能诱发提前收尾，增加了完整检索前的引用限制并调整提示。两轮版本和服务状态有差异，不能合并计算。这里没有跑完整 200 题或独立答案裁判。
@@ -82,7 +79,7 @@ CSV 中 `model_calls` 按发起次数计，`model_failures` 为生成失败事�
 
 11 题加快，1 题变慢。中位耗时下降 40.1%，输入 token 下降 61.6%。两端都将 `9443 − 8443` 错算成 100，正确差值是 1000。即使提示中要求列出算式，生成模型仍会算错。Jev 的证据判断和最终引用门槛无法校验算术。
 
-另测只有一半资料的问题时，新版进入 `SUPPLEMENT` 并执行两次搜索，正确给出有依据的 35 天，同时指出缺少上传速度资料。该请求从 4.56 s 增至 6.14 s。无答案题两端均说明材料不足。
+另测只有一半资料的问题时，新版进入 `RESEARCH` 并执行两次搜索，正确给出有依据的 35 天，同时指出缺少上传速度资料。该请求从 4.56 s 增至 6.14 s。无答案题两端均说明材料不足。
 
 在续问“如果它提高 10 毫秒，目标变为多少？”时，两端曾直接沿用历史，被本轮引用校验拦下。现在 `BuildContext` 发现已有对话但没有本轮材料时，会在首步提醒先明确指代并查证。复测两端都检索了白鹭服务的 200 ms 目标，正确引用并回答 210 ms。开启路由后走 `RESEARCH`，多精读一次，用时 6.67 s，关闭时为 5.12 s。提醒无法保证每次都触发工具，最终仍由引用校验拦截无依据的回答。以上额外题不参与上表计算。
 
@@ -90,7 +87,7 @@ CSV 中 `model_calls` 按发起次数计，`model_failures` 为生成失败事�
 
 使用两台本地 DocuMind 测试实例。共享同一份 [DM200 数据](../../evaluation/README.md)和登录凭证，向同一 Keel 实例登记两个独立的测试 Agent，回调端口分别指向两个待测实例。保持向量、生成、Jev、分块和重排参数相同。使用空白测试账号和独立的测试知识库，避免真实会话和记忆影响结果。每个回调地址只指向对应版本，避免请求跨到另一组。
 
-- 对比完整改动时，基线运行 `603df9a`，候选运行当前分支。两个实例都要显式加载相同的原生 Jev 配置。旧版可用 `spring.config.additional-location` 指定配置文件。
+- 对比完整改动时，基线运行 `603df9a`，候选运行 `18ba244`。两个实例都要显式加载相同的原生 Jev 配置。旧版可用 `spring.config.additional-location` 指定配置文件。
 - 仅测路由开关时，两端使用同一构建。分别设置 `--rag.jev.agent-routing-enabled=false` 和 `--rag.jev.agent-routing-enabled=true`。确认管理端没有更高优先级的覆盖项。先查看候选端成功请求的 `AGENT.extraData.jev`，确认已启用原生协议。
 
 在仓库根目录运行[配对脚本](../../evaluation/compare_agent.py)。以下端口按基线、候选排序，请换成实际端口。脚本提示输入测试账号的登录令牌，也可从 `DOCUMIND_TOKEN` 读取。若数据位于其他工作区，追加 `--data-dir /path/to/evaluation/data/dm200`。

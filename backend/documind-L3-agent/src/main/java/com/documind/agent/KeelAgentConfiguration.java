@@ -1,6 +1,9 @@
 package com.documind.agent;
 
+import com.documind.kb.service.KnowledgeBaseCatalog;
+import com.documind.kb.service.KnowledgeVectorSearchService;
 import com.documind.rag.attachment.ChatAttachmentService;
+import com.documind.rag.prompt.RagPromptBuilder;
 import com.documind.repository.chat.ChatClient;
 import com.documind.repository.rerank.JevDecisionClient;
 import com.documind.repository.rerank.ResourceLimiter;
@@ -11,6 +14,7 @@ import com.documind.rag.service.AgentChat;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.keel.client.*;
 import io.grpc.ManagedChannel;
+import java.time.Duration;
 import io.grpc.ManagedChannelBuilder;
 import org.jooq.DSLContext;
 import org.springframework.beans.factory.annotation.Value;
@@ -18,6 +22,7 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.data.redis.core.StringRedisTemplate;
+import com.documind.rag.config.RagChatProperties.GroundingMode;
 
 @Configuration(proxyBeanMethods = false)
 @ConditionalOnProperty("keel.hooks.port")
@@ -30,9 +35,10 @@ class KeelAgentConfiguration {
     }
 
     @Bean
-    KeelClient keelClient(ManagedChannel channel, @Value("${keel.service-token}") String token) {
+    KeelClient keelClient(ManagedChannel channel, @Value("${keel.service-token}") String token,
+                          @Value("${keel.query-timeout:130s}") Duration timeout) {
         if (token.isBlank()) throw new IllegalArgumentException("缺少 Keel 部门服务令牌");
-        return new KeelClient(channel, token);
+        return new KeelClient(channel, token, timeout);
     }
 
     @Bean
@@ -48,8 +54,12 @@ class KeelAgentConfiguration {
 
     @Bean
     AgentHooks docuMindHooks(AgentStore store, RagRetrievalService retrieval, RetrievalPipeline pipeline,
-                            RagChatProperties config, JevDecisionClient jev, ObjectMapper json) {
-        return new AgentHooks(store, new AgentEvidence(retrieval, pipeline, config), new JevRouter(jev), json);
+                            RagPromptBuilder prompts, RagChatProperties config, JevDecisionClient jev, ObjectMapper json,
+                            KnowledgeBaseCatalog catalog, KnowledgeVectorSearchService search, ResourceLimiter limits,
+                            @Value("${rag.agent.grounding-mode:HYBRID_LABELED}") String mode) {
+        var sources = new AgentSources(catalog, search, limits);
+        return new AgentHooks(store, new AgentEvidence(retrieval, pipeline, prompts, config, sources), new JevRouter(jev),
+                json, GroundingMode.valueOf(mode.trim().toUpperCase()));
     }
 
     @Bean OnRunStartHook agentStart(AgentHooks hooks) { return hooks::start; }

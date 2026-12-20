@@ -43,7 +43,8 @@ class RetrievalPipelineTest {
             mock(ConfiguredReranker.class), Optional.of(judge), patches, Optional.empty());
     final ObjectMapper json = new ObjectMapper();
     final RagPromptBuilder prompts = new RagPromptBuilder(properties, json);
-    final RetrievalPipeline pipeline = new RetrievalPipeline(retrieval, mock(QueryTermNormalizer.class), rewrite,
+    final QueryTermNormalizer terms = mock(QueryTermNormalizer.class);
+    final RetrievalPipeline pipeline = new RetrievalPipeline(retrieval, terms, rewrite,
             prompts, judge, limits, client, models, properties);
     final Plan plan = new Plan("topic", QueryRewriteService.QueryIntent.KB_SEARCH, List.of("topic"), false);
     final Hit first = hit("a", "topic");
@@ -62,6 +63,7 @@ class RetrievalPipelineTest {
         properties.setFeedbackKinds(List.of(Kind.question));
         properties.setMultihopExpansionEnabled(false);
         properties.setQueryExpansionEnabled(false);
+        when(terms.normalize(anyString())).thenAnswer(inv -> inv.getArgument(0));
         models.getChat().setDefaultModel("test");
         when(judge.isEnabled()).thenReturn(true);
         when(judge.decide(eq(JevTaskType.EVIDENCE_SUFFICIENCY), anyString(), anyList())).thenReturn(false);
@@ -87,6 +89,70 @@ class RetrievalPipelineTest {
 
     private Result run() {
         return pipeline.search(plan, List.of("kb", "kb"), options, diagnostics, Control.replay());
+    }
+
+    private Round lookup(String query, RagRetrievalService.Selection prior) {
+        return pipeline.lookup(List.of("kb", "kb"), List.of(query), time, prompts.evidenceBuilder("topic", ""),
+                prior, Map.of(), () -> false).orElseThrow();
+    }
+
+    @Test void externalLookupSharesQuickExpansionAndRenderedEvidenceWithoutStartingAnotherPlanner() {
+        properties.setTopK(2);
+        when(search.search(eq("collection"), any(), eq(30), eq(time))).thenReturn(List.of(second, answer));
+        when(judge.decide(any(), anyString(), anyList())).thenAnswer(c ->
+                c.<List<String>>getArgument(2).stream().anyMatch(s -> s.contains("answer")));
+        var quick = run();
+        assertEquals(List.of("QUICK", "EXPAND"), diagnostics.rounds().stream()
+                .map(RetrievalDiagnostics.Round::action).toList());
+        var external = lookup("topic", RagRetrievalService.Selection.unranked(List.of()));
+        assertEquals(quick.snapshot(), external.snapshot());
+        assertEquals(quick.quality(), external.quality());
+        assertEquals(quick.snapshot().citations(), external.snapshot().citations());
+        verifyNoInteractions(client, rewrite);
+    }
+
+    @Test void serializedRoundKeepsActualScoresAndBridgesAndNeverSendsStaleContextToTheRanker() throws Exception {
+        properties.setTopK(2);
+        when(search.search(eq("collection"), any(), eq(30), eq(time)))
+                .thenReturn(List.of(first, second), List.of(first, answer, hit("d", "alternative")));
+        when(judge.scoreWithContext(eq("topic"), anyList(), eq(List.of()))).thenReturn(List.of(
+                new ConfiguredReranker.Rank(0, .85), new ConfiguredReranker.Rank(1, .75)));
+        when(judge.scoreWithContext(eq("topic\ngap"), anyList(), anyList())).thenReturn(List.of(
+                new ConfiguredReranker.Rank(0, .8), new ConfiguredReranker.Rank(1, .6)));
+        var start = lookup("topic", RagRetrievalService.Selection.unranked(List.of()));
+        assertEquals(Quality.PARTIAL, start.quality());
+        var prior = json.readValue(json.writeValueAsBytes(start.selection()), RagRetrievalService.Selection.class);
+        assertEquals(start.selection(), prior);
+        assertFalse(prior.bridges().isEmpty());
+        when(search.retainCurrent(eq("collection"), anyList(), eq(time))).thenAnswer(c ->
+                c.<List<Hit>>getArgument(1).stream().filter(h -> !h.chunkId().equals("b")).toList());
+        var next = lookup("gap", prior);
+        verify(judge).scoreWithContext("topic\ngap", List.of(
+                new JevDecisionClient.Candidate("Book", "answer"),
+                new JevDecisionClient.Candidate("Book", "alternative")), List.of(
+                new JevDecisionClient.Evidence("Book", "topic", .85)));
+        assertEquals(List.of("answer", "topic"), next.snapshot().citations().stream().map(c -> c.snippet()).toList());
+        assertEquals(2, next.selection().scores().size());
+        verifyNoInteractions(client, rewrite);
+    }
+
+    @Test void externalPlannerCannotExpandScopeOrOverrideCancellation() {
+        var other = new RagEvidence.Vector(new Hit("a", "doc", "other", "hidden", .1, "Book", "txt"));
+        var prior = RagRetrievalService.Selection.unranked(List.of(other));
+        assertThrows(CancellationException.class, () -> pipeline.lookup(List.of("kb"), List.of("topic"), time,
+                prompts.evidenceBuilder("topic", ""), prior, Map.of(), () -> true));
+        verifyNoInteractions(catalog, terms);
+        assertThrows(com.documind.foundation.exceptions.ClientException.class, () -> lookup("topic", prior));
+        verifyNoInteractions(client, rewrite, judge, embeddings, search);
+    }
+
+    @Test void aDisabledJudgeStillAllowsOneLookupWithoutInventingAnAssessment() {
+        when(judge.isEnabled()).thenReturn(false);
+        var result = lookup("topic", RagRetrievalService.Selection.unranked(List.of()));
+        assertEquals(Quality.UNCHECKED, result.quality());
+        assertEquals("topic", result.snapshot().citations().get(0).snippet());
+        verify(judge, never()).decide(any(), anyString(), anyList());
+        verifyNoInteractions(client, rewrite);
     }
 
     @Test void plansThenReadsAndSearchesInOneScopeWithoutReembeddingOrRejudgingIdenticalEvidence() {

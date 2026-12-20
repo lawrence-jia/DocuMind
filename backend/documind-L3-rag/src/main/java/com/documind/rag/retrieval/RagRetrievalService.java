@@ -609,7 +609,7 @@ public class RagRetrievalService {
         return selected;
     }
 
-    /** A bounded dense + lexical pass for Agent routing. No expansion, reranking or follow-up. */
+    /** A bounded dense + lexical pass. No expansion, reranking or follow-up. */
     public List<RagEvidence> preview(List<String> kbIds, String query, int limit,
                                      BooleanSupplier cancelled, OffsetDateTime asOf) {
         int topK = Math.min(properties.getTopK(), limit);
@@ -622,6 +622,13 @@ public class RagRetrievalService {
                  RetrievalDiagnostics diagnostics, OffsetDateTime evaluationAsOf) {
         return new Session(cancelled, kinds, draft, diagnostics,
                 evaluationAsOf == null ? OffsetDateTime.now(ZoneOffset.UTC) : evaluationAsOf);
+    }
+
+    /** Only the selected slots cross requests. Embeddings, database handles and recall caches stay local. */
+    public record Selection(List<RagEvidence.Vector> hits, Map<String, Double> scores, List<String> bridges) {
+        public static Selection unranked(List<RagEvidence.Vector> hits) {
+            return new Selection(List.copyOf(hits), Map.of(), List.of());
+        }
     }
 
     /** One question owns its scope snapshot, query vectors and scores. Never stored in the singleton. */
@@ -645,6 +652,33 @@ public class RagRetrievalService {
             this.diagnostics = diagnostics;
             this.asOf = asOf;
             this.recall = new ParallelRecall(embeddings, search, limits, recallExecutor, cancelled, asOf);
+        }
+
+        Selection selection(List<RagEvidence> items) {
+            var selected = new LinkedHashMap<String, Double>();
+            for (var item : items) {
+                String id = identity(item);
+                selected.put(id, scores.get(id).score());
+            }
+            return new Selection(items.stream().map(RagEvidence.Vector.class::cast).toList(),
+                    selected, bridges.stream().filter(selected::containsKey).toList());
+        }
+
+        // A previous rank is context for the next query, never a score on the new candidates.
+        List<RagEvidence> restore(List<String> allowed, Selection previous) {
+            if (previous.hits().isEmpty()) return List.of();
+            checkCancelled(cancelled);
+            if (allowed.isEmpty() || allowed.size() > 6) throw new ClientException("检索范围不合法");
+            for (String id : allowed) scopes.computeIfAbsent(id, catalog::requireReady);
+            for (var item : previous.hits()) {
+                if (!scopes.containsKey(item.kbId())) throw new ClientException("证据不在本轮知识库范围内");
+                String id = identity(item);
+                scores.put(id, new ScoredEvidence(item, previous.scores().getOrDefault(id, 0d), 0));
+            }
+            var valid = current(List.copyOf(previous.hits()));
+            var ids = valid.stream().map(RagRetrievalService::identity).toList();
+            previous.bridges().stream().filter(ids::contains).forEach(bridges::add);
+            return valid;
         }
 
         List<RagEvidence> search(List<Target> targets, boolean quick, String gapContext, List<RagEvidence> evidence) {
