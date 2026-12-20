@@ -623,6 +623,19 @@ public class PgKnowledgeVectorSearchService implements KnowledgeVectorSearchServ
     }
 
     @Override
+    public List<Hit> readDocumentById(String collection, String documentId, String phrase,
+                                      int radius, OffsetDateTime asOf) {
+        if (documentId == null || documentId.isBlank()) return List.of();
+        var row = chunks.firstServingChunk(collection, documentId, asOf);
+        if (row == null) return List.of();
+        var anchor = lexicalHit(row, "document");
+        var result = new ArrayList<Hit>();
+        result.add(anchor);
+        result.addAll(readDocument(collection, anchor, phrase == null ? "" : phrase, Math.min(radius, 4), asOf));
+        return result.stream().limit(20).toList();
+    }
+
+    @Override
     public boolean hasPublishedVersionDrift(String collectionName, List<Hit> rejected, OffsetDateTime asOf) {
         var versioned = rejected.stream()
                 .filter(hit -> hit.publishedParseVersion() != null && hit.docId() != null).toList();

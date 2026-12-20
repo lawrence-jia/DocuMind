@@ -28,6 +28,25 @@ record AgentSources(KnowledgeBaseCatalog catalog, KnowledgeVectorSearchService s
         return out.isEmpty() ? "当前知识库没有可用文档" : String.join("\n", out);
     }
 
+    String readDocument(AgentTask task, String handle, String query, int radius, int limit) {
+        if (handle == null || !handle.startsWith("doc://")) return "请使用 list_documents 返回的 doc:// 文档句柄";
+        String docId = handle.substring("doc://".length()).strip();
+        if (docId.isBlank()) return "文档句柄为空";
+        int max = Math.max(1, Math.min(limit, 20));
+        for (String kbId : task.turn.kbIds()) {
+            check(task);
+            boolean inScope = catalog.listDocuments(kbId, 100).stream().anyMatch(doc -> doc.id().equals(docId));
+            if (!inScope) continue;
+            var scope = catalog.requireReady(kbId);
+            var hits = limits.database.call(() -> search.readDocumentById(scope.collectionName(), docId,
+                    query == null ? "" : query.strip(), Math.max(0, Math.min(radius, 4)), task.asOf));
+            check(task);
+            return hits.stream().limit(max).map(hit -> hit.content()).reduce((a, b) -> a + "\n\n" + b)
+                    .orElse("文档没有可用正文");
+        }
+        return "文档不在当前知识库范围内或已不可用";
+    }
+
     Optional<List<Hit>> keyword(AgentTask task, String query, int limit) {
         var hits = new ArrayList<Hit>();
         boolean enabled = false;

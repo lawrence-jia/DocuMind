@@ -68,6 +68,7 @@ class KeelAgentConfiguration {
     @Bean ExecuteToolHook searchBatchTool(AgentHooks hooks) { return hooks.tool("search_batch"); }
     @Bean ExecuteToolHook listDocumentsTool(AgentHooks hooks) { return hooks.tool("list_documents"); }
     @Bean ExecuteToolHook readTool(AgentHooks hooks) { return hooks.tool("read"); }
+    @Bean ExecuteToolHook readDocumentTool(AgentHooks hooks) { return hooks.tool("read_document"); }
     @Bean ExecuteToolHook readBatchTool(AgentHooks hooks) { return hooks.tool("read_batch"); }
     @Bean ExecuteToolHook assessTool(AgentHooks hooks) { return hooks.tool("assess"); }
     @Bean FinalizeAnswerHook agentFinish(AgentHooks hooks) { return hooks::finish; }

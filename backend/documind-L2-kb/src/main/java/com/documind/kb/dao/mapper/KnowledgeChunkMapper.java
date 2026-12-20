@@ -933,6 +933,15 @@ public class KnowledgeChunkMapper {
                         docId, version, phrase, radius, phrase).fetch(this::toVectorHit);
     }
 
+    public VectorHit firstServingChunk(String collection, String docId, OffsetDateTime asOf) {
+        return dsl.resultQuery("SELECT c.id, c.doc_id, c.kb_id, " + DISPLAY_CONTENT + " AS content,"
+                        + " c.source_locators::text AS source_locators, d.doc_name, d.file_type, 0.0 AS distance, "
+                        + GOVERNANCE_COLUMNS + "\n" + SCOPE_JOIN + "WHERE " + ELIGIBLE_FILTER + "\n"
+                        + "AND c.doc_id=? AND c.chunk_type='text' ORDER BY c.chunk_index,c.id LIMIT 1",
+                collection, JooqPgSupport.timestamptz(asOf), JooqPgSupport.timestamptz(asOf), docId)
+                .fetchOne(this::toVectorHit);
+    }
+
     public List<KnowledgeChunkDO> eligibleChunks(String collectionName, List<String> ids) {
         return eligibleChunks(collectionName, ids, OffsetDateTime.now(ZoneOffset.UTC));
     }
