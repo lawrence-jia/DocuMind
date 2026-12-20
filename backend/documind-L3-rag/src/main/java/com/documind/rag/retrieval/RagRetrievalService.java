@@ -288,7 +288,7 @@ public class RagRetrievalService {
             List<ScoredEvidence> previousEvidence,
             int resultLimit,
             BooleanSupplier cancelled) {
-        return scoreAndRank(questions, candidates, previousEvidence, resultLimit, cancelled, false);
+        return scoreAndRank(questions, candidates, previousEvidence, resultLimit, cancelled, false, false);
     }
 
     private Ranking scoreAndRank(
@@ -297,7 +297,7 @@ public class RagRetrievalService {
             List<ScoredEvidence> previousEvidence,
             int resultLimit,
             BooleanSupplier cancelled,
-            boolean excludePrior) {
+            boolean excludePrior, boolean skipJev) {
         checkCancelled(cancelled);
         if (candidates.isEmpty()) return new Ranking(List.of(), false);
         boolean isFollowUp = previousEvidence != null && !previousEvidence.isEmpty();
@@ -331,7 +331,7 @@ public class RagRetrievalService {
         List<ConfiguredReranker.Rank> order = List.of();
         boolean usedJev = false;
 
-        if (jevClient.isPresent() && jevClient.get().isEnabled()) {
+        if (!skipJev && jevClient.isPresent() && jevClient.get().isEnabled()) {
             try {
                 var jevCandidates =
                         pool.stream()
@@ -620,7 +620,12 @@ public class RagRetrievalService {
 
     Session open(BooleanSupplier cancelled, List<Kind> kinds, String draft,
                  RetrievalDiagnostics diagnostics, OffsetDateTime evaluationAsOf) {
-        return new Session(cancelled, kinds, draft, diagnostics,
+        return open(cancelled, kinds, draft, diagnostics, evaluationAsOf, false);
+    }
+
+    Session open(BooleanSupplier cancelled, List<Kind> kinds, String draft,
+                 RetrievalDiagnostics diagnostics, OffsetDateTime evaluationAsOf, boolean skipJev) {
+        return new Session(cancelled, kinds, draft, diagnostics, skipJev,
                 evaluationAsOf == null ? OffsetDateTime.now(ZoneOffset.UTC) : evaluationAsOf);
     }
 
@@ -637,6 +642,7 @@ public class RagRetrievalService {
         final List<Kind> kinds;
         final String draft;
         final RetrievalDiagnostics diagnostics;
+        final boolean skipJev;
         final OffsetDateTime asOf;
         final ParallelRecall recall;
         final Map<String, KnowledgeBaseCatalog.Scope> scopes = new LinkedHashMap<>();
@@ -645,11 +651,12 @@ public class RagRetrievalService {
         private List<RagEvidence> prior = List.of();
 
         Session(BooleanSupplier cancelled, List<Kind> kinds, String draft,
-                RetrievalDiagnostics diagnostics, OffsetDateTime asOf) {
+                RetrievalDiagnostics diagnostics, boolean skipJev, OffsetDateTime asOf) {
             this.cancelled = cancelled;
             this.kinds = kinds;
             this.draft = draft;
             this.diagnostics = diagnostics;
+            this.skipJev = skipJev;
             this.asOf = asOf;
             this.recall = new ParallelRecall(embeddings, search, limits, recallExecutor, cancelled, asOf);
         }
@@ -781,7 +788,7 @@ public class RagRetrievalService {
             fused = expandCandidatesBeforeRerank(scopes, questionList, fused, cancelled, asOf);
         }
         var initialRanking = quick ? new Ranking(fused.stream().limit(resultLimit).toList(), false)
-                : scoreAndRank(rankQuestions, fused, priorScored, resultLimit, cancelled, !priorScored.isEmpty());
+                : scoreAndRank(rankQuestions, fused, priorScored, resultLimit, cancelled, !priorScored.isEmpty(), session.skipJev);
         boolean skipInternalMultihop = quick || gapContext != null
                 || shouldSkipMultihop(questionList, initialRanking);
         var scored =
@@ -1034,7 +1041,7 @@ public class RagRetrievalService {
                             List.copyOf(poolMap.values()),
                             contextEvidence,
                             resultLimit,
-                            cancelled);
+                            cancelled, false, false);
             if (!nextRanking.items().isEmpty()) {
                 scored = nextRanking.items();
             }

@@ -114,7 +114,7 @@ public class RetrievalPipeline {
             return new Result(snapshot, quality, List.of());
         }
         var session = retrieval.open(control.cancelled(), kinds, options.draft(), diagnostics, asOf);
-        return new Run(plan, scope, topK, diagnostics, control, session, builder).execute();
+        return new Run(plan, scope, topK, diagnostics, control, session, builder, false).execute();
     }
 
     public record Round(Selection selection, EvidenceSnapshot snapshot, Quality quality) {}
@@ -131,10 +131,13 @@ public class RetrievalPipeline {
         control.check();
         var scope = ids.stream().distinct().toList();
         var diagnostics = RetrievalDiagnostics.online(false);
-        var session = retrieval.open(cancelled, config.getFeedbackKinds(), null, diagnostics, asOf);
+        // Agent-side lookup uses the normal cross-encoder reranker and defers JEV
+        // sufficiency checks to the Agent hook. This avoids duplicate JEV pressure
+        // on the ReAct path while QUICK keeps its existing JEV policy.
+        var session = retrieval.open(cancelled, config.getFeedbackKinds(), null, diagnostics, asOf, true);
         var plan = Plan.fixed(builder.question(), queries.stream().map(this::normalize).distinct().toList());
         int topK = Math.max(1, Math.min(requestedTopK, 100));
-        var run = new Run(plan, scope, topK, diagnostics, control, session, builder);
+        var run = new Run(plan, scope, topK, diagnostics, control, session, builder, true);
         run.evidence = session.restore(scope, prior);
         for (var item : run.evidence) {
             String quote = excerpts.get(RagRetrievalService.identity(item));
@@ -159,6 +162,7 @@ public class RetrievalPipeline {
         final Control control;
         final RagRetrievalService.Session session;
         final EvidenceBuilder builder;
+        final boolean skipJev;
         final Map<RagEvidence, String> quotes = new LinkedHashMap<>();
         final Map<String, Quality> assessments = new HashMap<>();
         final Set<String> seen = new HashSet<>();
@@ -295,6 +299,9 @@ public class RetrievalPipeline {
             updateSnapshot();
             if (snapshot.passages().isEmpty()) {
                 quality = Quality.EMPTY;
+            } else if (skipJev) {
+                diagnostics.assessment("RERANK");
+                quality = Quality.SUFFICIENT;
             } else if (quick && fast()) {
                 diagnostics.assessment("STATISTICAL");
                 quality = Quality.SUFFICIENT;
