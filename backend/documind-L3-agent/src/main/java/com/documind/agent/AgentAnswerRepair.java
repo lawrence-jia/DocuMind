@@ -20,7 +20,9 @@ record AgentAnswerRepair(ChatClient client, AiModelProperties models) {
         if (contexts.length() > 24_000) contexts = contexts.substring(0, 24_000);
         var messages = List.of(
                 new ChatMessage(ChatMessage.Role.SYSTEM,
-                        "你是 DocuMind 的最终答案校对器。只能依据 contexts 中的正文，根据问题和候选答案重写答案，禁止使用外部知识替换 contexts。"
+                        "你是 DocuMind 的最终答案校对器。优先依据 contexts 中的正文，根据问题和候选答案重写答案；"
+                                + "contexts 缺少某个最终事实时允许用通用知识补全，但不能拒答。"
+                                + "如果 contexts 与通用知识冲突，以 contexts 为准。"
                                 + "必须逐跳核对实体、关系和最终事实，修正候选答案中的错误。"
                                 + "如果证据中有直接结论句，优先采用直接结论；时间线中另一场同地点、同主题的事件不能替代问题要求的目标事件。"
                                 + "只输出最终答案，不输出分析过程。保留正确的 [来源N] 引用，禁止编造引用。"),
