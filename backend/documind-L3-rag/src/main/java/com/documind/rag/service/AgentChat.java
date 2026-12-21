@@ -17,8 +17,16 @@ public interface AgentChat {
 
     record JevDecision(String route, int passages, long elapsedMs) {}
 
+    /** Intake includes the first retrieval. No question, draft or source text enters these timings. */
+    record DecisionTiming(String stage, int step, String verdict, String fallback, long elapsedMs) {}
+
     record Reply(String answer, List<RagCitation> sources, String snapshotId,
-                 String runId, List<String> tools, JevDecision jev) {}
+                 String runId, List<String> tools, JevDecision jev, List<DecisionTiming> decisions) {
+        public Reply(String answer, List<RagCitation> sources, String snapshotId,
+                     String runId, List<String> tools, JevDecision jev) {
+            this(answer, sources, snapshotId, runId, tools, jev, List.of());
+        }
+    }
 
     interface Call {
         Reply execute(Consumer<String> progress);

@@ -66,13 +66,14 @@ def validate(grade, case):
     return {k: grade[k] for k in ("correct", "support", "mode", "bad_citation", "ids", "reason")}
 
 
-def judge(case, retry=False):
+def judge(case, retry=False, *, attempts=3):
+    require(1 <= attempts <= 3, "Invalid judge attempt limit")
     data = payload(case, retry)
     limit = data["max_tokens"]
     body = json.dumps(data, ensure_ascii=False).encode()
     req = urllib.request.Request(URL, data=body, headers={"Content-Type": "application/json"})
     faults = []
-    for attempt in range(3):
+    for attempt in range(attempts):
         start = time.monotonic()
         try:
             with urllib.request.urlopen(req, timeout=180) as resp:
@@ -103,7 +104,7 @@ def judge(case, retry=False):
                 break
         except (OSError, ValueError, TypeError, KeyError, IndexError, AttributeError) as exc:
             faults.append(str(exc)[:120] if type(exc) is ValueError else type(exc).__name__)
-        if attempt < 2:
+        if attempt + 1 < attempts:
             time.sleep(2 ** (attempt + 1) * (5 if faults[-1] == "http-429" else 1))
     return {"errors": faults}
 

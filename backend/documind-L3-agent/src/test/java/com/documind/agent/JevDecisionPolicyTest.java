@@ -43,6 +43,72 @@ class JevDecisionPolicyTest {
     }
 
     @Test
+    void aStrongMisreadingCanCorrectAnOtherwisePermittedDraftButCannotHideMissingEvidence() {
+        var scores = reviewPayload(.96, .92, .12, .03, .98);
+        var signal = scores.putObject("misread").put("type", "noul").put("noul", .96);
+        var verdict = decideAnswerReview(false, true, List.of(), scores, 1, true, true);
+        assertEquals(VerifyVerdict.NEEDS_REPAIR, verdict.verdict());
+        assertTrue(verdict.failedChecks().contains("misread=0.96"));
+        assertEquals(FallbackReason.MISREAD, verdict.fallback());
+        var withoutAnswerCheck = scores.deepCopy();
+        withoutAnswerCheck.remove("kb_has_answer");
+        assertEquals(VerifyVerdict.PERMIT,
+                decideAnswerReview(false, true, List.of(), withoutAnswerCheck, 1, true, true).verdict());
+        scores.withObject("/missing_evidence").put("noul", .61);
+        assertEquals(VerifyVerdict.NEEDS_REPAIR,
+                decideAnswerReview(false, true, List.of(), scores, 0, true, true, true).verdict());
+        scores.withObject("/missing_evidence").put("noul", .9);
+        assertEquals(VerifyVerdict.NEEDS_RESEARCH,
+                decideAnswerReview(false, true, List.of(), scores, 1, true, true).verdict());
+        scores.withObject("/missing_evidence").put("noul", .1);
+        scores.withObject("/kb_has_answer").put("noul", .39);
+        assertEquals(VerifyVerdict.PERMIT, decideAnswerReview(false, true, List.of(), scores, 1, true, true).verdict());
+        scores.withObject("/kb_has_answer").put("noul", .99);
+        signal.put("noul", .70);
+        assertEquals(VerifyVerdict.PERMIT, decideAnswerReview(false, true, List.of(), scores, 1, true, true).verdict());
+        signal.put("noul", 1.01);
+        assertEquals(VerifyVerdict.INVALID, decideAnswerReview(false, true, List.of(), scores, 1, true, true).verdict());
+    }
+
+    @Test
+    void repairsAddressTheSpecificFailedChecksWithoutInventingAResearchGap() {
+        var scores = reviewPayload(.93, .28, .10, .80, .83);
+        var verdict = decideAnswerReview(false, true, List.of(), scores, 1, true, true);
+        assertEquals(VerifyVerdict.NEEDS_REPAIR, verdict.verdict());
+        assertTrue(verdict.directive().contains("关系方向"));
+        assertTrue(verdict.directive().contains("逐句核对引用"));
+        assertFalse(verdict.directive().contains("遗漏条件"));
+    }
+
+    @Test
+    void onlyStrongAgreementCanStopAPendingSearch() {
+        var r = intakePayload(ACTION_ANSWER_NOW, .95, .95, .03, .01, .01, .95, .94, .91, .92);
+        r.putObject("useful").put("type", "noul").put("noul", .10);
+        r.putObject("progress").put("type", "noul").put("noul", .90);
+        assertEquals(NextSearch.ANSWER, decideNextSearch(r, false).action());
+        r.withObject("/useful").put("noul", .65);
+        assertEquals(NextSearch.CONTINUE, decideNextSearch(r, true).action());
+        r.withObject("/useful").put("noul", .10);
+        r.withObject("/coverage").put("noul", .30);
+        assertEquals(NextSearch.CONTINUE, decideNextSearch(r, true).action());
+        r.withObject("/progress").put("noul", .10);
+        assertEquals(NextSearch.CONTINUE, decideNextSearch(r, false).action());
+        assertEquals(NextSearch.REPORT_GAPS, decideNextSearch(r, true).action());
+        r.withObject("/progress").put("noul", -1);
+        assertEquals(NextSearch.CONTINUE, decideNextSearch(r, true).action());
+        r.remove("progress");
+        assertEquals(FallbackReason.INVALID_RESPONSE, decideNextSearch(r, true).fallback());
+    }
+
+    @Test
+    void exhaustedSearchNeverGrantsPermissionToMakeUnsupportedClaims() {
+        var result = decideAnswerReview(false, true, List.of(), reviewPayload(.5,.10,.95,.1,.1),
+                9, false, true);
+        assertEquals(VerifyVerdict.NEEDS_REPAIR, result.verdict());
+        assertTrue(result.directive().contains("不再检索"));
+    }
+
+    @Test
     void intakePermitsAnswerCandidateOnlyWhenDualSignalPassesAllGates() {
         var pass = intakePayload(ACTION_ANSWER_NOW, 0.92, 0.90, 0.05, 0.03, 0.02, 0.91, 0.88, 0.95, 0.90);
         var verdict = JevDecisionPolicy.decideIntake(pass);
@@ -132,6 +198,13 @@ class JevDecisionPolicyTest {
                         + "Specifically, customers must provision a KMS key ARN during onboarding and grant encrypt/decrypt permissions "
                         + "to the hosted runtime role [来源3]. Additional regional exceptions for future GovCloud expansions are "
                         + "not mentioned in the provided excerpts."));
+    }
+
+    @Test
+    void incompleteDraftWithAvailableEvidenceNeedsRepairWithoutMoreSearch() {
+        var incomplete = reviewPayload(.50, .92, .15, .03, .92);
+        assertEquals(VerifyVerdict.NEEDS_REPAIR, JevDecisionPolicy.decideAnswerReview(
+                false, true, List.of(), incomplete, 1, true, true, true).verdict());
     }
 
     @Test

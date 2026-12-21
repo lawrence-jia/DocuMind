@@ -749,6 +749,7 @@ public class RagChatService {
             detail.put("runs", List.of(reply.runId()));
             detail.put("tools", reply.tools());
             if (reply.jev() != null) detail.put("jev", reply.jev());
+            if (!reply.decisions().isEmpty()) detail.put("jevDecisions", reply.decisions());
             detail.put("snapshotId", reply.snapshotId());
             detail.put("citationCount", sources.size());
             if (properties.isRetrievalDiagnosticsEnabled()) detail.put("sent", sources);

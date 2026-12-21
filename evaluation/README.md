@@ -2,11 +2,46 @@
 
 **固定 200 道题，共用一个包含 24,265 条原始语料的知识库。** 同一问题在不同版本上面对相同的干扰文档。目标是验证混合检索、证据选择和动态补查的收益，并定位退化发生在哪个阶段。
 
-DM200 使用 `BAAI/bge-m3` 生成 1,024 维向量，Jev 1.16 通过 SystemOne 进行证据判定，常规重排使用 `BAAI/bge-reranker-v2-m3`，规划与回答使用 DeepSeek V4.1 Flash。
+V7 的向量和普通重排模型分别是 `BAAI/bge-m3` 与 `BAAI/bge-reranker-v2-m3`。智能推理在首轮取证、继续检索和回答校验时按需调用 JEV。JEV 和 Keel 问答均通过本机 WorkBuddyAI 调用 `workbuddy-ai/deepseek-v4.1-flash`。
 
-## 当前保留的四组全量测评结果
+## 限额小样本
 
-`evaluation/results/dm200/` 仅保留 DocuMind 两种模式与 WeKnora 两种模式的全量 200 题测评结果，均使用 DeepSeek V4.1 Flash 统一判分。检索和回答指标取 180 道有标准证据的题，其中 80 道为企业题。
+日常调优先运行 `python3 -B -m unittest discover -s evaluation`。这个命令不调用模型。需要真实抽测时用 [probe_agent.py](probe_agent.py)，必须明确给出题号和独立的结果目录。例如下面的命令会消耗 **4 道问答及其判分** 的额度。每道智能推理可能包含多次生成和 JEV 调用。
+
+```bash
+python3 evaluation/probe_agent.py --out evaluation/results/dm200/my_probe --qids 14 77 142 176
+```
+
+每批 1–4 题并发，同一目录累计最多 8 题。调用前写入 `reservations.jsonl`，失败或中断也保留名额。每题单独会话，只发起一次问答，成功后最多判一次。判分晚于当批全部问答，与历史 V7 一样只向裁判呈现实际返回的证据。请保留失败记录，不将缺失评分计作通过。原始问答、追踪、证据命中和判分分别保存在 `predictions.jsonl`、`traces.jsonl`、`retrieval.jsonl`、`grades.jsonl`。不要用按退化题选出的小样本估算全量准确率。
+
+## V7 智能推理测评（封盘版）
+
+最终封盘的干净版 V7 移除了面向错题的正则启发式规则，保留通用重排预算保护、多跳去重前置、三边界 JEV 调度与原文锚定纠偏，并配合新版 Keel（`accepted` 排队可取消与流式尾帧兼容）以 4 并发完成测评：
+
+- **独立全量 200 题基座（`v7_clean_c4`）**：180 道可回答题有据正确 141/180（78.33%），20 道无答案题 0/20 无依据断言，成功请求平均耗时 13.89 秒、P50 11.23 秒、P95 36.25 秒，全流程仅 2 次重排回退。
+- **4 项通用修复后定向覆盖 24 题合并（`v7_clean_merged_t24`）**：针对全量基座中 WeKnora 智能推理胜出的 24 道题进行 4 并发定向复测（挽回 14/24，首轮 JEV 解析失效与超时归零，全部证据覆盖率 46.5% → 70.5%，均值 17.54s → 12.67s）并完全覆盖合并后，200 题总指标为：
+  - **有据正确**：**155/180（86.11%）**（多证据 78/100 = 78.00%，企业题 74/80 = 92.50%）
+  - **证据充分率**：**166/180（92.22%）**，**Recall@5**：**82.50%**，**前五完整命中**：**68.89%**，**全部证据覆盖**：**90.42%**
+  - **无答案题无依据断言**：**0/20**（对照 WeKnora 智能推理 7/20）
+  - **耗时（成功请求，4 并发）**：平均 **13.30s**（含重试 14.47s），P50 **10.00s**，P95 **34.88s**（对照 WeKnora 智能推理归档 30.88s / 15.61s / 108.41s，历史估计并发 2）
+
+原始材料与汇总报告（`results/dm200/v7_clean_c4/report.md`、`results/dm200/v7_clean_fix_t24/report.md`、`results/dm200/v7_clean_merged_t24/report.md`）由 Git 忽略，保留在测评机器上。
+
+使用以下命令可在新的目录独立测评。运行前核对 Keel 的实际模型和网关，保持服务端配置和知识库版本固定。运行环境需要 Python、`requests`、本机 DocuMind 和已完成入库的 DM200。每题一个独立会话，先采集回答，再冻结输入，最后打乱顺序判分。已有的成功题请保留原始响应与链路。
+
+```sh
+out=evaluation/results/dm200/new_v7_run/documind
+python3 evaluation/run_dm200.py --out "$out" --mode AGENT --concurrency 4 --request-timeout 300
+python3 evaluation/report_agent_run.py freeze --out "$out" --server-timings
+python3 evaluation/judge_dm200.py --out "$out/judged" --workers 4
+python3 evaluation/report_agent_run.py report --out "$out"
+```
+
+`--server-timings` 让逐题表统一使用服务端计时。省略时需要 200 份完整客户端耗时。汇总分别统计各自有效样本的均值、最近秩 P50 和 P95，保留首轮及计入失败重试的耗时。只补未成功提交的题时，核对失败题号后向采集命令追加 `--qids` 和 `--retry-failed`。裁判格式失败时，判分命令追加 `--retry-failed`，不重新调用问答模型。
+
+## 四组历史全量测评
+
+以下结果保留原来的归档口径。V6 智能推理复用了 166 题 V5 记录，另有 34 题重新测评。检索和有据正确率使用 180 道有标准证据的题，20 道无答案题另计。
 
 | 系统与模式 | 结果目录 | Recall@5 | 前五完整命中 | 全部证据覆盖 | 有据正确 | 企业题有据正确 |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |

@@ -51,11 +51,16 @@ record AgentEvidence(RagRetrievalService retrieval, RetrievalPipeline pipeline,
     static final int AGENT_BYTE_BUDGET = 600_000;
     static final int MAX_RESEARCH_STEPS = 9;
 
-    private static final ExecutorService BATCH_EXECUTOR = Executors.newCachedThreadPool(r -> {
-        Thread t = new Thread(r, "agent-search-batch");
-        t.setDaemon(true);
-        return t;
-    });
+    private static final long BATCH_TIMEOUT_MS = 35_000;
+    private static final ThreadPoolExecutor BATCH_EXECUTOR = new ThreadPoolExecutor(
+            12, 12, 30, TimeUnit.SECONDS, new ArrayBlockingQueue<>(24), runnable -> {
+                Thread t = new Thread(runnable, "agent-search-batch");
+                t.setDaemon(true);
+                return t;
+            });
+    static {
+        BATCH_EXECUTOR.allowCoreThreadTimeOut(true);
+    }
 
     String execute(AgentTask task, String name, JsonNode args) {
         task.tools.add(name);
@@ -90,59 +95,67 @@ record AgentEvidence(RagRetrievalService retrieval, RetrievalPipeline pipeline,
 
     private String searchBatch(AgentTask task, JsonNode args) {
         if (isSearchBudgetExceeded(task)) {
-            return notAdmitted("检索轮次已达上限或连续无新增证据，请立即基于已获取的 [来源1.." + task.selection.hits().size() + "] 给出最终答案。");
+            return notAdmitted("已达检索或证据上限，请根据已有依据作答并说明缺口。");
         }
         JsonNode values = args.path("queries");
-        var queries = values.isTextual()
+        var raw = values.isTextual()
                 ? Arrays.stream(values.asText().split("\\R"))
                 .map(String::strip).filter(q -> !q.isBlank()).distinct().limit(5).toList()
                 : values.isArray() ? java.util.stream.StreamSupport.stream(values.spliterator(), false)
                 .map(JsonNode::asText).map(String::strip).filter(q -> !q.isBlank()).distinct().limit(5).toList()
                 : List.<String>of();
-        if (queries.isEmpty() || queries.size() > 4) return "queries 必须包含 1 至 4 个检索问题";
+        if (raw.isEmpty() || raw.size() > 4) return "queries 必须包含 1 至 4 个检索问题";
         String mode = normalizeMode(args.path("mode").asText("hybrid"));
         if (mode == null) return "mode 仅支持 hybrid、semantic 或 keyword";
+        var distinct = new LinkedHashMap<String, String>();
+        for (String q : raw) {
+            if (q.codePointCount(0, q.length()) > 2000) return "请提供简短检索词";
+            boolean literal = "keyword".equals(mode);
+            if (literal && (q.lines().count() != 1 || q.length() > 256)) return "keyword 仅接受一条简短原文术语";
+            String key = literal ? q : q.replaceAll("\\s+", " ").toLowerCase(Locale.ROOT);
+            distinct.putIfAbsent(key, q);
+        }
+        var queries = List.copyOf(distinct.values());
         int limit = clampLimit(args.path("limit").asInt(DEFAULT_FOLLOWUP_LIMIT));
 
-        // Execute independent sub-queries in parallel (WeKnora errgroup pattern), then admit deterministically.
-        var rpcContext = Context.current();
-        var futures = new ArrayList<CompletableFuture<QueryFetch>>(queries.size());
-        for (String q : queries) {
-            futures.add(CompletableFuture.supplyAsync(() -> {
-                Context prev = rpcContext.attach();
-                try {
-                    return fetchSingleQuery(task, q, mode, limit);
-                } finally {
-                    rpcContext.detach(prev);
-                }
-            }, BATCH_EXECUTOR));
+        // One wall-clock budget for all lookups. Copy the RPC cancellation context into every worker.
+        var rpc = Context.current();
+        long timeoutMs = Math.min(BATCH_TIMEOUT_MS, task.turn.deadline() - System.currentTimeMillis());
+        if (rpc.getDeadline() != null) timeoutMs = Math.min(timeoutMs, rpc.getDeadline().timeRemaining(TimeUnit.MILLISECONDS));
+        if (timeoutMs <= 0) throw new CancellationException("批量检索已超时");
+        List<Callable<QueryFetch>> jobs = queries.stream()
+                .<Callable<QueryFetch>>map(q -> rpc.wrap(() -> fetchSingleQuery(task, q, mode, limit))).toList();
+        List<Future<QueryFetch>> results;
+        try {
+            results = BATCH_EXECUTOR.invokeAll(jobs, timeoutMs, TimeUnit.MILLISECONDS);
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw new CancellationException("批量检索被中断");
+        } catch (RejectedExecutionException busy) {
+            return notAdmitted("批量检索繁忙，请优先利用已有证据或仅查一个关键缺口。");
         }
-
+        if (cancelled(task).getAsBoolean()) throw new CancellationException("批量检索已取消");
         var fetchedList = new ArrayList<QueryFetch>(queries.size());
         var summaries = new ArrayList<String>();
         boolean executedAny = false;
         int perQueryCap = queries.size() >= 3 ? BATCH_WIDE_PER_QUERY_ADMIT : BATCH_PER_QUERY_ADMIT;
         int effectivePerQuery = Math.min(limit, perQueryCap);
-
-        for (int i = 0; i < queries.size(); i++) {
-            String q = queries.get(i);
+        for (int i = 0; i < results.size(); i++) {
+            var future = results.get(i);
             QueryFetch fetched;
             try {
-                fetched = futures.get(i).get(35, TimeUnit.SECONDS);
+                fetched = future.isCancelled() ? QueryFetch.error("检索超时") : future.get();
             } catch (InterruptedException interrupted) {
                 Thread.currentThread().interrupt();
                 throw new CancellationException("批量检索被中断");
             } catch (ExecutionException ex) {
                 if (ex.getCause() instanceof CancellationException c) throw c;
                 fetched = QueryFetch.error("检索暂不可用");
-            } catch (TimeoutException timeout) {
-                futures.get(i).cancel(true);
-                fetched = QueryFetch.error("检索超时");
             }
             fetchedList.add(fetched);
             if (fetched.message() == null) {
                 executedAny = true;
-                recordQueryAttempt(task, q, fetched.effectiveMode(), false);
+                recordQueryAttempt(task, queries.get(i), fetched.effectiveMode(), false);
             }
         }
 
@@ -174,13 +187,16 @@ record AgentEvidence(RagRetrievalService retrieval, RetrievalPipeline pipeline,
             if (fetched.message() != null) {
                 summaries.add(queries.get(i) + " -> " + fetched.message());
             } else {
-                summaries.add(queries.get(i) + " -> 新增 " + addedPerQuery[i] + " 条");
+                // The same passage can connect two branches. Point to the stable ledger IDs, never duplicate the body.
+                String refs = locateExisting(task, fetched.hits()).stream().limit(effectivePerQuery)
+                        .map(hit -> "[来源" + hit.index() + "]").collect(java.util.stream.Collectors.joining());
+                summaries.add(queries.get(i) + " -> 新增 " + addedPerQuery[i] + " 条 " + refs);
             }
         }
         if (executedAny) task.searchRounds++;
-
-        if (newlyAdded.isEmpty()) task.noProgressRounds++;
-        else task.noProgressRounds = 0;
+        // An unavailable backend or a duplicate request is not evidence that the KB has no answer.
+        if (!newlyAdded.isEmpty()) task.noProgressRounds = 0;
+        else if (executedAny && fetchedList.stream().allMatch(f -> f.message() == null)) task.noProgressRounds++;
 
         String notice = String.join("；", summaries);
         if (newlyAdded.isEmpty() && isLedgerFull(task)) {
@@ -193,7 +209,7 @@ record AgentEvidence(RagRetrievalService retrieval, RetrievalPipeline pipeline,
 
     private String search(AgentTask task, String query, String rawMode, int requestedLimit) {
         if (isSearchBudgetExceeded(task)) {
-            return notAdmitted("检索轮次已达上限或连续无新增证据，请立即基于已获取的 [来源1.." + task.selection.hits().size() + "] 给出最终答案。");
+            return notAdmitted("已达检索或证据上限，请根据已有依据作答并说明缺口。");
         }
         String mode = normalizeMode(rawMode);
         if (mode == null) return "mode 仅支持 hybrid、semantic 或 keyword";
@@ -273,7 +289,8 @@ record AgentEvidence(RagRetrievalService retrieval, RetrievalPipeline pipeline,
 
     /** Execute fresh per-query lookup (no eviction of earlier hops, no gapContext cross-encoder pollution). */
     private List<Vector> freshVectors(AgentTask task, List<String> queries, int limit, boolean semanticOnly) {
-        var fresh = pipeline.searchFresh(task.turn.kbIds(), queries, task.asOf, cancelled(task), limit, semanticOnly);
+        var fresh = pipeline.searchFresh(task.turn.kbIds(), queries, task.asOf, cancelled(task), limit, semanticOnly,
+                task.selection.hits());
         return fresh != null && fresh.isPresent() ? fresh.get() : null;
     }
 
@@ -419,9 +436,12 @@ record AgentEvidence(RagRetrievalService retrieval, RetrievalPipeline pipeline,
         if (candidates == null || candidates.isEmpty()) return List.of();
         var list = new ArrayList<>(task.selection.hits());
         var existingIds = new HashSet<String>(list.size() * 2);
+        // A restored selection may predate the signature set. Otherwise every admitted hit already
+        // has its signature, including during the inner round-robin loop of search_batch.
+        boolean seedSignatures = task.contentSignatures.size() < list.size();
         for (Vector existing : list) {
             existingIds.add(identity(existing));
-            task.contentSignatures.add(contentSignature(existing.content()));
+            if (seedSignatures) task.contentSignatures.add(contentSignature(existing.content()));
         }
         var scores = new LinkedHashMap<>(task.selection.scores());
         var bridges = new ArrayList<>(task.selection.bridges());
@@ -431,9 +451,8 @@ record AgentEvidence(RagRetrievalService retrieval, RetrievalPipeline pipeline,
             if (list.size() >= MAX_LEDGER_PASSAGES || admitted.size() >= maxAdd) break;
             if (candidate == null || candidate.content() == null || candidate.content().isBlank()) continue;
             String id = identity(candidate);
-            String sig = contentSignature(candidate.content());
             if (!existingIds.add(id)) continue;
-            if (!task.contentSignatures.add(sig)) continue;
+            if (!task.contentSignatures.add(contentSignature(candidate.content()))) continue;
             list.add(candidate);
             int assignedIndex = list.size();
             double sc = candidate.hit().score() != null ? candidate.hit().score() : 0.0;
@@ -479,7 +498,7 @@ record AgentEvidence(RagRetrievalService retrieval, RetrievalPipeline pipeline,
             out.append("<notice>").append(escapeXml(notice)).append("</notice>\n");
         }
         if (emptyAdded && entries.isEmpty()) {
-            out.append("<hint>未新增原文片段。请换用更具体的实体/专名、切换 keyword 或 semantic 模式，或用 read(source=N, context=2) 扩展已有相关来源的相邻段落。</hint>\n");
+            out.append("<hint>未新增原文。仅在有明确新线索时再查，已核实的部分可直接作答，缺少依据时简述缺口。</hint>\n");
         }
         int budget = MAX_TOOL_OUTPUT_CHARS;
         int perItemCap = entries.isEmpty() ? MAX_PER_PASSAGE_TOOL_CHARS
@@ -589,8 +608,13 @@ record AgentEvidence(RagRetrievalService retrieval, RetrievalPipeline pipeline,
         var result = new LinkedHashSet<String>();
         var matcher = QUOTED.matcher(text);
         while (matcher.find() && result.size() < 3) result.add(matcher.group(1).strip());
+        var terms = new LinkedHashSet<String>();
         matcher = IDENTIFIER.matcher(text);
-        while (matcher.find() && result.size() < 3) result.add(matcher.group());
+        while (matcher.find()) terms.add(matcher.group());
+        for (String term : AgentSources.extractDistinctTerms(String.join(" ", terms))) {
+            if (result.size() >= 3) break;
+            result.add(term);
+        }
         return result.stream().filter(item -> item.length() >= 2 && item.length() <= 256).toList();
     }
 
@@ -645,7 +669,7 @@ record AgentEvidence(RagRetrievalService retrieval, RetrievalPipeline pipeline,
     }
 
     private static boolean isSearchBudgetExceeded(AgentTask task) {
-        return task.searchRounds >= MAX_RESEARCH_STEPS || task.noProgressRounds >= 3;
+        return isLedgerFull(task) || task.searchRounds >= MAX_RESEARCH_STEPS || task.noProgressRounds >= 3;
     }
 
     private static String notAdmitted(String reason) {
@@ -684,7 +708,7 @@ record AgentEvidence(RagRetrievalService retrieval, RetrievalPipeline pipeline,
         return escapeXml(s).replace("\"", "&quot;").replace("'", "&apos;");
     }
 
-    private static String escapeXml(String s) {
+    static String escapeXml(String s) {
         if (s == null) return "";
         return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;");
     }

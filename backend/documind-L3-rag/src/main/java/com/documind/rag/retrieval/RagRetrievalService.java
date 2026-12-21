@@ -6,6 +6,8 @@ import com.documind.kb.service.KnowledgeVectorSearchService;
 import com.documind.kb.service.RetrievalPatchService;
 import com.documind.kb.service.RetrievalPatchService.Kind;
 import com.documind.rag.config.RagChatProperties;
+import com.documind.rag.prompt.EvidenceBuilder;
+import com.documind.rag.prompt.QueryFocus;
 import com.documind.rag.service.QueryTermNormalizer;
 import com.documind.repository.embedding.EmbeddingService;
 import com.documind.repository.rerank.ConfiguredReranker;
@@ -17,6 +19,7 @@ import org.springframework.stereotype.Service;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -41,6 +44,9 @@ public class RagRetrievalService {
     private static final double RERANK_DEGRADE_FLOOR = 0.30;
     private static final double RERANK_DEGRADE_FACTOR = 0.70;
     private static final double SYNONYM_EXPANSION_WEIGHT = 0.60;
+    private static final int AGENT_RERANK_DOCS = 36;
+    private static final int AGENT_RERANK_CHARS = 108_000;
+    private static final long AGENT_RERANK_NANOS = java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(5000);
 
     private final KnowledgeBaseCatalog catalog;
     private final EmbeddingService embeddings;
@@ -331,6 +337,10 @@ public class RagRetrievalService {
         }
 
         String combinedQuery = String.join("\n", questions);
+        // Only searchFresh uses this path. Preserve the leading RRF hits, then reserve space for
+        // identifiers and entity phrases that the vector channel may have ranked much lower.
+        var local = skipJev ? lexicalFallback(combinedQuery, pool) : pool;
+        var remote = skipJev ? agentCandidates(combinedQuery, pool, local, resultLimit) : pool;
         List<ConfiguredReranker.Rank> order = List.of();
         boolean usedJev = false;
 
@@ -363,27 +373,36 @@ public class RagRetrievalService {
 
         if (!usedJev) {
             try {
-                order =
-                        limits.jev.call(() -> reranker.rank(combinedQuery,
-                                pool.stream().map(c -> rerankPassage(c.evidence())).toList()));
+                if (skipJev) {
+                    long deadline = System.nanoTime() + AGENT_RERANK_NANOS;
+                    var texts = remote.stream().map(c -> agentPassage(combinedQuery, c.evidence(), remote.size())).toList();
+                    order = limits.jev.call(() -> reranker.rankForAgent(combinedQuery, texts, deadline));
+                } else {
+                    order = limits.jev.call(() -> reranker.rank(combinedQuery,
+                            pool.stream().map(c -> rerankPassage(c.evidence())).toList()));
+                }
             } catch (CancellationException cancelledCall) { throw cancelledCall; }
             catch (RuntimeException error) {
-                log.warn("Rerank 未完成，使用 RRF 候选排序");
+                log.warn("Rerank 未完成，使用{}排序 ({})", skipJev ? "本地词项与 RRF" : "RRF",
+                        error.getClass().getSimpleName());
             }
         }
         checkCancelled(cancelled);
 
         if (order.isEmpty()) {
             int preCollapseCap = Math.min(pool.size(), Math.max(resultLimit * 4, 20));
-            return new Ranking(pool.subList(0, preCollapseCap), false);
+            return new Ranking(local.subList(0, preCollapseCap), false);
         }
 
         var valid =
                 order.stream()
-                        .filter(r -> r.index() >= 0 && r.index() < pool.size())
+                        .filter(r -> r.index() >= 0 && r.index() < remote.size())
                         .toList();
         // JEV 判别式打分呈强两极分布，不能套用常规 Cross-Encoder 的 0.20 硬阈值过滤，否则会误杀二跳桥接句甚至导致 0 召回。
-        var passing = usedJev ? valid : applyWeKnoraThreshold(valid);
+        var passing = usedJev ? valid : applyWeKnoraThreshold(valid, skipJev ? Math.min(resultLimit, 5) : 0);
+        if (skipJev && passing.size() < Math.min(3, resultLimit)) {
+            passing = retainExactBridge(combinedQuery, remote, valid, passing);
+        }
         if (passing.isEmpty()) {
             return new Ranking(List.of(), true, usedJev);
         }
@@ -393,7 +412,7 @@ public class RagRetrievalService {
         var seenIdx = new HashSet<Integer>();
         for (var row : passing) {
             if (!seenIdx.add(row.index())) continue;
-            var base = pool.get(row.index());
+            var base = remote.get(row.index());
             double finalScore =
                     usedJev || crossHop ? row.score() : compositeScore(row.score(), base.score());
             blended.add(new ScoredEvidence(base.evidence(), finalScore, row.score()));
@@ -418,6 +437,70 @@ public class RagRetrievalService {
         }
         int preCollapseCap = Math.min(blended.size(), Math.max(resultLimit * 4, 20));
         return new Ranking(blended.subList(0, preCollapseCap), true, usedJev);
+    }
+
+    /** Keep at most one exact entity hit that global relevance thresholding would discard on a sparse hop. */
+    private static List<ConfiguredReranker.Rank> retainExactBridge(
+            String query, List<ScoredEvidence> remote, List<ConfiguredReranker.Rank> ranked,
+            List<ConfiguredReranker.Rank> passing) {
+        var missing = QueryFocus.anchors(query);
+        if (missing.isEmpty()) return passing;
+        for (var row : passing) {
+            missing.removeAll(QueryFocus.anchors(remote.get(row.index()).evidence().content()));
+        }
+        if (missing.isEmpty()) return passing;
+        for (var row : ranked) {
+            if (passing.contains(row)) continue;
+            String body = remote.get(row.index()).evidence().content();
+            if (!Collections.disjoint(missing, QueryFocus.anchors(body))) {
+                var kept = new ArrayList<>(passing);
+                kept.add(row);
+                return kept;
+            }
+        }
+        return passing;
+    }
+
+    private static List<ScoredEvidence> lexicalFallback(String query, List<ScoredEvidence> pool) {
+        var focus = new QueryFocus(query);
+        return pool.stream().map(item -> {
+            double coverage = focus.coverage(item.evidence().content());
+            // Fused scores are normalized within this lookup. Local coverage is never a model score.
+            return new ScoredEvidence(item.evidence(), 0.70 * item.score() + 0.30 * coverage, 0);
+        }).sorted(Comparator.comparingDouble(ScoredEvidence::score).reversed()).toList();
+    }
+
+    private static List<ScoredEvidence> agentCandidates(String query, List<ScoredEvidence> pool,
+                                                         List<ScoredEvidence> local, int limit) {
+        int cap = Math.max(AGENT_RERANK_DOCS, limit);
+        if (pool.size() <= cap) return pool;
+        var selected = new LinkedHashMap<String, ScoredEvidence>();
+        for (var item : pool.subList(0, cap / 2)) selected.put(identity(item.evidence()), item);
+        // Reserve six of the remaining slots for names and conditions missing from the RRF head.
+        var leading = java.util.stream.IntStream.range(0, cap / 2).boxed().toList();
+        var bodies = pool.stream().map(item -> item.evidence().content()).toList();
+        for (int i : new QueryFocus(query).complementary(bodies, leading, 6)) {
+            var item = pool.get(i);
+            selected.putIfAbsent(identity(item.evidence()), item);
+        }
+        var originals = new HashMap<String, ScoredEvidence>();
+        for (var item : pool) originals.put(identity(item.evidence()), item);
+        for (var item : local) {
+            String key = identity(item.evidence());
+            selected.putIfAbsent(key, originals.get(key));
+            if (selected.size() == cap) break;
+        }
+        return List.copyOf(selected.values());
+    }
+
+    private String agentPassage(String query, RagEvidence evidence, int count) {
+        int configured = properties.getRerankMaxPassageChars();
+        int cap = Math.min(configured > 0 ? configured : 7500, AGENT_RERANK_CHARS / count);
+        String title = Objects.toString(evidence.docName(), "").strip();
+        String body = Objects.toString(evidence.content(), "").strip();
+        if (title.isBlank() || body.startsWith(title) || title.length() + 1 >= cap / 2)
+            return EvidenceBuilder.extractRelevantSnippet(query, body, cap);
+        return title + "\n" + EvidenceBuilder.extractRelevantSnippet(query, body, cap - title.length() - 1);
     }
 
     /** WeKnora ModelPassage + fitPassages: prepend document title and trim overly long passages. */
@@ -510,6 +593,16 @@ public class RagRetrievalService {
      */
     List<ConfiguredReranker.Rank> applyWeKnoraThreshold(
             List<ConfiguredReranker.Rank> scores) {
+        return applyWeKnoraThreshold(scores, 0);
+    }
+
+    /**
+     * When {@code cliffProtectCount > 0} (Agent multi-hop retrieval), keep up to that many passages
+     * that already cleared {@code rerankThreshold} before applying relative top-1 cliff pruning,
+     * so one strong hop-1 hit does not prune genuine hop-2/3 passages.
+     */
+    List<ConfiguredReranker.Rank> applyWeKnoraThreshold(
+            List<ConfiguredReranker.Rank> scores, int cliffProtectCount) {
         if (scores.isEmpty()) return List.of();
         double threshold = properties.getRerankThreshold();
         int minKeep = Math.max(1, properties.getRerankMinKeep());
@@ -549,7 +642,8 @@ public class RagRetrievalService {
             passing = toppedUp;
         }
         double cliffRatio = properties.getRerankCliffRatio();
-        if (cliffRatio <= 0.0 || passing.size() <= minKeep) {
+        int protectedSlots = Math.max(minKeep, cliffProtectCount);
+        if (cliffRatio <= 0.0 || passing.size() <= protectedSlots) {
             return passing;
         }
         var sorted =
@@ -560,7 +654,7 @@ public class RagRetrievalService {
         var kept = new ArrayList<ConfiguredReranker.Rank>(sorted.size());
         for (int i = 0; i < sorted.size(); i++) {
             var row = sorted.get(i);
-            if (i < minKeep || row.score() >= cliffFloor) {
+            if (i < protectedSlots || row.score() >= cliffFloor) {
                 kept.add(row);
             }
         }
@@ -657,7 +751,16 @@ public class RagRetrievalService {
         final Map<String, KnowledgeBaseCatalog.Scope> scopes = new LinkedHashMap<>();
         final Map<String, ScoredEvidence> scores = new LinkedHashMap<>();
         final Set<String> bridges = new LinkedHashSet<>();
+        private final Set<String> shownSlots = new HashSet<>();
         private List<RagEvidence> prior = List.of();
+
+        void excludeShown(List<RagEvidence.Vector> shown) {
+            for (var vector : shown) {
+                shownSlots.add(identity(vector));
+                var hit = vector.hit();
+                if (!isFeedback(hit)) hit.matchedChunkIds().forEach(id -> shownSlots.add(seedSlot(hit, id)));
+            }
+        }
 
         Session(BooleanSupplier cancelled, List<Kind> kinds, String draft,
                 RetrievalDiagnostics diagnostics, boolean skipJev, boolean semanticOnly, OffsetDateTime asOf) {
@@ -800,9 +903,14 @@ public class RagRetrievalService {
         if (!quick && gapContext == null) {
             fused = expandCandidatesBeforeRerank(scopes, questionList, fused, cancelled, asOf);
         }
+        if (!session.shownSlots.isEmpty()) {
+            // Do this before thresholding: the strong first hop would otherwise hide weaker bridge hits.
+            fused = fused.stream().filter(item -> !session.shownSlots.contains(identity(item.evidence()))).toList();
+        }
         var initialRanking = quick ? new Ranking(fused.stream().limit(resultLimit).toList(), false)
                 : scoreAndRank(rankQuestions, fused, priorScored, resultLimit, cancelled, !priorScored.isEmpty(), session.skipJev);
-        boolean skipInternalMultihop = quick || gapContext != null
+        // Agent hops are issued by Keel with a focused subquery and their own tool budget.
+        boolean skipInternalMultihop = quick || session.skipJev || gapContext != null
                 || shouldSkipMultihop(questionList, initialRanking);
         var scored =
                 skipInternalMultihop

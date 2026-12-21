@@ -37,22 +37,19 @@ java -jar documind-L4-app/target/documind-L4-app-0.0.1-SNAPSHOT.jar \
 
 ### 可选的 Jev 首轮路由
 
-已有原生 `rag.jev` 配置时可直接使用。部署配置也会读取本机 `~/.config/documind/jev.properties`。例如以下配置通过环境变量提供服务地址和密钥。使用服务实际返回的模型名，密钥只放在本机。
-
-```properties
-rag.jev.enabled=true
-rag.jev.protocol=systemone
-rag.jev.url=${JEV_URL}
-rag.jev.api-key=${JEV_API_KEY}
-rag.jev.model=jev-1.16
-rag.jev.agent-routing-enabled=true
-```
-
-首轮及过程 JEV 审查默认随原生 `systemone` 协议启用，也可显式配置 `rag.jev.protocol=openai-chat` 使用结构化 JSON 兼容适配器（`systemone` 失败时绝不静默降级至 `openai-chat`）。所有概率校验、阈值、有界预算与 fail-closed 回退均由确定性策略模块 [JevDecisionPolicy](../../backend/documind-L3-agent/src/main/java/com/documind/agent/JevDecisionPolicy.java) 持有，不决定跳过 Keel 的 ReAct 循环。可在「系统诊断 → JEV 证据判定 → 智能推理JEV决策路由」单独关闭，按[运行配置流程](../../deploy/README.md)应用，也可设置 `rag.jev.agent-routing-enabled=false`。详见[判断条件和对照结果](07-jev-agent.md)。
+V7 使用本机 WorkBuddyAI 的 `workbuddy-ai/deepseek-v4.1-flash`。DocuMind 的 [application.yml](../../deploy/application.yml) 使用 `rag.jev.protocol=openai-chat` 和 `CHAT_API_KEY`，不自动导入用户目录的原生 JEV 配置。使用 `rag.jev.agent-routing-enabled=false` 可关闭智能推理的 JEV 路由。判定时机和阈值见[判断条件](07-jev-agent.md)。
 
 ### 智能推理的作答模型
 
-智能推理只使用 Keel 配置的默认模型。Keel 的单一 ReAct 循环保留助手工具调用、工具结果、历史、记忆和当前证据，模型在同一条轨迹中决定继续检索或直接作答。DocuMind 不再另起 ChatClient，也不在最后一次推理时过滤工具消息。Jev 只提供首轮和最终答案的证据审查信号，循环是否继续由模型与证据 Hook 共同决定。
+Keel 进程独立读取以下环境变量，`KEEL_MODEL_KEY` 通过本机私有配置提供。请让服务使用同一个 WorkBuddyAI 网关。
+
+```properties
+KEEL_MODEL_URL=http://127.0.0.1:3425/v1/chat/completions
+KEEL_MODEL=workbuddy-ai/deepseek-v4.1-flash
+KEEL_REASONING_EFFORT=none
+```
+
+Keel 在一条 ReAct 轨迹中使用工具、历史、记忆和证据。JEV 只给出结构化判断，工具授权、来源范围和引用检查由宿主执行。
 
 ### 输入、输出与超时
 
@@ -81,7 +78,8 @@ rag.jev.agent-routing-enabled=true
 ### 共享检索，独立决策
 
 - 快速问答调用 [RetrievalPipeline.search](../../backend/documind-L3-rag/src/main/java/com/documind/rag/retrieval/RetrievalPipeline.java)。原有的快速召回、扩召回、`MinimalAgent` 规划和生成流程保持独立。
-- 智能推理通过同一组件的 `lookup` 先执行一次完整首轮检索，Jev 直接查看该快照。后续只搜缺失线索，重排时带上原问题和已核实证据。补查会排除重复候选、保留关键中间证据并优先展示新命中。下一步由 Keel 决定。
+- 智能推理首轮使用 `searchFresh` 检索，JEV 查看该快照。后续各跳用原文中的实体名和待核实关系单独重排，已展示过的片段在重排前排除，区分知识库和发布版本。批量检索按子问题轮流接纳片段，列出各自命中的来源编号。已确认的中间证据保留在同一份来源列表中。
+- 每次智能推理检索默认从前 40 个融合结果中保留前 18 个，另选最多 6 个候选，优先补足未覆盖的专名和条件，其余位置按 70% 归一化 RRF 分数和 30% 查询词覆盖率补足 36 个。远程重排的输入正文和标题合计最多 108,000 个字符；已通过重排阈值的多跳候选最多保护 5 条免受相对悬崖裁剪误杀。排队、请求与退避共用 5 秒预算，遇到 429 直接采用本地排序，冷却期间跳过远程重排。快速问答沿用原有重试策略。
 - 两条路径共用 `RagPromptBuilder.evidenceBuilder` 的字节、字符和 token 预算。充分性判定与回答引用使用同一份编号快照。跨实例通过本轮任务保存选中片段、分数、关键片段标识及工具状态。每次恢复时检查知识库范围、有效时间和发布版本。
 
 ### 业务回调
@@ -90,12 +88,12 @@ DocuMind 校验登录、会话、选库和附件。图片先由 DocuMind 的视�
 
 | [Hook](../../backend/documind-L3-agent/src/main/java/com/documind/agent/AgentHooks.java) | DocuMind 的职责 |
 | --- | --- |
-| `OnRunStart` | 通过 `RetrievalPipeline.searchFresh` 执行首轮检索并做 **Boundary 1 (Intake)** 双信号 JEV 审查（`choice` + `noul`）。无论审查结果如何，都启动同一条 ReAct 轨迹，提供 `search`、`search_batch`、`list_documents`、`read`、`read_document`、`query_knowledge_graph`、`assess` 和 Keel 内置 `propose_memory` 工具。 |
-| `BuildContext` | Step 0 冻结首轮用户消息前缀（KV-cache 稳定）；Step 1+ 保持前缀不变，在新增证据后执行 **Boundary 2 (Pre-Step Focus)** 复评并仅在末条非 `assess` 工具消息后追加简洁的 `[JEV 焦点]` 提示。 |
+| `OnRunStart` | 通过 `RetrievalPipeline.searchFresh` 执行首轮检索。有证据的请求按预算调用 JEV 评估首轮充分度、线索和焦点，fail-closed 回退至 `RESEARCH`。 |
+| `BuildContext` | 冻结首轮消息前缀以保持 KV-cache 稳定，后续在工具输出末尾追加简洁的当前焦点与收敛提示。 |
 | `BeforeLLM` | DocuMind 不注册旁路拦截，由 Keel 主循环驱动同一条完整轨迹。 |
-| `AfterLLM` | 两项职责：(1) 在 Keel `authorize()` 之前对畸形/别名工具参数做 flat-scalar 清洗，防止不必要的 `TOOL_INVALID` 失败；(2) 当模型准备收尾作答（0 tool calls）时执行 **Boundary 3 (Turn-Stopping Verification)** 两阶段审查（Stage 1 确定性结构/零工具拒答检查 + Stage 2 JEV 五问语义审查），必要时通过合成 `assess` 工具调用做有界纠偏或补查引导（至多 1 次）。 |
-| `ExecuteTool` | 所有检索与精读工具共享**单调追加式证据台账**（`[来源1..56]` 编号永不重排、永不驱逐前跳证据），以紧凑 XML `<retrieval>` 返回新增原文；`search_batch` 并发执行 1–4 路子查询并按轮询交错准入；`ConfiguredReranker` 支持单批 40 条重排与 429 限流退避重试；非取消类运行时异常返回 `<error code="TOOL_EXECUTION_ERROR">`。 |
-| `FinalizeAnswer` | 重新核对来源有效性与快照一致性。存在证据时必须有合法 `[来源N]` 引用并通过最终答案审查（复用 `AfterLLM` 同快照已通过的收据以避免重复调用）。引用越界、快照变化或审查失败时统一回退为安全提示。 |
+| `AfterLLM` | 清洗工具参数。只有新增证据后又提出近似重复的混合或语义检索时，才按预算判断是否提前收尾。提交前先做结构与引用校验，首步未检索即拒答时引导先查证；其余初稿在预算内用一次 JEV 请求区分误读和证据缺口，有界纠偏最多一次。 |
+| `ExecuteTool` | 检索与精读共享 `[来源1..56]`，按顺序追加。用 XML `<retrieval>` 返回新增原文。`search_batch` 并发执行 1–4 条子查询并交替接纳。重排后不足 3 条且还有空位时，最多保留一条在阈值下但精确命中未覆盖名称的候选。非取消类运行时异常返回 `<error code="TOOL_EXECUTION_ERROR">`。 |
+| `FinalizeAnswer` | 重新校验快照与引用。复用语义审查结果时，证据快照和规范化答案摘要必须同时匹配。`OPEN` 允许无引用，其他模式有证据时要求有效引用。 |
 
 SSE 先推送进度，校验后一次发送回答和来源。停止、断线续传与原文查看沿用原接口。管理端 `AGENT` 节点记录 Keel 运行 ID、业务工具顺序和引用数。尝试初查时，`extraData.jev` 记录路径、候选数和初查至判定的总毫秒数。启用检索诊断后可查看来源快照。
 

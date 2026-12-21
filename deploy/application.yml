@@ -9,7 +9,6 @@ spring:
   config:
     import:
       - "file:../deploy/.env[.properties]"
-      - "optional:file:${user.home}/.config/documind/jev.properties"
       - "optional:file:${user.home}/.config/documind/keel.properties"
   application:
     name: DocuMind
@@ -78,7 +77,7 @@ rag:
     url: http://127.0.0.1:3425/v1/chat/completions
     api-key: "${CHAT_API_KEY}"
     model: "workbuddy-ai/deepseek-v4.1-flash"
-    reasoning-effort: ""
+    reasoning-effort: "none"
     timeout-seconds: 60
     batch-size: 20
     quick-answer-min-confidence: ${RAG_JEV_QUICK_ANSWER_MIN_CONFIDENCE:0.80}

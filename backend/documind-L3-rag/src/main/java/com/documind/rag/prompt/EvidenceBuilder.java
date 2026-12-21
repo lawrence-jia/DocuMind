@@ -148,7 +148,7 @@ public record EvidenceBuilder(RagChatProperties properties, String question, int
      * Extracts a query-relevant window when {@code content} exceeds {@code maxCodePoints},
      * preserving the leading section header if the best-matching segment lies later in the chunk.
      */
-    private static String extractRelevantSnippet(String question, String content, int maxCodePoints) {
+    public static String extractRelevantSnippet(String question, String content, int maxCodePoints) {
         if (content == null || content.isEmpty() || maxCodePoints <= 0) return "";
         int totalCp = content.codePointCount(0, content.length());
         if (totalCp <= maxCodePoints) return content;
@@ -244,7 +244,7 @@ public record EvidenceBuilder(RagChatProperties properties, String question, int
         return end;
     }
 
-    private static Map<String, Integer> queryTokens(String question) {
+    static Map<String, Integer> queryTokens(String question) {
         var weights = new LinkedHashMap<String, Integer>();
         if (question == null || question.isBlank()) return weights;
         String lower = question.toLowerCase(Locale.ROOT);

@@ -64,6 +64,15 @@ public class ConfiguredReranker {
     public record Rank(int index, double score) {}
 
     public List<Rank> rank(String query, List<String> documents) {
+        return rank(query, documents, null);
+    }
+
+    /** One monotonic deadline across batches, queueing, HTTP and backoff for interactive Agent lookups. */
+    public List<Rank> rankForAgent(String query, List<String> documents, long deadlineNanos) {
+        return rank(query, documents, deadlineNanos);
+    }
+
+    private List<Rank> rank(String query, List<String> documents, Long deadline) {
         String configured = properties.getRerank().getDefaultModel();
         if (configured == null || configured.isBlank() || documents.isEmpty()) return List.of();
         var matches =
@@ -91,7 +100,7 @@ public class ConfiguredReranker {
                                                                     s.codePointCount(
                                                                             0, s.length())))))
                             .toList();
-            byte[] bytes = executeBatchWithRetry(model, query, passages);
+            byte[] bytes = executeBatchWithRetry(model, query, passages, deadline);
             parseResults(bytes, offset, passages.size(), ranked);
         }
         ranked.sort(
@@ -100,7 +109,7 @@ public class ConfiguredReranker {
     }
 
     private byte[] executeBatchWithRetry(
-            AiModelProperties.ModelCandidate model, String query, List<String> passages) {
+            AiModelProperties.ModelCandidate model, String query, List<String> passages, Long deadline) {
         byte[] requestBytes;
         try {
             var payload =
@@ -122,12 +131,21 @@ public class ConfiguredReranker {
 
         int lastStatus = 0;
         IOException lastIo = null;
-        for (int attempt = 0; attempt <= MAX_RETRIES; attempt++) {
-            awaitCooldown();
+        int retries = deadline == null ? MAX_RETRIES : 1;
+        for (int attempt = 0; attempt <= retries; attempt++) {
+            awaitCooldown(deadline);
             boolean acquired = false;
             try {
-                inFlight.acquire();
+                if (deadline == null) {
+                    inFlight.acquire();
+                } else if (!inFlight.tryAcquire(remaining(deadline), TimeUnit.NANOSECONDS)) {
+                    throw new IllegalStateException("Rerank 排队超时");
+                }
                 acquired = true;
+                // A peer may have received a 429 while this lookup was queued.
+                if (deadline != null && cooldownUntilMs.get() > System.currentTimeMillis()) {
+                    throw new IllegalStateException("Rerank 限流冷却");
+                }
                 var request =
                         new Request.Builder()
                                 .url(model.getUrl())
@@ -136,7 +154,9 @@ public class ConfiguredReranker {
                                                 requestBytes, MediaType.get("application/json")));
                 if (model.getApiKey() != null && !model.getApiKey().isBlank())
                     request.header("Authorization", "Bearer " + model.getApiKey());
-                try (var response = http.newCall(request.build()).execute()) {
+                var call = http.newCall(request.build());
+                if (deadline != null) call.timeout().timeout(remaining(deadline), TimeUnit.NANOSECONDS);
+                try (var response = call.execute()) {
                     int code = response.code();
                     if (response.isSuccessful() && response.body() != null) {
                         byte[] bytes = response.body().byteStream().readNBytes(1_048_577);
@@ -145,34 +165,34 @@ public class ConfiguredReranker {
                         return bytes;
                     }
                     lastStatus = code;
-                    if (!isRetryableStatus(code) || attempt == MAX_RETRIES) {
-                        throw new IllegalStateException("Rerank 请求失败 (HTTP " + code + ")");
-                    }
                     long waitMs = computeBackoffMs(attempt, response.header("Retry-After"));
                     if (code == 429) {
                         bumpCooldown(waitMs);
                     }
-                    log.debug("Rerank HTTP {}, retry {}/{} after {}ms", code, attempt + 1, MAX_RETRIES, waitMs);
+                    if (!isRetryableStatus(code) || attempt == retries || (deadline != null && code == 429)) {
+                        throw new IllegalStateException("Rerank 请求失败 (HTTP " + code + ")");
+                    }
+                    log.debug("Rerank HTTP {}, retry {}/{} after {}ms", code, attempt + 1, retries, waitMs);
                     inFlight.release();
                     acquired = false;
-                    sleepInterruptibly(waitMs);
+                    sleepInterruptibly(waitMs, deadline);
                 }
             } catch (InterruptedException interrupted) {
                 Thread.currentThread().interrupt();
                 throw new CancellationException("Rerank 调用被中断");
             } catch (IOException e) {
                 lastIo = e;
-                if (attempt == MAX_RETRIES) {
+                if (attempt == retries) {
                     throw new IllegalStateException("Rerank 调用失败", e);
                 }
                 long waitMs = computeBackoffMs(attempt, null);
                 log.debug("Rerank I/O error ({}), retry {}/{} after {}ms",
-                        e.getClass().getSimpleName(), attempt + 1, MAX_RETRIES, waitMs);
+                        e.getClass().getSimpleName(), attempt + 1, retries, waitMs);
                 if (acquired) {
                     inFlight.release();
                     acquired = false;
                 }
-                sleepInterruptibly(waitMs);
+                sleepInterruptibly(waitMs, deadline);
             } finally {
                 if (acquired) inFlight.release();
             }
@@ -231,15 +251,25 @@ public class ConfiguredReranker {
         cooldownUntilMs.accumulateAndGet(target, Math::max);
     }
 
-    private void awaitCooldown() {
+    private static long remaining(long deadline) {
+        long nanos = deadline - System.nanoTime();
+        if (nanos <= 0) throw new IllegalStateException("Rerank 超出检索时间预算");
+        return nanos;
+    }
+
+    private void awaitCooldown(Long deadline) {
         long delay = cooldownUntilMs.get() - System.currentTimeMillis();
         if (delay > 0) {
-            sleepInterruptibly(Math.min(delay, 3_000L));
+            if (deadline != null) throw new IllegalStateException("Rerank 限流冷却");
+            sleepInterruptibly(Math.min(delay, 3_000L), null);
         }
     }
 
-    private static void sleepInterruptibly(long ms) {
+    private static void sleepInterruptibly(long ms, Long deadline) {
         if (ms <= 0) return;
+        if (deadline != null && remaining(deadline) <= TimeUnit.MILLISECONDS.toNanos(ms)) {
+            throw new IllegalStateException("Rerank 重试超出检索时间预算");
+        }
         try {
             Thread.sleep(ms);
         } catch (InterruptedException interrupted) {

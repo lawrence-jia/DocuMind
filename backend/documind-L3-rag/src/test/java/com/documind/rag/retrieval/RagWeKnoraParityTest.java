@@ -18,6 +18,50 @@ import java.util.ArrayList;
 import java.util.List;
 
 class RagWeKnoraParityTest {
+    @Test
+    void agentRerankExcludesShownHitsAndProtectsALateBridgeEvenOnRateLimit() {
+        var catalog = mock(KnowledgeBaseCatalog.class);
+        var embeddings = mock(EmbeddingService.class);
+        var search = mock(KnowledgeVectorSearchService.class);
+        var reranker = mock(ConfiguredReranker.class);
+        var props = new RagChatProperties();
+        props.setQueryExpansionEnabled(false);
+        var service = new RagRetrievalService(catalog, embeddings, search, props, reranker);
+        var query = "Northwind Operations contact";
+        when(catalog.requireReady("kb")).thenReturn(new KnowledgeBaseCatalog.Scope("kb", "Library", "col", "emb", true, true));
+        when(embeddings.embed("emb", query)).thenReturn(List.of(.1f, .2f));
+        var hits = new ArrayList<Hit>();
+        hits.add(vecHit("old", "prior source", .01));
+        for (int i = 1; i < 40; i++) {
+            hits.add(vecHit("n" + i, "other " + i + "\n" + "unrelated.\n".repeat(260), .02 + i * .005));
+        }
+        hits.add(vecHit("bridge", "earlier text.\n".repeat(260) + "Northwind Operations contact", .24));
+        when(search.search(eq("col"), any(float[].class), anyInt(), any())).thenReturn(hits);
+        when(search.expand(anyString(), anyList(), any())).thenAnswer(inv -> inv.getArgument(1));
+        when(search.retainCurrent(anyString(), anyList(), any())).thenAnswer(inv -> inv.getArgument(1));
+        when(reranker.rankForAgent(eq(query), anyList(), anyLong())).thenAnswer(inv -> {
+            List<String> docs = inv.getArgument(1);
+            assertEquals(36, docs.size());
+            assertTrue(docs.stream().mapToInt(String::length).sum() <= 108_000);
+            assertTrue(docs.stream().noneMatch(d -> d.contains("prior source")));
+            int index = java.util.stream.IntStream.range(0, docs.size())
+                    .filter(i -> docs.get(i).contains("Northwind Operations contact")).findFirst().orElseThrow();
+            assertNotEquals(0, index);
+            return List.of(new ConfiguredReranker.Rank(0, .98), new ConfiguredReranker.Rank(index, .00001));
+        }).thenThrow(new IllegalStateException("429"));
+        var olderVersion = new Hit("bridge", "doc-bridge", "kb", "previous version", .1, "Doc-bridge", "md",
+                List.of(), "vector", null, List.of("bridge"), List.of("bridge"), null, null, null, null, 1L);
+        for (int attempt = 0; attempt < 2; attempt++) {
+            var session = service.open(() -> false, List.of(), null, null, OffsetDateTime.now(), true, false);
+            session.excludeShown(List.of(new RagEvidence.Vector(hits.get(0)), new RagEvidence.Vector(olderVersion)));
+            var selected = session.search(List.of(new RagRetrievalService.Target("kb", List.of(query), 8)), false, null, List.of());
+            assertTrue(selected.stream().noneMatch(e -> e.content().contains("prior source")));
+            assertTrue(selected.stream().anyMatch(e -> e.content().contains("Northwind Operations contact")));
+        }
+        verify(reranker, times(2)).rankForAgent(eq(query), anyList(), anyLong());
+        verify(reranker, never()).rank(anyString(), anyList());
+    }
+
 
     private static Hit vecHit(String id, String content, double distance) {
         return new Hit(

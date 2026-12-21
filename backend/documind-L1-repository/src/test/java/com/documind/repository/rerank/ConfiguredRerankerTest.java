@@ -15,6 +15,38 @@ import java.util.*;
 
 class ConfiguredRerankerTest {
     @Test
+    void agentSkipsExpiredCallsAndDoesNotRetryOrQueueBehindRateLimit() throws Exception {
+        var calls = new java.util.concurrent.atomic.AtomicInteger();
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/rerank", exchange -> {
+            calls.incrementAndGet();
+            exchange.getResponseHeaders().add("Retry-After", "3");
+            exchange.sendResponseHeaders(429, -1);
+            exchange.close();
+        });
+        server.start();
+        try {
+            var props = new AiModelProperties();
+            var model = new AiModelProperties.ModelCandidate();
+            model.setId("r");
+            model.setModel("model");
+            model.setUrl("http://127.0.0.1:" + server.getAddress().getPort() + "/rerank");
+            props.getRerank().setDefaultModel("r");
+            props.getRerank().setCandidates(List.of(model));
+            var client = new ConfiguredReranker(props, new ObjectMapper(), new OkHttpClient());
+            assertThrows(IllegalStateException.class, () -> client.rankForAgent("q", List.of("a"), System.nanoTime() - 1));
+            assertEquals(0, calls.get());
+            for (int i = 0; i < 2; i++) {
+                assertThrows(IllegalStateException.class,
+                        () -> client.rankForAgent("q", List.of("a"), System.nanoTime() + 5_000_000_000L));
+            }
+            assertEquals(1, calls.get());
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
     void textProtocolPreservesIndicesAndDoesNotTrustReturnedDocumentBodies() throws Exception {
         var json = new ObjectMapper();
         var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);

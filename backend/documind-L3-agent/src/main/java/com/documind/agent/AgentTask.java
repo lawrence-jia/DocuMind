@@ -45,11 +45,18 @@ final class AgentTask {
     public String initialUserEnvelope;
     public int evidenceVersion;
     public int lastJevEvidenceVersion = -1;
+    public int lastJevPassages;
+    public boolean noInitialLead;
+    public int continuationChecks;
+    public boolean searchSteered;
+    public String verifiedDraft;
     public int jevCallsUsed;
     public int jevBudget = JevDecisionPolicy.DEFAULT_DECISION_BUDGET;
     public String focus = JevDecisionPolicy.Focus.RESEARCH.name();
     public List<String> failedChecks = new ArrayList<>();
     public List<JevDecisionPolicy.DecisionReceipt> receipts = new ArrayList<>();
+    /** One local request for missing evidence before any tool use. A new ledger can still be verified. */
+    public int lookupSteerVersion = -1;
     public int verifySteers;
     public String pendingVerifyFeedback;
 

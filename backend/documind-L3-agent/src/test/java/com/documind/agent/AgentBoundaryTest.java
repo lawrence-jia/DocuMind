@@ -65,6 +65,47 @@ class AgentBoundaryTest {
         verifyNoInteractions(sdk);
     }
 
+    @Test void acceptedEventTracksCancellableRunIdWithoutOverwritingTerminalResult() {
+        var store = mock(AgentStore.class);
+        var sdk = mock(KeelClient.class);
+        var input = mock(AgentAttachments.class);
+        when(input.prepare(eq(turn), any(), any())).thenReturn(turn);
+        when(store.session(eq(turn), any())).thenReturn("ses");
+        var saved = new AgentTask(turn, "ses");
+        saved.run = "run-1";
+        saved.approved = cn.hutool.crypto.digest.DigestUtil.sha256Hex("verified answer [来源1]");
+        when(store.load("task")).thenReturn(saved);
+        var accepted = QueryEvent.newBuilder().setType("accepted")
+                .setResult(RunResult.newBuilder().setRunId("run-1").build()).build();
+        var meta = QueryEvent.newBuilder().setType("meta")
+                .setResult(RunResult.newBuilder().setRunId("run-1").setTraceId("t1").build()).build();
+        var finish = QueryEvent.newBuilder().setType("finish")
+                .setResult(RunResult.newBuilder().setRunId("run-1").setStatus(RunStatus.SUCCESS)
+                        .setAnswer("verified answer [来源1]").build()).build();
+        when(sdk.query("user", "agent", "ses", "latency", "task"))
+                .thenReturn(List.of(accepted, meta, finish).iterator());
+        var reply = new KeelAgentChat(sdk, store, "agent", json, input).open(turn).execute(s -> {});
+        assertEquals("run-1", reply.runId());
+        assertEquals("verified answer [来源1]", reply.answer());
+        verify(sdk, never()).cancel(anyString());
+    }
+
+    @Test void streamDropAfterAcceptedCancelsQueuedRun() {
+        var store = mock(AgentStore.class);
+        var sdk = mock(KeelClient.class);
+        var input = mock(AgentAttachments.class);
+        when(input.prepare(eq(turn), any(), any())).thenReturn(turn);
+        when(store.session(eq(turn), any())).thenReturn("ses");
+        var accepted = QueryEvent.newBuilder().setType("accepted")
+                .setResult(RunResult.newBuilder().setRunId("run-queued").build()).build();
+        when(sdk.query("user", "agent", "ses", "latency", "task"))
+                .thenReturn(List.of(accepted).iterator());
+        var call = new KeelAgentChat(sdk, store, "agent", json, input).open(turn);
+        assertThrows(IllegalStateException.class, () -> call.execute(s -> {}));
+        verify(sdk, timeout(2000)).cancel("run-queued");
+        verify(store).close("task");
+    }
+
     @Test void attachmentsAreConvertedToBoundedTextBeforeLeavingDocuMind() throws Exception {
         var files = mock(ChatAttachmentService.class);
         var model = mock(ChatClient.class);

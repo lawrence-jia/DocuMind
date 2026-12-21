@@ -3,16 +3,31 @@ import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 from agent_dm200 import cases_for
 from compare_agent import observation, read_reply
-from judge_dm200 import payload, validate
+from judge_dm200 import judge, payload, validate
+from probe_agent import check_budget
 from measure_dm200 import normalize, windows
 from prepare_judge import tool_evidence
 from report_dm200 import paired, quantile, review_page
+from report_agent_run import timings
 
 
 class EvaluationTest(unittest.TestCase):
+    def test_probe_reservations_cannot_repeat_or_exceed_budget(self):
+        check_budget([5, 6, 7, 8], [1, 2, 3, 4])
+        for ids, prior in [([], []), ([1, 1], []), ([200, 201], []), ([3], [3]),
+                           (list(range(1, 6)), []), ([9], list(range(1, 9)))]:
+            with self.assertRaises(ValueError):
+                check_budget(ids, prior)
+
+    def test_probe_judge_does_not_retry_after_error(self):
+        with patch("urllib.request.urlopen", side_effect=TimeoutError) as call:
+            self.assertEqual(["TimeoutError"], judge(self.case, attempts=1)["errors"])
+            call.assert_called_once()
+
     def setUp(self):
         self.case = dict(system="anonymous-target", qid=5, question="What?", reference="Yes",
                          answer="Yes", gold=[7], evidence=[dict(text="Yes", id="secret-id")])
@@ -100,6 +115,18 @@ class EvaluationTest(unittest.TestCase):
         for rows in ([failure], [good, good], [dict(good, refs=[2])], [dict(good, ttft=30)]):
             with self.assertRaises(ValueError):
                 list(cases_for(items, rows))
+
+    def test_client_and_server_timings_keep_attempts_and_missing_samples_separate(self):
+        data = [dict(qid=1, status="FAILED", client_latency_ms=5000, server_duration_ms=4900),
+                dict(qid=1, status="SUCCESS", client_latency_ms=1000, server_duration_ms=950),
+                dict(qid=2, status="SUCCESS", client_latency_ms=None, server_duration_ms=3000)]
+        stats = timings(data)
+        self.assertEqual(stats["client"]["success"]["n"], 1)
+        self.assertEqual(stats["client"]["missing_success"], [2])
+        self.assertEqual(stats["client"]["first_attempt"]["mean"], 5)
+        self.assertEqual(stats["client"]["with_retries"]["mean"], 6)
+        self.assertEqual(stats["server"]["success"]["n"], 2)
+        self.assertEqual(stats["server"]["success"]["p95"], 3)
 
     def test_pairing_and_quantiles(self):
         self.assertEqual(190, quantile(range(1, 201), .95))

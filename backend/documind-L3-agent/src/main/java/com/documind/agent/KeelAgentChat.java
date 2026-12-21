@@ -44,7 +44,9 @@ record KeelAgentChat(KeelClient client, AgentStore store, String agentId, Object
                     var saved = verified(result);
                     check();
                     return new Reply(result.getAnswer(), List.copyOf(saved.sources), saved.snapshot,
-                            result.getRunId(), List.copyOf(saved.tools), saved.jev);
+                            result.getRunId(), List.copyOf(saved.tools), saved.jev,
+                            saved.receipts.stream().map(r -> new DecisionTiming(r.stage(), r.step(),
+                                    r.verdict(), r.fallback(), r.elapsedMs())).toList());
                 } finally {
                     try { store.close(turn.taskId()); }
                     catch (RuntimeException e) { log.warn("Agent task {} will expire by TTL", turn.taskId()); }
@@ -69,13 +71,17 @@ record KeelAgentChat(KeelClient client, AgentStore store, String agentId, Object
             try {
                 while (events.hasNext()) {
                     var event = events.next();
-                    if (event.getType().equals("meta")) active.set(event.getResult().getRunId());
-                    else if (event.hasResult()) {
+                    String type = event.getType();
+                    if ("accepted".equals(type) || "meta".equals(type)) {
+                        if (event.hasResult() && !event.getResult().getRunId().isBlank()) {
+                            active.set(event.getResult().getRunId());
+                        }
+                    } else if (event.hasResult()) {
                         result = event.getResult();
                         active.set(null);
                     }
                     check();
-                    if (event.getType().equals("progress")) {
+                    if ("progress".equals(type)) {
                         String stage = json.readTree(event.getDataJson()).path("stage").asText();
                         progress.accept(switch (stage) {
                             case "understand" -> "understand";

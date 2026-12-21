@@ -163,6 +163,13 @@ public class RetrievalPipeline {
     public Optional<List<RagEvidence.Vector>> searchFresh(List<String> ids, List<String> queries,
                                                           OffsetDateTime asOf, BooleanSupplier cancelled,
                                                           int requestedTopK, boolean semanticOnly) {
+        return searchFresh(ids, queries, asOf, cancelled, requestedTopK, semanticOnly, List.of());
+    }
+
+    public Optional<List<RagEvidence.Vector>> searchFresh(List<String> ids, List<String> queries,
+                                                          OffsetDateTime asOf, BooleanSupplier cancelled,
+                                                          int requestedTopK, boolean semanticOnly,
+                                                          List<RagEvidence.Vector> shown) {
         var control = new Control(cancelled, new AtomicReference<>());
         control.check();
         var scope = ids.stream().distinct().toList();
@@ -170,6 +177,7 @@ public class RetrievalPipeline {
         if (scope.isEmpty() || normalized.isEmpty()) return Optional.of(List.of());
         var diagnostics = RetrievalDiagnostics.online(false);
         var session = retrieval.open(cancelled, config.getFeedbackKinds(), null, diagnostics, asOf, true, semanticOnly);
+        session.excludeShown(shown);
         int topK = Math.max(1, Math.min(requestedTopK, 50));
         var targets = scope.stream().map(id -> new RagRetrievalService.Target(id, normalized, topK)).toList();
         try {

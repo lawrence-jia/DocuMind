@@ -78,9 +78,9 @@ def tool_evidence(trace):
     return chunks
 
 
-def main():
+def freeze(raw_dir=RAW, runs=RUNS, out=OUT, *, server_timings=False):
     from datetime import datetime
-    OUT.mkdir(exist_ok=True, parents=True)
+    out.mkdir(exist_ok=True, parents=True)
     hashes = {name: digest(DATA / name) for name in ["dm200.sqlite", "dataset.jsonl"]}
     require(hashes["dataset.jsonl"] == json.loads((HERE / "dm200.lock.json").read_text())["dataset_sha256"], "Dataset changed")
     with sqlite3.connect((DATA / "dm200.sqlite").as_uri() + "?mode=ro", uri=True) as db:
@@ -89,8 +89,11 @@ def main():
         labels = {q: sorted(pid for pid, in db.execute("select pid from qrels where qid=?", (q,))) for q in gold}
     require(len(gold) == 200 and sum(bool(v) for v in labels.values()) == 180, "Unexpected dataset")
     records, audit = [], {"hashes": hashes, "systems": {}}
-    for system, folder in RUNS.items():
-        base = RAW / folder
+    if server_timings:
+        require(set(runs) == {"documind"}, "Server timings are only available for DocuMind")
+        audit["timing_source"] = "server"
+    for system, folder in runs.items():
+        base = raw_dir / folder
         cfg = json.loads((base / "config.json").read_text())
         for name, key in [("dm200.sqlite", "dm200_sqlite_sha256"), ("dataset.jsonl", "dataset_jsonl_sha256")]:
             require(hashes[name] == cfg["dataset"][key], f"Different dataset for {system}")
@@ -138,18 +141,25 @@ def main():
                     evidence.append(dict(id=cid, doc=name, text=text, restored=False))
             require(all(re.fullmatch(r"dm200_\d{3}\.md", e["doc"]) and e["text"].strip()
                         for e in evidence), f"Unexpected evidence {system} {qid}")
+            first = pred["server_ttft_ms"] if server_timings else pred["client_ttft_ms"]
+            total = pred["server_duration_ms"] if server_timings else pred["client_latency_ms"]
+            require(first is not None and total is not None and 0 <= first <= total, f"Invalid timing {system} {qid}")
             records.append(dict(system=system, qid=qid, question=question, reference=reference, source=source,
                                 kind=kind, gold=labels[qid], answer=pred["answer"], evidence=evidence,
-                                first_ms=pred["client_ttft_ms"], total_ms=pred["client_latency_ms"]))
-    cases = OUT / "cases.jsonl"
+                                first_ms=first, total_ms=total))
+    cases = out / "cases.jsonl"
     tmp = "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in records)
     require(not cases.exists() or cases.read_text() == tmp, "Existing frozen inputs differ")
     write(cases, tmp)
     audit["cases_sha256"] = digest(cases)
     audit["restored_questions"] = [r["qid"] for r in records if any(e["restored"] for e in r["evidence"])]
     audit["restored_slots"] = sum(e["restored"] for r in records for e in r["evidence"])
-    write(OUT / "manifest.json", json.dumps(audit, ensure_ascii=False, indent=2) + "\n")
+    write(out / "manifest.json", json.dumps(audit, ensure_ascii=False, indent=2) + "\n")
     print(Counter(r["system"] for r in records), "restored", len(audit["restored_questions"]), audit["restored_slots"])
+
+
+def main():
+    freeze()
 
 
 if __name__ == "__main__":
