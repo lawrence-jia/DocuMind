@@ -5,13 +5,15 @@
 - **仅说明未找到依据**（`STRICT_ABSTAIN`）是新库与升级前已有库的默认值。查无依据时由服务端返回固定提示。
 - **允许单独生成通用知识回答**（`GENERAL_FALLBACK`）允许在确认本轮未找到证据后，另发一次普通问答请求。选择多个知识库时，所有库必须都允许、均可用且有可用的检索方式。发送前和发布前分别核对策略。含本轮附件的请求不进入通用分支。
 
+[两种模式怎样确认无据](diagrams/index.html#p23) · [通用回答授权与发布](diagrams/index.html#p24)
+
 ## 何时允许发布
 
 [GroundingService](../backend/documind-L3-rag/src/main/java/com/documind/rag/service/GroundingService.java) 与 [AgentHooks](../backend/documind-L3-agent/src/main/java/com/documind/agent/AgentHooks.java) 在服务端决定如何处理回答。检索到的段落数量、模型的拒答措辞或单个路由标签都不能独立授权通用回答。
 
 | 最终状态 | 返回给用户的内容 | 可以请求通用回答 |
 | --- | --- | --- |
-| `GROUNDED` | 已核验的回答及对应依据 | 否 |
+| `GROUNDED` | 服务端接受的回答及对应依据，语义核验记录需另查 | 否 |
 | `PARTIAL` | 已核实的部分及引用，同时指出其余缺口 | 否 |
 | `NO_EVIDENCE` | 根据知识库策略返回固定提示或独立通用回答 | 有条件 |
 | `INSUFFICIENT` | 提示已检索到资料，但不足以确认所问内容 | 否 |
@@ -26,7 +28,7 @@
 - 初查为空时，确认缺证需要首判为 `EMPTY`、至少两轮成功检索、当前快照与来源列表为空且未截断。检索和审核均不得出现故障。模型在初次混合检索后提前作答且预算足够时，DocuMind 可直接补一次语义检索。
 - 材料只提供背景时，必须完成补查，由 JEV 核实缺证且未标记 `possible_support`。首轮无线索时，库内有答案概率须不高于 0.20。首轮存在实体线索时，至少检索三轮且连续两轮无新增，库内有答案概率须不高于 0.10。只有首判为 `RESEARCH` 或 `EMPTY` 才可进入该路径。
 - 补查后没有新增原文也能完成拒答核验。仅执行本地评估、查询失败、超时和核验预算用尽都不能代替有效补查。
-- 有引用的回答即使含拒答措辞，也要核对断言。JEV 在原有 `ANSWER_VERIFY` 中检查事实支撑、引用归属和是否明确披露缺口。只有相同快照、相同答案摘要和有效通过记录才能复用核验。纠偏后的新草稿在剩余预算内走 `FINAL_VERIFY`，预算不足时不发布未经核验的回答。
+- 有库内引用的回答即使含拒答措辞，也按有引用草稿处理。`ANSWER_VERIFY` 在预算内检查事实支撑、引用归属和是否披露缺口。终态 `GROUNDED` 不能单独证明 JEV 审核通过。快照未变、答案非空且引用有效时，即使没有可复用的通过记录，也可能发布。仅引用附件的分支才会按条件调用 `FINAL_VERIFY`。具体条件见[纠偏与发布](agent.md#jev-何时介入)。
 - Keel 只保存证据链路的结果。通用回答在 DocuMind 服务端生成，不写回本轮 Keel 会话。
 
 ### 快速回答
@@ -51,5 +53,5 @@
 ## 部署与验证
 
 1. [Flyway V26](../backend/documind-L4-app/src/main/resources/db/migration/V26__knowledge_base_fallback_policy.sql) 为 `t_knowledge_base` 增加 `fallback_policy`。多实例部署时应更新所有回答节点和管理前端。
-2. 生成式知识库回答依赖可用的 JEV 核验服务。当前本机配置使用 WorkBuddyAI 的 `workbuddy-ai/deepseek-v4.1-flash`。排查时查看 `AGENT`、`GROUNDING` 和 `LLM_PROVIDER` 节点的状态，通用生成的模式为 `general-fallback`。
+2. 生成式知识库回答的语义检查依赖 JEV。当前本机配置使用 WorkBuddyAI 的 `workbuddy-ai/deepseek-v4.1-flash`。排查时查看 `AGENT`、`GROUNDING` 和 `LLM_PROVIDER` 节点的状态，通用生成的模式为 `general-fallback`。
 3. DM200 的启动检查直接读取测评库的策略，只有 `STRICT_ABSTAIN` 才继续。[正式归档](../evaluation/README.md#两种模式的正式测评)记录了对应构建的正确率、无答案题表现和时延。审查单题时应分别确认检索是否遗漏和核验是否误判。

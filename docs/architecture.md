@@ -14,10 +14,18 @@ flowchart LR
     Worker -->|"builtin"| Reader["DocReader · gRPC"]
     Worker -->|"发布版本"| DB[("PostgreSQL<br/>pgvector / pg_search")]
     API --> Chat["问答任务"]
-    Chat --> Quick["快速回答"]
-    Chat -->|"可选"| Agent["智能推理 · Keel"]
-    Quick --> Search["检索与证据快照"]
-    Agent -->|"工具回调"| Search
+    Chat -->|"QUICK 选库"| Quick["快速回答 · RetrievalPipeline"]
+    Chat -->|"AGENT 选库"| Agent["智能推理 · KeelAgentChat"]
+    Agent -->|"query"| Keel["Keel 会话与推理"]
+    Keel -->|"回调"| Hooks["AgentHooks"]
+    Quick -->|"按需由 MinimalAgent 规划"| Search["共享检索与证据快照"]
+    Hooks -->|"检索或精读"| Search
+    Hooks -->|"取证、纠偏、完成"| Keel
+    Quick -->|"按需判定"| JEV["JEV"]
+    Hooks -->|"JevRouter"| JEV
+    Quick --> Result["按证据状态发布"]
+    Agent -->|"复查运行与批准正文"| Result
+    Result -->|"确认无据且各库授权"| General["独立生成通用回答"]
     Search --> DB
     Chat -->|"消息与终态"| DB
     Chat -->|"订阅与快照"| Redis[("Redis")]
@@ -35,7 +43,24 @@ flowchart LR
 | 如何回放检索、预览修复和撤回发布 | [反馈索引](feedback.md) | [RetrievalFeedbackController](../backend/documind-L3-rag/src/main/java/com/documind/rag/controller/RetrievalFeedbackController.java) |
 | 如何复核正式成绩、分母和失败样本 | [DM200 测评](../evaluation/README.md) | [离线报告](../evaluation/report_dm200.py) |
 
-[本地图解与自测](diagrams/index.html)提供 16 个读图练习。在本地浏览器打开后，方向键翻页，双击放大，拖动查看细节。源码链接依赖仓库目录结构。图解中的手册和版本为教学示例。修改 [draw.io 源文件](diagrams/DocuMind-RAG.drawio)后，请同步更新浏览页内对应的 SVG 和自测题。
+## 按模式读图
+
+在本地浏览器打开[交互图集](diagrams/index.html)。共 24 页，每页附自测题、参考答案和对应源码。方向键翻页，双击放大，拖动查看细节。蓝色标识快速回答，绿色标识智能推理，图中的手册条款是教学示例。
+
+| 想了解的内容 | 从这里开始 |
+| --- | --- |
+| 模式分流、基础服务与 Keel 双向通信 | [01–02 系统与部署](diagrams/index.html#p01) |
+| 解析、分块、索引发布、替代与事务消息 | [03–06 文档入库](diagrams/index.html#p03) |
+| 快速回答、混合检索、MinimalAgent | [07–09 快速回答](diagrams/index.html#p07) |
+| 两种模式各自的上下文、记忆与附件 | [10–11 证据与会话](diagrams/index.html#p10) |
+| 断线接管、模型调度、配置、追踪及正式成绩 | [12–16 运维与评测](diagrams/index.html#p12) |
+| Keel 回调时序、会话绑定与七个工具 | [17–19 智能推理](diagrams/index.html#p17) |
+| 多跳取证、JEV 首判、纠偏和最终检查 | [20–22 检索与核验](diagrams/index.html#p20) |
+| 两种模式如何确认无据、何时允许通用回答 | [23–24 证据策略](diagrams/index.html#p23) |
+
+[图集定义](diagrams/atlas.js)统一维护布局、文案、自测与源码入口。[浏览页](diagrams/index.html)直接加载该文件，两者需放在同一目录。[draw.io 文件](diagrams/DocuMind-RAG.drawio)包含可编辑的分组和连线。
+
+在仓库根目录执行 `node docs/diagrams/atlas.js --check`，可离线检查源码链接、关联文件变化和两种格式的一致性。出现变化时先对照实现核实对应图页。若在 draw.io 中手动改图，请先把要保留的修改同步到 `atlas.js`。确认后执行 `node docs/diagrams/atlas.js --write`，这会覆盖导出的图册。检查范围仅包含各页已关联的文件，新增功能仍需人工判断涉及哪些图。
 
 ## 模块边界
 

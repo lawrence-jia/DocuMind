@@ -2,6 +2,8 @@
 
 用户在[问答任务](chat-tasks.md)中选择 `AGENT`，并指定 1 至 6 个知识库。Keel 负责推理循环和会话记忆。DocuMind 负责限定可读范围、检索、维护本轮来源编号和核验答案。切换模式时不要假定 Keel 会读取快速回答的全部历史。
 
+[调用时序](diagrams/index.html#p17) · [会话与记忆](diagrams/index.html#p18) · [工具选择](diagrams/index.html#p19) · [多跳取证](diagrams/index.html#p20) · [判定路由](diagrams/index.html#p21) · [纠偏与发布](diagrams/index.html#p22)
+
 ## 接入智能推理
 
 1. 按[部署说明](../deploy/README.md)准备服务。确认 Maven 能解析 `com.keel:keel-client:0.1.0`，在仓库根目录执行 `mvn -ntp -f backend/pom.xml -Pkeel-agent -DskipTests package`。
@@ -32,6 +34,12 @@ KEEL_TEMPERATURE=0.7
 KEEL_MAX_OUTPUT_TOKENS=16384
 ```
 
+## 会话与回调
+
+[KeelAgentChat](../backend/documind-L3-agent/src/main/java/com/documind/agent/KeelAgentChat.java) 先准备附件，再通过 [AgentStore](../backend/documind-L3-agent/src/main/java/com/documind/agent/AgentStore.java) 复用或创建 Keel 会话。`t_conversation` 保留 `agent_id` 和 `agent_session_id`。每轮按 `taskId` 在 Redis 建立有截止时间的独立任务。`OnRunStart` 核对身份、问题和会话，绑定 `runId`。后续回调须属于当前运行，任务以旧值匹配为条件更新。结束时清除任务，残留数据按 TTL 回收。
+
+`BuildContext` 初次加入可见证据和附件，后续满足条件时复用首步内容，让新增材料随工具结果追加。`AfterLLM` 处理工具请求或草稿。`ExecuteTool` 调用下列工具。Keel 另提供 `propose_memory`，仅当用户本轮明确要求记住偏好或约束时才应提出记忆，历史与记忆不能充当本轮引用。
+
 ## 一轮推理怎样补查
 
 [AgentHooks](../backend/documind-L3-agent/src/main/java/com/documind/agent/AgentHooks.java) 在启动时准备首批证据，随后按步骤构造上下文、接收工具请求和审核草稿。[AgentEvidence](../backend/documind-L3-agent/src/main/java/com/documind/agent/AgentEvidence.java) 复用[检索链路](retrieval.md)，跳过候选级 JEV 重排，判定由 [JevRouter](../backend/documind-L3-agent/src/main/java/com/documind/agent/JevRouter.java) 统一调度。
@@ -52,10 +60,14 @@ KEEL_MAX_OUTPUT_TOKENS=16384
 
 [JevDecisionPolicy](../backend/documind-L3-agent/src/main/java/com/documind/agent/JevDecisionPolicy.java) 默认给每轮智能推理 6 次判定预算。`rag.jev.agent-routing-enabled=false` 仅关闭智能推理的 JEV 路由。两种模式的发布要求见[回答依据与兜底策略](evidence-policy.md)。
 
-1. `INTAKE` 检查证据是否充分、覆盖问题、相互一致并适合回答。`ANSWER_CANDIDATE` 表示可起草，`RESEARCH` 和 `DEEP_READ` 分别建议补查和精读。后续按需更新下一步方向。
+1. `INTAKE` 检查证据是否充分、覆盖问题、相互一致并适合回答。`ANSWER_CANDIDATE` 表示可起草，`RESEARCH` 和 `DEEP_READ` 分别建议补查和精读。带附件或剩余时间不足 2.5 秒时跳过首轮取证与远端首判。已有工具结果、证据新增且时间和预算允许时，`NEXT_SEARCH` 最多执行一次，单次上限 3.5 秒。
 2. 若首步无工具就交稿，服务端核对初始线索、附件、快照、时间与检索预算。仅在首判高置信且存在明确缺口时，按问题原文中的缺口检索或按来源补读。特定条件下可用原问题补做语义检索。`GAP_LOOKUP` 记录本地决策，统计远端 JEV 请求时排除该项，补查本身仍有耗时。
 3. `ANSWER_VERIFY` 检查覆盖、事实、引用和误读。多来源或有疑点时在同一次响应内先返回 `check`，由 [ReviewAnchor](../backend/documind-L3-agent/src/main/java/com/documind/agent/ReviewAnchor.java) 核对定位信息和可见原文。缺证时可要求再查，已有关键证据却误读时可要求改答。前者要求剩余时间超过 25 秒，后者要求超过 18 秒且最多引导改写一次。
-4. 最终提交时复核来源。只有同一快照和同一规范化草稿的通过记录可以复用。改答后按剩余预算执行 `FINAL_VERIFY`，未通过核验的草稿不能发布。初审与终审单次最多 14 秒。
+4. `FinalizeAnswer` 重建当前快照。快照变化、空稿或无效来源编号按 `UNVERIFIED` 处理。仅引用附件时，满足预算和核验条件才执行 `FINAL_VERIFY`。初审和附件终审单次最多 14 秒。
+
+**有效知识库引用有一条需要注意的发布路径。** [AgentHooks](../backend/documind-L3-agent/src/main/java/com/documind/agent/AgentHooks.java) 的 `finish` 在快照不变、正文非空且引用有效时，优先复用同一快照、同一规范化答案摘要的通过记录。若没有可复用的支持结论，当前实现仍可将该答案标为 `GROUNDED`。改答后没有统一的第二次语义终审。核对误答时请同时查看 `AGENT.jevDecisions` 中的 `ANSWER_VERIFY`、工具记录与最后一份正文。
+
+Keel 返回成功后，`KeelAgentChat.verified` 检查运行 ID 和批准正文摘要是否匹配。`RagChatService` 再核对证据状态、来源和附件并发布。上述一致性检查不能单独证明断言正确。
 
 ## 配对验证
 
