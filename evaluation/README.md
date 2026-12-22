@@ -28,9 +28,24 @@ V8 的向量和普通重排模型分别是 `BAAI/bge-m3` 与 `BAAI/bge-reranker-
 
 `data/` 和 `results/` 由 Git 忽略。两份归档位于 `evaluation/results/dm200/`，内含 `report.md`、`summary.json` 与 `config.json`。V8 还保留逐题回答、链路、冻结输入、检索指标和判分。快速问答只保留汇总资料。早期小样本记录见[历史评测](../docs/历史评测/README.md)。
 
+## 脚本用途
+
+| 用途 | 脚本 | 是否调用模型 |
+| --- | --- | --- |
+| 离线构建、上传语料、只读验收 | [build.py](build.py)、[prepare_dm200.py](prepare_dm200.py)、[verify_dm200.py](verify_dm200.py) | 上传后由服务端向量化 |
+| 限额抽测 | [probe_agent.py](probe_agent.py) | 问答和判分，每批最多 4 题 |
+| 对比两个本机实例 | [compare_agent.py](compare_agent.py) | 两端各预热 1 题、测 20 题，共 42 次问答，详见[配对试验](../docs/02-architecture/07-jev-agent.md) |
+| 正式问答 | [run_dm200.py](run_dm200.py) | 快速问答或智能推理 |
+| 冻结和统计检索 | [measure_dm200.py](measure_dm200.py) 调用 [prepare_judge.py](prepare_judge.py) 共享题库读取和证据校验 | 否 |
+| 盲评 | [judge_dm200.py](judge_dm200.py) | 仅判分 |
+| 单轮报告、跨轮配对 | [report_dm200.py](report_dm200.py) | 否 |
+| 离线单元测试 | [test_dm200.py](test_dm200.py) | 否 |
+
+以下命令在仓库根目录执行。正式问答和限额抽测需要安装了 `requests` 的 Python 环境，离线处理仅需 Python 3.9+ 标准库。
+
 ## 限额小样本
 
-V8 的评测入口会核对数据库中 DM200 库的 `fallback_policy`。只有 `STRICT_ABSTAIN` 才能启动，避免将通用回答计入有据正确率。详见[回答依据与兜底策略](../docs/02-architecture/11-evidence-policy.md)。
+正式问答和限额抽测会核对数据库中 DM200 库的 `fallback_policy`。只有 `STRICT_ABSTAIN` 才能启动，避免将通用回答计入有据正确率。详见[回答依据与兜底策略](../docs/02-architecture/11-evidence-policy.md)。
 
 日常调优先运行 `python3 -B -m unittest discover -s evaluation`。这个命令不调用模型。需要真实抽测时用 [probe_agent.py](probe_agent.py)，必须明确给出题号和独立的结果目录。例如下面的命令会消耗 **4 道问答及其判分** 的额度。每道智能推理可能包含多次生成和 JEV 调用。
 
@@ -47,27 +62,14 @@ python3 evaluation/probe_agent.py --out evaluation/results/dm200/my_probe --qids
 ```sh
 out=evaluation/results/dm200/new_v8_run
 python3 evaluation/run_dm200.py --out "$out" --mode AGENT --concurrency 4 --request-timeout 330
-python3 evaluation/report_agent_run.py freeze --out "$out" --server-timings
+python3 evaluation/measure_dm200.py --out "$out" --server-timings
 python3 evaluation/judge_dm200.py --out "$out/judged" --workers 2
-python3 evaluation/report_agent_run.py report --out "$out"
+python3 evaluation/report_dm200.py --out "$out"
 ```
 
-`freeze` 和 `report` 只读取本地材料。新运行的冻结输入放在 `judged/`，封盘归档保留当时的平铺目录和双通道判分格式。不要对封盘目录执行上述命令。
+快速问答将第一条命令中的 `--mode AGENT` 改为 `--mode QUICK`，使用另一个新目录。单并发使用 `--concurrency 1`。测量命令只读问答和链路，校验通过后把判分输入和检索指标写入 `$out/judged/`。`--server-timings` 指定服务端计时，省略时使用客户端计时。报告保留两种计时下的成功请求、首次尝试和含重试累计耗时。
 
-## Keel 智能推理全量测评
-
-[agent_dm200.py](agent_dm200.py) 通过 DocuMind 的 `AGENT` 接口实测。同一份 DM200 必须已完整入库，模型、索引和分块配置需保持固定。请用独立测试账号及测试知识库，确保测试模型和本机裁判可用。每题新建会话，单并发，首题计入统计。以下是早期单并发工具的命令，V8 的四并发流程见上节。请为每次新实验指定新目录，脚本会提示输入令牌，也可以通过 `DOCUMIND_TOKEN` 提供。
-
-```sh
-out=evaluation/results/dm200/agent_001
-python3 evaluation/agent_dm200.py run --port 9090 --kb-id "$DM200_KB_ID" --out "$out"
-python3 evaluation/judge_dm200.py --out "$out" --workers 2
-python3 evaluation/agent_dm200.py report --out "$out"
-```
-
-- 题库在其他工作区时，第一条 Python 命令追加 `--data-dir /path/to/evaluation/data/dm200`。中途退出后可原样续跑。已记录的失败请求默认不重发。只补缺失成功回答时显式加 `--retry-failed`，保留原始尝试和失败题号。已有相同格式的逐题观测文件时可用 `freeze` 代替 `run`，不再请求 Agent。
-- 收齐 200 份唯一成功回答后才可冻结和判分。按原始顺序匹配返回的正文片段，另按回答中的显式编号计算引全标准段落数。沿用原有[正文匹配](measure_dm200.py)和[盲评规则](judge_dm200.py)，判分只看到问题、参考答案、回答及返回的正文。裁判格式错误时只给判分命令加 `--retry-failed`。
-- `summary.json` 给出完整耗时、首字、分组质量和无答案题行为。`review.html` 支持逐题核对，`results.csv` 保留判分理由。目录中的回答、证据和判分材料仅保存在本地。详细实测见[首版故障复盘](../docs/历史评测/agent-dm200.md)和[共享检索后的 DM200 对照](../docs/历史评测/agent-shared.md)。
+封盘归档使用当时的平铺目录和双通道判分格式，直接查阅已有的 `report.md` 和 `summary.json`。历史实测见[首版故障复盘](../docs/历史评测/agent-dm200.md)和[共享检索后的 DM200 对照](../docs/历史评测/agent-shared.md)。
 
 ## 一套题，三个分母
 
@@ -147,29 +149,27 @@ WHERE q.qid = 3;
 | 同上 | 完整正确率、充分有据率 | 两者独立判定。仅部分正确或仅部分支持不计入对应分子，拒答记 0 |
 | 同上 | Recall@5、MRR@5、完整命中@5、证据覆盖 | 按标准段落正文匹配，同题等权。另列命中的标注关联总数 |
 | 无答案 20 题 | 拒答、披露补充、直接回答 | 三者互斥。另列未披露且依据不足的直接回答，单独检查错引与标注疑点 |
-| 全 200 题 | 原始成功请求数 / 总尝试、最终覆盖、首字及完整耗时 P50/P95 | 用成功请求的客户端时间和最近秩分位数。不同并发下只对照记录 |
-| DocuMind 实际补查题 | 补查前后覆盖、补齐和退化题号 | 从实际检索轮次读出最后一次原问题选择和最终选择，按分块与正文位置重叠至少 32 个 Java 字符单元计。仅用于同次请求诊断 |
+| 全 200 题 | 原始成功请求数 / 总尝试、最终覆盖、首字及完整耗时 P50/P95 | 按冻结时选定的计时来源和最近秩分位数统计。不同并发下只对照记录 |
+| 快速问答实际补查题 | 补查前后覆盖、补齐和退化题号 | 从实际检索轮次读出最后一次原问题选择和最终选择，按分块与正文位置重叠至少 32 个 Java 字符单元计。仅用于同次请求诊断 |
 
 证据匹配先消除段落标题和空白，做 NFKC 规范化及大小写折叠。分块与题目标注的同文件正文必须共享一段连续、在文件中唯一的 32 字符文本。短于 32 字符时要求整段匹配。命中反映看到了段落的一部分，关键答案是否得到支持由裁判另判。按 DocuMind 留存的引用顺序统计，保留原始来源编号。分块长度和上下文预算会影响指标。
 
-### 比较三轮 DocuMind 原始回答
+### 判分与归档
 
-需要另行准备三轮完整记录。每轮必须包含 `config.json`、`predictions.jsonl` 和 `traces.jsonl`，每题恰好有一条成功回答。本机的汇总归档不能用于这项比较。
+判分命令向本机 WorkBuddy 网关 `127.0.0.1:3425` 发送模型请求，使用 `workbuddy-ai/deepseek-v4.1-flash`。每次仅发送一题、一份回答、参考答案和该系统的编号证据，不传组名、任务 ID、历史成绩或其他系统答案。保留回答原文，措辞和引用格式仍可能透露系统来源。参考答案只用于判断正确性，不能充当证据。请求按固定种子打乱，判分结果逐条落盘。裁判与生成系统使用同一模型系列，可能存在自评偏差，尤其需要复核边界样本。
 
-[prepare_judge.py](prepare_judge.py) 中的 `RUNS` 指向 `evaluation/results/dm200/` 下的 `run_001`、`run_002` 和 `run_003`。第一轮作为比较基准。请按实际运行目录调整这三项。已有冻结输入可跳过准备，已有完整判分时只需运行最后一行。判分会调用模型。
+首次输出上限 2,048 token。格式或服务错误单条最多尝试 3 次。仍有缺项时判分命令以非零状态退出，先检查 `judged/errors.jsonl`，再运行 `python3 evaluation/judge_dm200.py --out "$out/judged" --retry-failed --workers 3`。补判只处理未成功的记录，提醒合法证据编号并将上限提高到 8,192 token。中断后可重复执行常规判分命令，已成功项自动跳过。每轮汇总要求 200 题各有一份有效判分，按请求哈希核验题目、证据、模型与规则。
 
-```bash
-python3 evaluation/prepare_judge.py
-python3 evaluation/measure_dm200.py
-python3 evaluation/judge_dm200.py --workers 4
-python3 evaluation/report_dm200.py
+- `judged/manifest.json` 和 `judged/cases.jsonl` 固定题目、回答和原始证据顺序。`judged/retrieval.jsonl` 保存检索命中、回答引用的标准段落及快速问答的补查诊断。
+- `judged/rubric.json`、`judged/grades.jsonl` 和 `judged/errors.jsonl` 保存裁判规则、逐题判分和失败尝试。
+- 运行目录下的 `report.md` 和 `summary.json` 汇总本轮结果。`review.html` 支持按分组和引用告警筛选。`results.csv` 包含所有回答，`review.csv` 列出无答案题、正确性与支持度不一致及需要复核的引用。
+
+### 离线对比多轮结果
+
+使用各自已完成判分的运行目录。第一轮与其余各轮逐题配对，不重新问答或判分。各轮必须使用相同的题库、计时来源和裁判规则。只有汇总的归档和旧版平铺目录无法参与。
+
+```sh
+python3 evaluation/report_dm200.py --out "$out" --compare-with evaluation/results/dm200/other_run
 ```
 
-只有判分命令会向本机 WorkBuddy 网关 `127.0.0.1:3425` 发送模型请求，使用 `workbuddy-ai/deepseek-v4.1-flash`。每次仅发送一题、一份回答、参考答案和该系统的编号证据，不传组名、任务 ID、历史成绩或其他系统答案。保留回答原文，措辞和引用格式仍可能透露系统来源。参考答案只用于判断正确性，不能充当证据。请求按固定种子打乱，判分结果逐条落盘。裁判与生成系统使用同一模型系列，可能存在自评偏差，尤其需要复核边界样本。
-
-首次输出上限 2,048 token。格式或服务错误单条最多尝试 3 次。仍有缺项时判分命令以非零状态退出，先检查 `judged/errors.jsonl`，再运行 `python3 evaluation/judge_dm200.py --retry-failed --workers 3`。补判只处理未成功的记录，提醒合法证据编号并将上限提高到 8,192 token。中断后可重复执行常规判分命令，已成功项自动跳过。汇总要求全部 600 个结果无重复，按请求哈希核验题目、证据、模型与规则。
-
-- `judged/manifest.json` 和 `cases.jsonl` 固定输入、哈希与证据还原记录。原始分块或语料变化时应换目录重新准备。
-- `judged/retrieval.jsonl` 保存逐题检索命中和补查前后的证据。 `rubric.json`、`grades.jsonl` 和 `errors.jsonl` 保存裁判规则、逐题判定和未通过的尝试。
-- `judged/report.md` 和 `summary.json` 汇总分组结果及配对差值。`review.html` 提供按题目、分组和引用告警筛选的本地对照页。`answers.csv` 含所有回答。 `review.csv` 列出无答案题、正确性与支持度不一致、错引告警及支持证据涉及还原正文的题。
-- 双方按同一题号比较有据正确率。按单证据和多证据分层重采样 10,000 次，固定种子 42。区间反映本题集抽样差异，不能代替多次裁判复测或人工复核。
+可在 `--compare-with` 后追加其他目录。对比报告写入 `$out/comparison/`，各轮原报告保持不变。按单证据和多证据分层重采样 10,000 次，固定种子 42。区间反映本题集抽样差异，不能代替多次裁判复测或人工复核。

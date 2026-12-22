@@ -6,9 +6,9 @@ import json
 import os
 from pathlib import Path
 
-from judge_dm200 import MODEL, URL, judge
+from judge_dm200 import URL, judge
 from measure_dm200 import measure
-from prepare_judge import lines, require
+from prepare_judge import MODEL, freeze_case, lines, load_dataset, require
 
 
 def append(path, record):
@@ -24,15 +24,6 @@ def check_budget(qids, prior):
     require(len(prior) + len(qids) <= 8, "Eight-question budget exhausted")
 
 
-def freeze_case(item, pred):
-    require(pred["qid"] == item["qid"] and pred["question"] == item["question"], "Wrong question")
-    return dict(system="documind", qid=item["qid"], question=item["question"], reference=item["answer"],
-                source=item["source"], kind=item["question_type"], gold=sorted(item["pids"]),
-                answer=pred["answer"], first_ms=pred["server_ttft_ms"], total_ms=pred["server_duration_ms"],
-                evidence=[dict(id=s["chunkId"], doc=s["docName"], text=s["snippet"], restored=False)
-                          for s in pred["sources"]])
-
-
 def collect(out, qids):
     import run_dm200 as dm
 
@@ -42,7 +33,7 @@ def collect(out, qids):
             "Existing run has no budget ledger")
     check_budget(qids, prior)
     dm.RUN_MODE = "AGENT"
-    rows, meta = dm.load_dataset()
+    rows, meta = load_dataset()
     items = {r["qid"]: r for r in rows}
     kb, token, stats, settings = dm.verify_runtime_environment()
     require(settings["rag.jev.agentRoutingEnabled"] and settings["rag.jev.protocol"] == "openai-chat"

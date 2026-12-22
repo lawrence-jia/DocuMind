@@ -6,19 +6,19 @@ import http.client
 import json
 import os
 from pathlib import Path
-import re
 from statistics import median
 import sys
 import time
 import uuid
 
-from measure_dm200 import passage_hits
-from prepare_judge import DATA, HERE, digest, lines, require
+from measure_dm200 import citation_indices, measure
+from prepare_dm200 import DATA, LOCK
+from prepare_judge import digest, lines, require
 
 SYSTEMS = ("baseline", "candidate")
 
 
-def read_reply(stream, timing=None):
+def read_reply(stream):
     event, answer, sources = "", "", []
     for raw in stream:
         line = raw.decode().strip()
@@ -26,8 +26,6 @@ def read_reply(stream, timing=None):
             event = line[6:].strip()
         elif line.startswith("data:"):
             value = json.loads(line[5:])
-            if timing is not None and event == "meta":
-                timing["task"] = value.get("taskId")
             if event == "message":
                 answer += value.get("delta", "")
             elif event == "snapshot":
@@ -38,12 +36,10 @@ def read_reply(stream, timing=None):
                 return answer, sources
             elif event in ("error", "cancel", "replaced"):
                 break
-            if timing is not None and answer and "first" not in timing:
-                timing["first"] = time.monotonic()
     return None, []
 
 
-def request(port, token, kb, question, timing=None):
+def request(port, token, kb, question):
     body = json.dumps(dict(mode="AGENT", requestId=uuid.uuid4().hex, kbIds=[kb], question=question))
     conn = http.client.HTTPConnection("127.0.0.1", port, timeout=160)
     begin = time.monotonic()
@@ -53,7 +49,7 @@ def request(port, token, kb, question, timing=None):
         with conn.getresponse() as resp:
             require(resp.status == 200 and resp.headers.get_content_type() == "text/event-stream",
                     f"Expected chat SSE on port {port}, received HTTP {resp.status}")
-            answer, sources = read_reply(resp, timing)
+            answer, sources = read_reply(resp)
     except ConnectionRefusedError:
         raise SystemExit(f"Cannot reach DocuMind on port {port}") from None
     except (OSError, http.client.HTTPException) as exc:
@@ -61,33 +57,28 @@ def request(port, token, kb, question, timing=None):
         answer, sources = None, []
     finally:
         conn.close()
-    if timing is not None and "first" in timing:
-        timing["ttft"] = round((timing.pop("first") - begin) * 1000)
     return round((time.monotonic() - begin) * 1000), answer, sources
 
 
 def observation(system, item, ms, answer, sources):
-    refs = {int(i) for i in re.findall(r"[\[【](?:来源)?(\d+)[\]】]", answer or "")}
+    refs = citation_indices(answer)
     evidence = [dict(doc=s["docName"], text=s["snippet"], restored=False) for s in sources]
     require([s["index"] for s in sources] == list(range(1, len(sources) + 1)), "Unexpected citation order")
     require(all(1 <= i <= len(evidence) for i in refs), "Citation outside the returned sources")
     state = "failed" if answer is None else "cited" if refs else "no-citation"
-    return dict(system=system, qid=item["qid"], gold=item["pids"], evidence=evidence, refs=refs,
-                ms=ms, result=state, available=set(), cited=set())
+    return dict(system=system, qid=item["qid"], gold=item["pids"], evidence=evidence, answer=answer,
+                ms=ms, result=state)
 
 
 def report(cases, data_dir):
     index = {(c["system"], c["qid"]): c for c in cases}
-    for system, qid, pid, number, _ in passage_hits(cases, data_dir):
-        case = index[system, qid]
-        case["available"].add(pid)
-        if number in case["refs"]:
-            case["cited"].add(pid)
+    for case, metrics in zip(cases, measure(cases, data_dir)):
+        case.update(available=metrics["covered"], cited=metrics["cited"])
     out = csv.writer(sys.stdout, lineterminator="\n")
     out.writerow(["qid", "system", "ms", "result", "gold_count", "gold_in_sources", "gold_cited"])
     for c in cases:
         out.writerow([c["qid"], c["system"], c["ms"], c["result"], len(c["gold"]), len(c["available"]), len(c["cited"])])
-    complete = {(c["system"], c["qid"]) for c in cases if c["gold"] and set(c["gold"]) == c["cited"]}
+    complete = {(c["system"], c["qid"]) for c in cases if c["gold"] and sorted(c["gold"]) == c["cited"]}
     common = {qid for _, qid in complete if all((s, qid) in complete for s in SYSTEMS)}
     for system in SYSTEMS:
         rows = [c for c in cases if c["system"] == system]
@@ -109,7 +100,7 @@ def main():
     data = args.data_dir.resolve()
     require((data / "dm200.sqlite").is_file(), "Missing DM200 corpus")
     dataset = data / "dataset.jsonl"
-    require(digest(dataset) == json.loads((HERE / "dm200.lock.json").read_text())["dataset_sha256"], "Dataset changed")
+    require(digest(dataset) == LOCK["dataset_sha256"], "Dataset changed")
     items = {item["qid"]: item for item in lines(dataset)}
     token = os.getenv("DOCUMIND_TOKEN") or getpass.getpass("DocuMind token: ")
     endpoints = list(zip(SYSTEMS, args.ports))

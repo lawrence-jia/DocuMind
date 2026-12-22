@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import argparse
 import fcntl
-import hashlib
 import json
 import os
 import re
@@ -32,7 +31,6 @@ from prepare_dm200 import (  # noqa: E402
     ALIAS,
     BASE,
     COLLECTION,
-    DATA,
     DIM,
     LOCK,
     MODEL,
@@ -43,6 +41,7 @@ from prepare_dm200 import (  # noqa: E402
     require,
     sql,
 )
+from prepare_judge import lines, load_dataset  # noqa: E402
 
 # A benchmark may target a freshly started backend on a handover port while the
 # existing instance continues serving users.
@@ -57,14 +56,6 @@ SENSITIVE_KEY_RE = re.compile(
 
 def now_iso() -> str:
     return datetime.now().astimezone().isoformat(timespec="seconds")
-
-
-def sha256_file(path: Path) -> str:
-    h = hashlib.sha256()
-    with path.open("rb") as f:
-        for chunk in iter(lambda: f.read(1024 * 1024), b""):
-            h.update(chunk)
-    return h.hexdigest()
 
 
 def git_info() -> Dict[str, Any]:
@@ -162,44 +153,8 @@ def verify_runtime_environment() -> Tuple[str, str, Dict[str, Any], Dict[str, An
     return kb_id, token, kb_stats, redact_settings(settings["items"])
 
 
-def load_dataset() -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
-    manifest = json.loads((DATA / "manifest.json").read_text(encoding="utf-8"))
-    dataset_path = DATA / "dataset.jsonl"
-    sqlite_path = DATA / "dm200.sqlite"
-    dataset_sha = sha256_file(dataset_path)
-    require(
-        dataset_sha == manifest["dataset_sha256"] == LOCK["dataset_sha256"],
-        f"dataset.jsonl hash mismatch: {dataset_sha}",
-    )
-    rows: List[Dict[str, Any]] = []
-    with dataset_path.open("r", encoding="utf-8") as f:
-        for line in f:
-            line = line.strip()
-            if line:
-                rows.append(json.loads(line))
-    rows.sort(key=lambda r: int(r["qid"]))
-    require(len(rows) == LOCK["questions"], f"Expected {LOCK['questions']} questions, got {len(rows)}")
-    meta = {
-        "manifest": manifest,
-        "lock": LOCK,
-        "dataset_jsonl_sha256": dataset_sha,
-        "dm200_sqlite_sha256": sha256_file(sqlite_path),
-    }
-    return rows, meta
-
-
 def read_latest_jsonl_by_qid(path: Path) -> Dict[int, Dict[str, Any]]:
-    records: Dict[int, Dict[str, Any]] = {}
-    if not path.exists():
-        return records
-    with path.open("r", encoding="utf-8") as f:
-        for line in f:
-            line = line.strip()
-            if not line:
-                continue
-            obj = json.loads(line)
-            records[int(obj["qid"])] = obj
-    return records
+    return {int(obj["qid"]): obj for obj in lines(path)} if path.exists() else {}
 
 
 def append_jsonl_locked(lock: threading.Lock, path: Path, obj: Dict[str, Any]) -> None:
@@ -793,8 +748,8 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Run DocuMind DM200 formal baseline evaluation.")
     parser.add_argument(
         "--out",
-        default=str(HERE / "results/dm200/run_001"),
-        help="Output run directory (default: evaluation/results/dm200/run_001)",
+        required=True,
+        help="Output run directory",
     )
     parser.add_argument("--concurrency", type=int, default=1, help="Concurrent request workers (default: 1)")
     parser.add_argument("--cooldown", type=float, default=2.0, help="Min seconds between questions at concurrency=1")
@@ -835,6 +790,9 @@ def main() -> None:
     RUN_MODE = args.mode
     require(args.concurrency >= 1, "--concurrency must be >= 1")
     out_dir = Path(args.out).resolve()
+    protected = ("summary.json", "cases.jsonl", "judged/manifest.json", "reservations.jsonl")
+    require(not any((out_dir / name).exists() for name in protected),
+            "Use a new run directory instead of an archive, frozen run or probe")
     out_dir.mkdir(parents=True, exist_ok=True)
 
     lock_file = (out_dir / "run.lock").open("a+", encoding="utf-8")

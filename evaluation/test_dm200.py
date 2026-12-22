@@ -1,18 +1,15 @@
 import io
-import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-from agent_dm200 import cases_for
 from compare_agent import observation, read_reply
 from judge_dm200 import judge, payload, validate
 from probe_agent import check_budget
-from measure_dm200 import normalize, windows
-from prepare_judge import freeze, source_evidence
-from report_dm200 import paired, quantile, review_page
-from report_agent_run import timings
+from measure_dm200 import measure, normalize, windows
+from prepare_judge import MODEL, cases_for, check_agent, freeze, source_evidence
+from report_dm200 import generate, paired, quantile, review_page, timings
 
 
 class EvaluationTest(unittest.TestCase):
@@ -24,8 +21,17 @@ class EvaluationTest(unittest.TestCase):
             (run / "config.json").write_text("{}")
             (run / "summary.json").write_text("{}")
             with self.assertRaisesRegex(ValueError, "predictions.jsonl"):
-                freeze(root, {"documind": run.name}, run / "judged")
+                freeze(run)
             self.assertFalse((run / "judged").exists())
+
+    def test_flat_archive_is_not_reprocessed(self):
+        with TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            for name in ("config.json", "predictions.jsonl", "traces.jsonl", "cases.jsonl"):
+                (base / name).touch()
+            with self.assertRaisesRegex(ValueError, "flat archive"):
+                freeze(base)
+            self.assertFalse((base / "judged").exists())
 
     def test_probe_reservations_cannot_repeat_or_exceed_budget(self):
         check_budget([5, 6, 7, 8], [1, 2, 3, 4])
@@ -76,7 +82,7 @@ class EvaluationTest(unittest.TestCase):
 
     def test_duplicate_run_directories_rejected_before_reading(self):
         with self.assertRaisesRegex(ValueError, "distinct"):
-            freeze(runs={"documind": "same", "baseline_a": "same"})
+            generate(Path("same"), [Path("same")])
 
     def test_title_and_short_fragment(self):
         self.assertEqual("abc", normalize("## Passage 1245\n\n A Ｂ c"))
@@ -97,40 +103,57 @@ class EvaluationTest(unittest.TestCase):
         item = dict(qid=1, pids=[12])
         sources = [dict(docName="A", snippet="some text", index=i) for i in (1, 2)]
         case = observation("candidate", item, 100, "final [来源2]【2】", sources)
-        self.assertEqual({2}, case["refs"])
+        with patch("measure_dm200.passage_hits", return_value=[("candidate", 1, 12, 1, False)]):
+            result, = measure([case])
+        self.assertEqual([12], result["covered"])
+        self.assertEqual([], result["cited"])
         self.assertEqual(2, len(case["evidence"]))
         self.assertEqual("no-citation", observation("candidate", item, 1, "unknown", [])["result"])
         with self.assertRaises(ValueError):
             observation("candidate", item, 1, "answer [3]", sources)
 
     def test_agent_review_accepts_evidence_with_its_own_index(self):
-        case = {**self.case, "refs": [1], "evidence": [dict(index=1, text="Source A")]}
+        case = {**self.case, "answer": "Yes [来源1]", "evidence": [dict(index=1, text="Source A")]}
         row = dict(**case, **self.grade, source="s", kind="t", group="single", blocks=1,
                    total_s=1, grounded=True, judge="test")
-        with TemporaryDirectory() as folder:
-            (Path(folder) / "cases.jsonl").write_text(json.dumps(case) + "\n")
-            page = review_page([row], Path(folder), {case["system"]: "Agent"})
+        page = review_page([row], {case["system"]: "Agent"})
         self.assertIn("Source A", page)
         self.assertIn('"citations": [1]', page)
 
-    def test_agent_first_response_time_starts_with_text(self):
-        events = (b'event:meta\ndata:{"taskId":"t"}\n\nevent:message\ndata:{"delta":""}\n\n'
-                  b'event:message\ndata:{"delta":"answer"}\n\nevent:finish\ndata:{}\n\n')
-        timing = {}
-        self.assertEqual(("answer", []), read_reply(io.BytesIO(events), timing))
-        self.assertEqual("t", timing["task"])
-        self.assertGreater(timing["first"], 0)
+    def test_agent_requires_one_matching_trace_per_success(self):
+        cfg = dict(active_settings={"rag.jev.enabled": True, "rag.jev.agentRoutingEnabled": True},
+                   models={"chat": MODEL, "jev": MODEL})
+        ok = [dict(qid=5, conversation_id="c", task_id="t")]
+        trace = dict(qid=5, task_id="t", nodes=[
+            dict(nodeType="AGENT", status="SUCCESS", extra={"jevDecisions": ["INTAKE"]})])
+        check_agent(cfg, ok, [trace])
+        for traces in ([], [trace, trace], [dict(trace, nodes=[])], [dict(trace, qid=6)]):
+            with self.assertRaises(ValueError):
+                check_agent(cfg, ok, traces)
 
     def test_agent_freeze_keeps_one_success_and_rejects_missing_or_misaligned_evidence(self):
-        items = {5: dict(question="What?", answer="Yes", pids=[7], source="s", question_type="t")}
-        good = dict(qid=5, finish="finish", answer="Yes [1]", evidence=[
-            dict(doc="dm200_001.md", text="Yes", restored=False)], refs=[1], ttft=12, ms=20)
-        failure = dict(qid=5, finish="error")
+        items = {5: dict(qid=5, question="What?", answer="Yes", answerable=True, pids=[7],
+                         source="s", question_type="t")}
+        source = dict(docName="dm200_001.md", snippet="Yes", chunkId="a", index=1)
+        good = dict(qid=5, status="SUCCESS", answer="Yes [1]", sources=[source], trace_complete=True,
+                    question="What?", answerable=True, gold_pids=[7], client_ttft_ms=12, client_latency_ms=20,
+                    server_ttft_ms=9, server_duration_ms=17)
+        failure = dict(qid=5, status="FAILED")
         row, = cases_for(items, [failure, good])
         self.assertEqual((5, [7], 12, 20), (row["qid"], row["gold"], row["first_ms"], row["total_ms"]))
-        for rows in ([failure], [good, good], [dict(good, refs=[2])], [dict(good, ttft=30)]):
+        server, = cases_for(items, [good], server_timings=True)
+        self.assertEqual((9, 17), (server["first_ms"], server["total_ms"]))
+        for rows in ([failure], [good, good], [dict(good, sources=[dict(source, index=2)])],
+                     [dict(good, gold_pids=[])], [dict(good, client_ttft_ms=30)], [dict(good, trace_complete=False)]):
             with self.assertRaises(ValueError):
                 list(cases_for(items, rows))
+
+    def test_comparison_rejects_different_timing_or_datasets(self):
+        def result(clock="client", dataset="A"):
+            return [], {"csv_timing": clock}, {"dataset.jsonl": dataset}
+        for other in (result(clock="server"), result(dataset="B")):
+            with patch("report_dm200.load", side_effect=[result(), other]), self.assertRaises(ValueError):
+                generate(Path("one"), [Path("two")])
 
     def test_client_and_server_timings_keep_attempts_and_missing_samples_separate(self):
         data = [dict(qid=1, status="FAILED", client_latency_ms=5000, server_duration_ms=4900),

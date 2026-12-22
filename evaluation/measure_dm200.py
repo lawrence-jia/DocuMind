@@ -1,11 +1,16 @@
-"""Recompute retrieval and pipeline diagnostics directly from recorded evidence and the frozen corpus."""
+"""Freeze one recorded DM200 run and measure retrieval offline."""
+import argparse
 from collections import defaultdict
+import hashlib
 import json
+import os
+from pathlib import Path
 import re
 import sqlite3
 import unicodedata
 
-from prepare_judge import DATA, RAW, OUT, RUNS, digest, lines, require, write
+from prepare_dm200 import DATA
+from prepare_judge import freeze, lines, require, write
 
 WIDTH = 32
 
@@ -54,27 +59,11 @@ def passage_hits(cases, data_dir=DATA):
                             break
 
 
-def dm_traces(cases):
-    base = RAW / RUNS["documind"]
-    config = json.loads((base / "config.json").read_text())
-    if config.get("execution", {}).get("mode") == "AGENT":
-        ids = {v["task_id"]: v["qid"] for v in lines(base / "predictions.jsonl") if v["status"] == "SUCCESS"}
-        details = {}
-        for t in lines(base / "traces.jsonl"):
-            if t["task_id"] not in ids:
-                continue
-            qid = ids[t["task_id"]]
-            agent_nodes = [n for n in t.get("nodes", []) if n.get("nodeType") == "AGENT"]
-            extra = agent_nodes[-1].get("extra") if agent_nodes else {}
-            details[qid] = dict(actions=["AGENT"], stop=extra.get("stopReason"),
-                                followup=False, before=None, after=None)
-        cases = {c["qid"] for c in cases if c["system"] == "documind"}
-        require(details.keys() == cases, "Missing per-task Agent trace")
-        return details
-    ids = {v["task_id"]: v["qid"] for v in lines(base / "predictions.jsonl") if v["status"] == "SUCCESS"}
-    cases = {c["qid"]: c for c in cases if c["system"] == "documind"}
-    files = {i["docId"]: i["docName"] for v in lines(base / "predictions.jsonl")
-             if v["status"] == "SUCCESS" for i in v["sources"]}
+def quick_traces(base, cases):
+    predictions = [p for p in lines(base / "predictions.jsonl") if p["status"] == "SUCCESS"]
+    ids = {p["task_id"]: p["qid"] for p in predictions}
+    cases = {c["qid"]: c for c in cases}
+    files = {i["docId"]: i["docName"] for p in predictions for i in p["sources"]}
     offsets = defaultdict(list)
     with sqlite3.connect((DATA / "dm200.sqlite").as_uri() + "?mode=ro", uri=True) as db:
         positions = defaultdict(int)
@@ -93,7 +82,7 @@ def dm_traces(cases):
         nodes = {n["nodeType"]: n["extra"] for n in t["nodes"]}
         extra = nodes["RETRIEVAL"]
         case = cases[q]
-        sent = [(i["chunkId"], i["snippet"]) for i in nodes["PROMPT"]["sent"]]
+        sent = [(i["chunkId"], i["snippet"]) for i in nodes.get("PROMPT", {}).get("sent", [])]
         require(sent == [(i["id"], i["text"]) for i in case["evidence"]], f"Prompt mismatch {q}")
         rounds = extra["rounds"]
         lookup = {i["chunkId"]: i for i in extra["positions"]}
@@ -116,6 +105,11 @@ def dm_traces(cases):
     return details
 
 
+def citation_indices(answer):
+    """Explicit citation numbers for diagnostics only. Never change the blind judge input."""
+    return {int(i) for i in re.findall(r"[\[【](?:来源)?(\d{1,4})[\]】]", answer or "")}
+
+
 def measure(cases, data_dir=DATA, traces=None):
     hits = defaultdict(list)
     for system, qid, pid, rank, restored in passage_hits(cases, data_dir):
@@ -129,32 +123,43 @@ def measure(cases, data_dir=DATA, traces=None):
         result = dict(system=system, qid=qid, top5=top, covered=all_ids,
                       observed_only=sorted({p for p, _, restored in found if not restored}),
                       blocks=len(case["evidence"]), chars=sum(len(e["text"]) for e in case["evidence"]))
-        if "refs" in case:
-            result["cited"] = sorted({p for p, rank, _ in found if rank in case["refs"]})
+        refs = citation_indices(case["answer"])
+        result["cited"] = sorted({p for p, rank, _ in found if rank in refs})
         if gold:
             result.update(recall5=len(top) / len(gold), complete5=len(top) == len(gold),
                           mrr5=max((1 / r for _, r, _ in found if r <= 5), default=0),
                           coverage=len(all_ids) / len(gold))
-        if traces is not None and system == "documind":
+        if traces is not None:
             result["trace"] = traces[qid]
         rows.append(result)
     return rows
 
 
-def main():
-    manifest = json.loads((OUT / "manifest.json").read_text())
-    require(digest(OUT / "cases.jsonl") == manifest["cases_sha256"], "Changed input")
-    require(digest(DATA / "dm200.sqlite") == manifest["hashes"]["dm200.sqlite"], "Changed corpus")
-    for name, src in manifest["systems"].items():
-        for item in ["predictions", "traces"]:
-            require(digest(RAW / RUNS[name] / (item + ".jsonl")) == src[item + "_sha256"], "Changed raw file")
-    cases = list(lines(OUT / "cases.jsonl"))
-    traces = dm_traces(cases)
-    rows = measure(cases, traces=traces)
-    write(OUT / "retrieval.jsonl", "".join(json.dumps(row, ensure_ascii=False) + "\n" for row in rows))
-    print("Measured", len(rows), "records. Unresolved pre/post offsets:",
-          [q for q, v in traces.items() if v["before"] is None or v["after"] is None])
+def prepare(base, server_timings=False):
+    cases, manifest = freeze(base, server_timings=server_timings)
+    audit = manifest["systems"]["documind"]
+    traces = quick_traces(base, cases) if audit["mode"] == "QUICK" else None
+    out = base / "judged"
+    records = {"cases": cases, "retrieval": measure(cases, traces=traces)}
+    outputs = {}
+    for name, rows in records.items():
+        text = "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows)
+        outputs[out / f"{name}.jsonl"] = text
+        manifest[name + "_sha256"] = hashlib.sha256(text.encode()).hexdigest()
+    outputs[out / "manifest.json"] = json.dumps(manifest, ensure_ascii=False, indent=2) + "\n"
+    for path, text in outputs.items():
+        require(not path.exists() or path.read_text() == text, f"Existing {path.name} differs")
+    out.mkdir(exist_ok=True)
+    for path, text in outputs.items():
+        if not path.exists():
+            write(path, text)
+    print("Frozen and measured", len(cases), "answers in", out)
 
 
 if __name__ == "__main__":
-    main()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--out", type=Path, required=True, help="Run directory containing predictions and traces")
+    parser.add_argument("--server-timings", action="store_true", help="Freeze server rather than client timings")
+    args = parser.parse_args()
+    os.umask(0o077)
+    prepare(args.out.resolve(), args.server_timings)
