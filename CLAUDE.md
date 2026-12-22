@@ -15,9 +15,8 @@ DocuMind 是独立的知识库检索与问答系统。[React 前端](frontend/RE
 
 ```bash
 mvn -B -ntp -f backend/pom.xml test
-python3 scripts/check-persistence-boundaries.py
+python3 backend/check-persistence-boundaries.py
 python3 -m unittest discover -s evaluation
-python3 -m unittest discover -s scripts
 (cd frontend && npm run typecheck && npm run lint && npm test)
 ```
 

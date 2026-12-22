@@ -40,4 +40,4 @@ V8 在快速问答与智能推理中统一使用[知识库回答策略](docs/02-
 - [DM200 测评](evaluation/README.md)保留 Documind快速回答和 Documind智能推理两份正式结果。智能推理在 V8 中以 4 并发独立完成 200 题，180 道可回答题中有据正确 **158 道（87.78%）**，20 道无答案题中有 **0 道**出现无依据断言。成功请求平均耗时 **19.23 秒**，P50 **14.47 秒**，P95 **49.95 秒**。原始回答、链路和判分仅在本机保存。
 - [并发与故障验证](docs/优化.md)使用隔离的双 JVM 和本地模型替身，覆盖幂等、接管、取消、过载与节点退出。真实模型时延见 DM200 记录。
 
-数据库结构由 [Flyway 迁移目录](backend/documind-L4-app/src/main/resources/db/migration)维护。保留已应用的脚本，结构变更新增迁移。`scripts/backup.py` 默认将本地备份写入私有 `.backups/bench1000/`。备份、数据卷与部署密钥独立于构建产物。
+数据库结构由 [Flyway 迁移目录](backend/documind-L4-app/src/main/resources/db/migration)维护。保留已应用的脚本，结构变更新增迁移。`deploy/backup.py` 默认将本地备份写入私有 `.backups/bench1000/`。备份、数据卷与部署密钥独立于构建产物。

@@ -1,4 +1,3 @@
-import importlib.util
 import io
 import json
 import math
@@ -9,10 +8,7 @@ from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
-SCRIPT_PATH = Path(__file__).with_name("replay-search-feedback.py")
-SPEC = importlib.util.spec_from_file_location("replay_search_feedback", SCRIPT_PATH)
-MOD = importlib.util.module_from_spec(SPEC)
-SPEC.loader.exec_module(MOD)
+import replay_search_feedback as MOD
 
 
 def make_replay_response(

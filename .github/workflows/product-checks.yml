@@ -27,7 +27,7 @@ jobs:
           distribution: temurin
           java-version: 17
           cache: maven
-      - run: python3 scripts/check-persistence-boundaries.py
+      - run: python3 backend/check-persistence-boundaries.py
       - run: >-
           mvn -B -ntp -f backend/pom.xml -pl documind-L4-app -am
           -Dtest=PasswordServiceTest,AuthPasswordUpgradeTest,UserAccountPolishTest,UserPreferencesTest,GlobalExceptionHandlerTest,AvatarImageCodecTest,AuditExportTest,SystemRuntimeControllerTest,DashboardServiceTest,DashboardServicePostgresTest,QueryTermMappingControllerTest,MapperMigrationPostgresTest,KnowledgeScheduleExecutorTest

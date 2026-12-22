@@ -52,7 +52,7 @@ DocuMind 是一套企业知识库问答系统。管理员发布资料、配置�
 
 后来迁移到 jOOQ，用 Flyway 维护表和索引，常规查询使用生成的表定义，检索保留可检查执行计划的 PostgreSQL SQL。持久化边界检查阻止旧 Mapper XML、JdbcTemplate 和控制器直接访问 DSLContext 回流。
 
-[历史执行计划与对照条件](历史评测/检索与问答故障记录.md) · [检索 SQL](../backend/documind-L2-kb/src/main/java/com/documind/kb/dao/mapper/KnowledgeChunkMapper.java) · [向量检索与回退](../backend/documind-L2-kb/src/main/java/com/documind/kb/service/impl/PgKnowledgeVectorSearchService.java) · [边界检查](../scripts/check-persistence-boundaries.py)
+[历史执行计划与对照条件](历史评测/检索与问答故障记录.md) · [检索 SQL](../backend/documind-L2-kb/src/main/java/com/documind/kb/dao/mapper/KnowledgeChunkMapper.java) · [向量检索与回退](../backend/documind-L2-kb/src/main/java/com/documind/kb/service/impl/PgKnowledgeVectorSearchService.java) · [边界检查](../backend/check-persistence-boundaries.py)
 
 ## 四、统一检索以后，为什么还要恢复 Agent
 
@@ -97,7 +97,7 @@ DocuMind 是一套企业知识库问答系统。管理员发布资料、配置�
 
 多实例还需要唯一 ID。V23 引入 PostgreSQL 序列 `rag_id_blocks`，每次领取 1,024 个 ID 供进程内分配，降低逐条取号的数据库开销。节点退出会跳号，时间顺序按时间字段判断。
 
-[任务注册与终态](../backend/documind-L3-rag/src/main/java/com/documind/rag/service/ChatTaskService.java) · [跨节点协调](../backend/documind-L3-rag/src/main/java/com/documind/rag/service/ChatTaskCluster.java) · [ID 分配](../backend/documind-L3-rag/src/main/java/com/documind/rag/dao/RagIds.java) · [双实例验证脚本](../scripts/verify-chat-cluster.py)
+[任务注册与终态](../backend/documind-L3-rag/src/main/java/com/documind/rag/service/ChatTaskService.java) · [跨节点协调](../backend/documind-L3-rag/src/main/java/com/documind/rag/service/ChatTaskCluster.java) · [ID 分配](../backend/documind-L3-rag/src/main/java/com/documind/rag/dao/RagIds.java) · [双实例验证脚本](../deploy/verify-chat-cluster.py)
 
 ## 七、并发上来后，怎样控制请求放大
 

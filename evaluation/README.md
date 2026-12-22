@@ -50,6 +50,8 @@ V8 的向量和普通重排模型分别是 `BAAI/bge-m3` 与 `BAAI/bge-reranker-
 | 单轮报告、跨轮配对 | [report_dm200.py](report_dm200.py) | 否 |
 | 离线单元测试 | [test_dm200.py](test_dm200.py) | 否 |
 
+[检索反馈回放](replay_search_feedback.py)使用单独的标注数据，操作方式见[反馈索引说明](../docs/反馈索引.md)。[回放单元测试](test_replay_search_feedback.py)使用模拟响应，和 DM200 单元测试一起运行。
+
 以下命令在仓库根目录执行。正式问答和限额抽测需要安装了 `requests` 的 Python 环境，离线处理仅需 Python 3.9+ 标准库。
 
 ## 限额小样本

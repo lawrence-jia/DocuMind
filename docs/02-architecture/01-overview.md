@@ -77,7 +77,7 @@ sequenceDiagram
 
 ## Java 模块依赖
 
-箭头从使用方指向依赖模块。`scripts/check-persistence-boundaries.py` 检查旧持久化框架、控制器直接使用 DSLContext 以及通配符查询。
+箭头从使用方指向依赖模块。`backend/check-persistence-boundaries.py` 检查旧持久化框架、控制器直接使用 DSLContext 以及通配符查询。
 
 ```mermaid
 flowchart BT

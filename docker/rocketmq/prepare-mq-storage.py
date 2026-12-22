@@ -2,7 +2,8 @@
 """Prepare persistent RocketMQ volumes without stopping or replacing the operator's broker."""
 import argparse,json,os,subprocess,sys,tempfile,tarfile
 from pathlib import Path
-ROOT=Path(__file__).resolve().parent.parent
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parents[1]
 
 def run(args,**kwargs): return subprocess.run(args,check=True,**kwargs)
 def inspect(name,field):
@@ -13,7 +14,7 @@ def broker_image(broker):
     image = inspect(broker, '{{.Image}}')
     if image:
         return image
-    compose = ROOT / 'docker/rocketmq/docker-compose.yml'
+    compose = HERE / 'docker-compose.yml'
     config = subprocess.check_output(
         ['docker', 'compose', '-f', str(compose), 'config', '--format', 'json'], text=True
     )

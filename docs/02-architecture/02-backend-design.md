@@ -33,7 +33,7 @@ graph TD
 
 关键约定：
 
-- **持久化边界检查**：仓库通过 `scripts/check-persistence-boundaries.py` 静态扫描 Java 源码，强制规定全后端统一使用 jOOQ `DSLContext` 与强类型 Schema（`com.documind.jooq.Tables`），禁止 `MyBatis-Plus`、`MyBatis`、`JdbcTemplate` 与 `*Mapper.xml`，禁止 Controller 层直接注入 `DSLContext`，同时禁止 `SELECT *`；
+- **持久化边界检查**：仓库通过 `backend/check-persistence-boundaries.py` 静态扫描 Java 源码，强制规定全后端统一使用 jOOQ `DSLContext` 与强类型 Schema（`com.documind.jooq.Tables`），禁止 `MyBatis-Plus`、`MyBatis`、`JdbcTemplate` 与 `*Mapper.xml`，禁止 Controller 层直接注入 `DSLContext`，同时禁止 `SELECT *`；
 - **事务不包模型调用**：Embedding、Rerank、LLM 等外部 HTTP 调用均在数据库事务外完成，避免慢请求占用 HikariCP 连接池；
 - **跨线程上下文传递**：`UserContext` 底层使用 Alibaba `TransmittableThreadLocal`，配合线程池或显式传递，保证异步消费时操作人身份不丢失。
 
@@ -117,7 +117,7 @@ HTTP 请求进入业务 Controller 前，依次经过上传限流过滤器与认
 - **全局方言与 Schema 策略**：`JooqConfig` 固定 `SQLDialect.POSTGRES` 并开启 `Settings().withRenderSchema(false)`，由 PostgreSQL `search_path` 决定目标 Schema，适配多 Schema 隔离测试；
 - **PostgreSQL 扩展适配**：`JooqPgSupport` 封装了 `JSONB`、`TIMESTAMPTZ`、`vector` 类型转换、`<=>` 余弦距离及 ParadeDB `@@@` BM25 检索条件；
 - **统一分页模型**：`com.documind.foundation.database.PageResult<T>` 承载分页结果（`records`、`total`、`size`、`current`、`pages`），并提供 `.map(...)` 转换方法；
-- **边界约束**：`scripts/check-persistence-boundaries.py` 静态禁止引入 MyBatis/MyBatis-Plus、`JdbcTemplate`、`*Mapper.xml`、Controller 层直接注入 `DSLContext` 以及 `SELECT *`。
+- **边界约束**：`backend/check-persistence-boundaries.py` 静态禁止引入 MyBatis/MyBatis-Plus、`JdbcTemplate`、`*Mapper.xml`、Controller 层直接注入 `DSLContext` 以及 `SELECT *`。
 
 ## 领域模型与核心表总览
 

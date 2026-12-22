@@ -1,5 +1,5 @@
 # 独立开发实例。首次启动前在仓库根目录用以下脚本准备缺失的外部卷。
-# python3 scripts/prepare-mq-storage.py
+# python3 docker/rocketmq/prepare-mq-storage.py
 # docker compose -f docker/rocketmq/docker-compose.yml up -d
 # 与 deploy/compose.yaml 共用宿主机端口，避免同时启动。
 

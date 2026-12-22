@@ -112,7 +112,7 @@ SSE 先推送进度，校验后一次发送回答和来源。停止、断线续�
 先完成带模块的打包，准备 Docker、本地 Java 与可执行的 Keel Server JAR。在 DocuMind 根目录运行以下命令。
 
 ```sh
-python3 scripts/verify-chat-cluster.py --keel-jar /path/to/keel-server-0.1.0.jar
+python3 deploy/verify-chat-cluster.py --keel-jar /path/to/keel-server-0.1.0.jar
 ```
 
 脚本启动两台临时 DocuMind 实例、独立 Keel 进程及临时 PostgreSQL、Redis 和对象存储。使用可控模型响应，验证 Jev 单请求路由、证据不足时补查、异常回退、真实 gRPC 调用、跨实例续问、长期提案确认与撤销、用户与知识库隔离、引用、去重、取消、续传和 Keel 停机时的快速问答。运行结束自动清理。
