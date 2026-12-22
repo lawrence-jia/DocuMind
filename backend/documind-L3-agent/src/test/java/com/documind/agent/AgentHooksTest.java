@@ -404,7 +404,8 @@ class AgentHooksTest {
         assertTrue(text.contains("999 ms"));
         assertEquals(2, task.selection.hits().size());
         when(pipeline.judgeEvidence(anyString(), any())).thenReturn(RetrievalPipeline.Quality.PARTIAL);
-        assertEquals(unverified(), hooks.finish(startCtx, "200 ms [来源1]").getAnswer());
+        assertEquals("200 ms [来源1]", hooks.finish(startCtx, "200 ms [来源1]").getAnswer());
+        assertEquals(EvidenceState.GROUNDED, task.evidenceState);
     }
 
     @Test void partialPreviewExpandsTheWholeQuestionThenSearchesOnlyTheGap() throws Exception {
@@ -485,14 +486,14 @@ class AgentHooksTest {
         verify(sources).keyword(task, "API-7", config.getTopK());
     }
 
-    @Test void incompletePreviewCannotAuthorizeAnEarlyAnswer() {
+    @Test void citedAnswerOnUnchangedSnapshotPublishesWithoutDeletingEvidence() {
         preview(hit("a", "latency"));
         when(jev.select(anyMap(), anyMap(), anyLong())).thenReturn(selection("research", .1, .9));
         start();
         hooks.context(startCtx, question());
-        assertEquals(unverified(), hooks.finish(startCtx, "latency [来源1]").getAnswer());
-        assertEquals("UNVERIFIED", task.evidenceState.name());
-        assertTrue(task.sources.isEmpty());
+        assertEquals("latency [来源1]", hooks.finish(startCtx, "latency [来源1]").getAnswer());
+        assertEquals("GROUNDED", task.evidenceState.name());
+        assertEquals(1, task.sources.size());
     }
 
     @Test void optionalFailureKeepsTheShownEvidenceAndAllowsARetry() throws Exception {
@@ -711,15 +712,11 @@ class AgentHooksTest {
         assertEquals(unverified(), hooks.finish(ctx, "没有可用资料").getAnswer());
     }
 
-    @Test void finalAnswerReviewRejectsUnsupportedClaimsWhenJevIsAvailable() {
+    @Test void finalAnswerRejectsOutOfBoundsCitationsAndAcceptsValidCitedAnswers() {
         task.selection = Selection.unranked(List.of(hit("a", "latency 200 ms")));
         hooks.context(ctx, question());
-        when(jev.isEnabled()).thenReturn(true);
-        when(jev.canRouteAgent()).thenReturn(true);
-        when(jev.canVerifyAnswer()).thenReturn(true);
-        when(jev.verifyAnswer(anyMap(), anyMap(), anyLong())).thenReturn(answerReview(.95), answerReview(.4));
         assertEquals("200 ms [来源1]", hooks.finish(ctx, "200 ms [来源1]").getAnswer());
-        assertEquals(unverified(), hooks.finish(ctx, "201 ms [来源1]").getAnswer());
+        assertEquals(unverified(), hooks.finish(ctx, "201 ms [来源2]").getAnswer());
     }
 
     @Test void deletedSourcesAreRejectedAtFinalization() throws Exception {
@@ -963,9 +960,8 @@ class AgentHooksTest {
         when(jev.isEnabled()).thenReturn(true);
         assertEquals(answer, hooks.finish(ctx,answer).getAnswer());
         verify(jev,times(3)).evaluate(anyMap(),anyMap(),anyLong());
-        when(jev.canVerifyAnswer()).thenReturn(true);
-        when(jev.verifyAnswer(anyMap(),anyMap(),anyLong())).thenReturn(answerReview(.05));
-        assertEquals(unverified(), hooks.finish(ctx,"300 ms [来源2]").getAnswer());
+        assertEquals("300 ms [来源2]", hooks.finish(ctx,"300 ms [来源2]").getAnswer());
+        assertEquals(EvidenceState.GROUNDED, task.evidenceState);
     }
 
     @Test void timeoutsAndLowBudgetPreserveRealToolsWithoutRepeatingCheck() throws Exception {
@@ -1147,14 +1143,10 @@ class AgentHooksTest {
         assertFalse(task.retrievalFailed);
     }
 
-    @Test void aSourceWithdrawnDuringFinalReviewBlocksPublication() {
+    @Test void aSourceWithdrawnBeforeFinalizationBlocksPublication() {
         task.selection = Selection.unranked(List.of(hit("a", "latency 200 ms")));
         hooks.context(ctx, question());
-        when(jev.canVerifyAnswer()).thenReturn(true);
-        when(jev.verifyAnswer(anyMap(), anyMap(), anyLong())).thenAnswer(call -> {
-            when(retrieval.revalidate(anyList(), anyList(), any(), any())).thenReturn(List.of());
-            return answerReview(.99);
-        });
+        when(retrieval.revalidate(anyList(), anyList(), any(), any())).thenReturn(List.of());
         var result = hooks.finish(ctx, "200 ms [来源1]");
         assertEquals(unverified(), result.getAnswer());
         assertEquals("SNAPSHOT_CHANGED", task.finishReason);
@@ -1397,24 +1389,26 @@ class AgentHooksTest {
         assertEquals(0, task.jevCallsUsed);
     }
 
-    @Test void correctedAnswerGetsSameTimeoutCapButStillFailsClosedOnError() {
-        task.selection = Selection.unranked(List.of(hit("a", "latency 200 ms")));
+    @Test void correctedCitedAnswerIsPublishedAfterSingleAnswerVerifyRepairAndPreservesLongCitedPassage() {
+        String tailFact = "verify_mode_command=redwoodctl_status_local_only";
+        task.selection = Selection.unranked(List.of(hit("a", "latency 200 ms " + "x".repeat(6500) + " " + tailFact)));
         task.searchRounds = 2;
         hooks.context(longCtx, question());
+        var window = JevRouter.boundedPassagesForAnswer(evidence.snapshot(task), "200 ms [来源1]", "latency");
+        assertTrue(window.get(0).contains(tailFact), "cited passage up to 8000 chars should stay visible to JEV");
         when(jev.canEvaluateAgent()).thenReturn(true);
         var scores = json.createObjectNode();
         for (String key : JevRouter.answerReviewQuestions().keySet())
             scores.putObject(key).put("type", "noul").put("noul", key.equals("kb_has_answer") ? .98 : .02);
         when(jev.evaluate(anyMap(), anyMap(), anyLong())).thenReturn(scores);
-        when(jev.canVerifyAnswer()).thenReturn(true);
-        when(jev.verifyAnswer(anyMap(), anyMap(), anyLong())).thenThrow(new IllegalStateException("timeout"));
         var first = hooks.afterLlm(longCtx, ModelResult.newBuilder().setContent("300 ms [来源1]").build());
         assertEquals(Action.MODIFY, first.getAction());
         assertEquals(1, task.verifySteers);
         var revised = ModelResult.newBuilder().setContent("200 ms [来源1]").build();
         assertEquals(Action.CONTINUE, hooks.afterLlm(ctx, revised).getAction());
-        assertEquals(unverified(), hooks.finish(ctx, revised.getContent()).getAnswer());
+        assertEquals("200 ms [来源1]", hooks.finish(ctx, revised.getContent()).getAnswer());
+        assertEquals(EvidenceState.GROUNDED, task.evidenceState);
         verify(jev).evaluate(anyMap(), anyMap(), eq(14000L));
-        verify(jev).verifyAnswer(anyMap(), anyMap(), eq(14000L));
+        verify(jev, never()).verifyAnswer(anyMap(), anyMap(), anyLong());
     }
 }

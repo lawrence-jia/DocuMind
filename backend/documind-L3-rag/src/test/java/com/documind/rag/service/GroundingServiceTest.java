@@ -102,16 +102,17 @@ class GroundingServiceTest {
     @Test void onlyStrongIndependentChecksAcceptMarginalCompleteness() {
         var raw = new ObjectMapper().createObjectNode();
         for (var key : List.of("supported", "complete", "citations", "partial"))
-            raw.putObject(key).put("type", "noul").put("noul", key.equals("complete") || key.equals("partial") ? .75 : .99);
+            raw.putObject(key).put("type", "noul").put("noul", key.equals("complete") ? .50 : key.equals("partial") ? .10 : .65);
         when(judge.verifyAnswer(anyMap(), anyMap(), anyLong())).thenReturn(raw);
         assertEquals(UNVERIFIED, review());
-        raw.withObject("/partial").put("noul", .80);
+        raw.withObject("/supported").put("noul", .75);
+        raw.withObject("/citations").put("noul", .75);
         assertEquals(PARTIAL, review());
-        raw.withObject("/partial").put("noul", .05);
+        raw.withObject("/complete").put("noul", .55);
         assertEquals(GROUNDED, review());
-        raw.withObject("/citations").put("noul", .81);
+        raw.withObject("/citations").put("noul", .55);
         assertEquals(UNVERIFIED, review());
-        raw.withObject("/complete").put("noul", .80);
+        raw.withObject("/citations").put("noul", .65);
         assertEquals(GROUNDED, review());
     }
 

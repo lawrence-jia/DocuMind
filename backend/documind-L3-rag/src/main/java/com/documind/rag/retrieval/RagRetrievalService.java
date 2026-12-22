@@ -376,9 +376,9 @@ public class RagRetrievalService {
                 if (skipJev) {
                     long deadline = System.nanoTime() + AGENT_RERANK_NANOS;
                     var texts = remote.stream().map(c -> agentPassage(combinedQuery, c.evidence(), remote.size())).toList();
-                    order = limits.jev.call(() -> reranker.rankForAgent(combinedQuery, texts, deadline));
+                    order = limits.rerank.call(() -> reranker.rankForAgent(combinedQuery, texts, deadline));
                 } else {
-                    order = limits.jev.call(() -> reranker.rank(combinedQuery,
+                    order = limits.rerank.call(() -> reranker.rank(combinedQuery,
                             pool.stream().map(c -> rerankPassage(c.evidence())).toList()));
                 }
             } catch (CancellationException cancelledCall) { throw cancelledCall; }

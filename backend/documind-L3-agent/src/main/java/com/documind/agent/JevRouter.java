@@ -249,9 +249,15 @@ record JevRouter(JevDecisionClient client) {
         }
         long deadline = effectiveDeadline(task, ctx);
         if (!isAvailable() || deadline - System.currentTimeMillis() < 5_000) {
+            task.recordReceipt(new DecisionReceipt(Stage.ANSWER_VERIFY.name(), ctx.getStep(), snapshot.id(),
+                    VerifyVerdict.UNAVAILABLE.name(), task.focus, FallbackReason.UNAVAILABLE.name(),
+                    0, 0, 0, List.of()));
             return new AnswerVerdict(VerifyVerdict.UNAVAILABLE, FallbackReason.UNAVAILABLE, 0.0, List.of(), "");
         }
         if (!task.tryReserveJevBudget()) {
+            task.recordReceipt(new DecisionReceipt(Stage.ANSWER_VERIFY.name(), ctx.getStep(), snapshot.id(),
+                    VerifyVerdict.BUDGET_EXHAUSTED.name(), task.focus, FallbackReason.BUDGET_EXHAUSTED.name(),
+                    0, 0, 0, List.of()));
             return new AnswerVerdict(VerifyVerdict.BUDGET_EXHAUSTED, FallbackReason.BUDGET_EXHAUSTED, 0.0, List.of(), "");
         }
         long start = System.nanoTime();
@@ -401,7 +407,7 @@ record JevRouter(JevDecisionClient client) {
         int remaining = MAX_JEV_TOTAL_CHARS;
         int left = cited.size();
         for (int i : cited) {
-            int cap = Math.min(4_500, remaining / left--);
+            int cap = Math.min(8_500, remaining / left--);
             String text = focusedContext(all.get(i), cap, query);
             selected.put(i, text);
             remaining -= text.length();

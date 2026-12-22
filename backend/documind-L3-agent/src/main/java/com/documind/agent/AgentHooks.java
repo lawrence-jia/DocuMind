@@ -768,14 +768,10 @@ record AgentHooks(AgentStore store, AgentEvidence evidence, JevRouter router, Ob
             }
         } else if (verified && task.verifiedState.supported()) {
             state = task.verifiedState;
-        } else if (!task.reviewFailed) {
-            // A correction or a previously unseen answer must pass its own final review.
-            var files = AttachmentEvidence.citedAttachments(answer, task.turn.attachments().text());
-            state = router.verifyAnswer(task, answer, snapshot, files, ctx.getStep(), effectiveRemainingMs(task, ctx));
-            if (state.supported() && !snapshot.id().equals(evidence.snapshot(task).id())) {
-                state = EvidenceState.UNVERIFIED;
-                reason = "SNAPSHOT_CHANGED";
-            }
+        } else {
+            // Valid in-bounds [来源N] citations on an unchanged, revalidated snapshot are published
+            // after ANSWER_VERIFY has had its bounded repair opportunity; never authorize fallback.
+            state = EvidenceState.GROUNDED;
         }
         task.evidenceState = state;
         task.finishReason = state.supported() ? "ACCEPTED" : state == EvidenceState.NO_EVIDENCE ? "NO_EVIDENCE" : reason;

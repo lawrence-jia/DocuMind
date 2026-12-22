@@ -240,12 +240,12 @@ public class JevDecisionClient implements AutoCloseable {
         return properties.isAgentRoutingEnabled() && canVerifyAnswer();
     }
 
-    /** Publishing a KB answer is independent of the optional agent planning switch. */
+    /** Publishing a KB answer is independent of the optional agent planning switch and embedding/DB load. */
     public boolean canVerifyAnswer() {
         if (!isEnabled()) return false;
         String protocol = properties.getProtocol();
         boolean supported = "systemone".equalsIgnoreCase(protocol) || "openai-chat".equalsIgnoreCase(protocol);
-        return supported && limits.jev.pressure() < 1 && limits.embedding.pressure() < 1 && limits.database.pressure() < 1;
+        return supported && limits.jev.admission().availablePermits() > 0;
     }
 
     /** One native multi-question request. Never enqueue speculative work behind normal ranking. */
@@ -337,6 +337,7 @@ public class JevDecisionClient implements AutoCloseable {
                     "choice" and "probabilities". Copy one missing subject or qualifier VERBATIM from the query
                     (4-96 characters, never the whole query). For deep_read also add "source":N from 来源N.
                     Omit these fields if unsure. Do not add probability keys.
+                    Keep every noul key (sufficient, coverage, consistent, fit_answer, lead) as a bare JSON number in [0,1].
                     """;
         }
         var payload = new LinkedHashMap<String, Object>();
@@ -349,7 +350,8 @@ public class JevDecisionClient implements AutoCloseable {
         payload.put("messages", List.of(
                 Map.of("role", "system", "content", systemPrompt),
                 Map.of("role", "user", "content", requestJson)));
-        var root = limits.jev.call(0, () -> send(payload, timeoutMs));
+        long queueWaitMs = Math.min(Math.max(500L, timeoutMs / 4), 3_000L);
+        var root = limits.jev.call(queueWaitMs, () -> send(payload, timeoutMs));
         String content = root.path("choices").path(0).path("message").path("content").asText("");
         JsonNode envelope = parseAnswersJson(content);
         JsonNode parsed = envelope.path("answers").isObject() ? envelope.path("answers") : envelope;
@@ -386,15 +388,7 @@ public class JevDecisionClient implements AutoCloseable {
             var value = parsed.path(name);
             if (value.isMissingNode() || value.isNull()) throw new IllegalStateException("JEV Chat 缺少判定项");
             if (spec instanceof Map<?, ?> fields && "noul".equals(fields.get("type"))) {
-                if (value.isNumber()) {
-                    answers.putObject(name).put("type", "noul").set("noul", value);
-                } else if (value.isObject() && !value.has("type") && value.path("noul").isNumber()) {
-                    var copy = ((com.fasterxml.jackson.databind.node.ObjectNode) value.deepCopy());
-                    copy.put("type", "noul");
-                    answers.set(name, copy);
-                } else {
-                    answers.set(name, value);
-                }
+                answers.set(name, normalizeNoulNode(value));
             } else if (spec instanceof Map<?, ?> fields && "choice".equals(fields.get("type")) && value.isObject()) {
                 answers.set(name, normalizeChoiceNode(value));
             } else {
@@ -402,6 +396,46 @@ public class JevDecisionClient implements AutoCloseable {
             }
         });
         return answers;
+    }
+
+    /** Normalize valid openai-chat noul scalar/object variants while failing closed on non-numeric values. */
+    private JsonNode normalizeNoulNode(JsonNode value) {
+        Double direct = parseNumericProbability(value);
+        if (direct != null) {
+            return json.createObjectNode().put("type", "noul").put("noul", direct);
+        }
+        if (value.isObject()) {
+            Double extracted = null;
+            for (String key : List.of("noul", "probability", "score", "value")) {
+                if (value.has(key)) {
+                    extracted = parseNumericProbability(value.get(key));
+                    if (extracted != null) break;
+                }
+            }
+            if (extracted != null) {
+                var copy = (com.fasterxml.jackson.databind.node.ObjectNode) value.deepCopy();
+                copy.put("type", "noul");
+                copy.put("noul", extracted);
+                return copy;
+            }
+        }
+        return value;
+    }
+
+    private static Double parseNumericProbability(JsonNode node) {
+        if (node == null || node.isNull() || node.isMissingNode() || node.isBoolean()) return null;
+        if (node.isNumber()) {
+            double v = node.asDouble(Double.NaN);
+            return Double.isFinite(v) ? v : null;
+        }
+        if (node.isTextual()) {
+            String s = node.textValue().trim();
+            if (s.matches("[0-9]+(\\.[0-9]+)?")) {
+                double v = Double.parseDouble(s);
+                return Double.isFinite(v) ? v : null;
+            }
+        }
+        return null;
     }
 
     /** Fill omitted "type":"choice" and renormalize minor (<=0.05) LLM rounding drift in probabilities. */

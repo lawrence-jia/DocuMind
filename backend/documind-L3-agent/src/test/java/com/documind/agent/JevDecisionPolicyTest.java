@@ -73,6 +73,12 @@ class JevDecisionPolicyTest {
         scores.withObject("/bad_citation").put("noul", .01);
         scores.withObject("/evidence_supports").put("noul", .6);
         assertEquals(VerifyVerdict.NEEDS_REPAIR, decideAnswerReview(false, true, List.of(), scores, 3, false, true).verdict());
+        var step0Partial = reviewPayload(.50, .92, .45, .02, .70);
+        step0Partial.putObject("qualified_partial").put("type", "noul").put("noul", .92);
+        assertEquals(VerifyVerdict.NEEDS_RESEARCH,
+                decideAnswerReview(false, true, List.of(), step0Partial, 0, true, true, true).verdict());
+        assertEquals(VerifyVerdict.PERMIT,
+                decideAnswerReview(false, true, List.of(), step0Partial, 1, true, true, false).verdict());
     }
 
     @Test
@@ -287,12 +293,11 @@ class JevDecisionPolicyTest {
         assertEquals(new IntakeGap(query, 0, true), intakeGap(query, 3, scores, decideIntake(scores)));
     }
 
-    @Test void borderlineSupportRequiresIndependentAgreementAndGoodCitations() {
-        var raw = reviewPayload(.95, .75, .05, .01, .98);
-        assertEquals(VerifyVerdict.NEEDS_REPAIR, decideAnswerReview(false, true, List.of(), raw, 2, false, true).verdict());
-        raw.putObject("misread").put("type", "noul").put("noul", .02);
-        assertEquals(VerifyVerdict.PERMIT, decideAnswerReview(false, true, List.of(), raw, 2, false, true).verdict());
-        raw.withObject("/bad_citation").put("noul", .21);
-        assertEquals(VerifyVerdict.NEEDS_REPAIR, decideAnswerReview(false, true, List.of(), raw, 2, false, true).verdict());
+    @Test void borderlineSupportRespectsRepairThresholdAndStricterStepZeroGate() {
+        var raw = reviewPayload(.95, .60, .05, .30, .98);
+        assertEquals(VerifyVerdict.PERMIT, decideAnswerReview(false, true, List.of(), raw, 2, false, true, false).verdict());
+        assertEquals(VerifyVerdict.NEEDS_REPAIR, decideAnswerReview(false, true, List.of(), raw, 1, false, true, true).verdict());
+        raw.withObject("/bad_citation").put("noul", .50);
+        assertEquals(VerifyVerdict.NEEDS_REPAIR, decideAnswerReview(false, true, List.of(), raw, 2, false, true, false).verdict());
     }
 }

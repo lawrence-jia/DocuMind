@@ -2,7 +2,7 @@
 
 **固定 200 道题，共用一个包含 24,265 条原始语料的知识库。** 同一问题在不同版本上面对相同的干扰文档。目标是验证混合检索、证据选择和动态补查的收益，并定位退化发生在哪个阶段。
 
-V7 的向量和普通重排模型分别是 `BAAI/bge-m3` 与 `BAAI/bge-reranker-v2-m3`。智能推理在首轮取证、继续检索和回答校验时按需调用 JEV。JEV 和 Keel 问答均通过本机 WorkBuddyAI 调用 `workbuddy-ai/deepseek-v4.1-flash`。
+V8 的向量和普通重排模型分别是 `BAAI/bge-m3` 与 `BAAI/bge-reranker-v2-m3`。智能推理在首轮取证、继续检索和回答校验时按需调用 JEV（`reasoning_effort=none`），主问答由 Keel 通过本机 WorkBuddyAI 调用 `workbuddy-ai/deepseek-v4.1-flash`。
 
 ## 限额小样本
 
@@ -29,53 +29,45 @@ python3 evaluation/probe_agent.py --out evaluation/results/dm200/my_probe --qids
 
 本机记录位于 `results/dm200/v8_gates_4/`，包含请求、响应、耗时和离线判定。未重新检索真实知识库、生成答案或判分，未重测 WeKnora。这些观测无法推算 V8 的端到端耗时、正确率或无答案题表现。
 
-## V7 智能推理测评（封盘版）
+## V8 智能推理测评（最终封盘版）
 
-最终封盘的干净版 V7 移除了面向错题的正则启发式规则，保留通用重排预算保护、多跳去重前置、三边界 JEV 调度与原文锚定纠偏，并配合新版 Keel（`accepted` 排队可取消与流式尾帧兼容）以 4 并发完成测评：
+最终封盘的 V8 版本保留了三边界 JEV 调度、多跳去重前置、独立 `limits.rerank` 池、单库 `FallbackPolicy`（`STRICT_ABSTAIN` / `GENERAL_FALLBACK`）、`INTAKE` 变体容错（`INTAKE INVALID` 清零）、第 0 步 `qualified_partial` 防偷懒补查与 8,500 字引文核验窗口，并与 WeKnora 智能推理严格对齐主模型参数（`workbuddy-ai/deepseek-v4.1-flash`、`KEEL_REASONING_EFFORT=medium`、`KEEL_TEMPERATURE=0.7`、`max_tokens=16384`，4 并发，**0 合并独立全量 200 题**）：
 
-- **独立全量 200 题基座（`v7_clean_c4`）**：180 道可回答题有据正确 141/180（78.33%），20 道无答案题 0/20 无依据断言，成功请求平均耗时 13.89 秒、P50 11.23 秒、P95 36.25 秒，全流程仅 2 次重排回退。
-- **4 项通用修复后定向覆盖 24 题合并（`v7_clean_merged_t24`）**：针对全量基座中 WeKnora 智能推理胜出的 24 道题进行 4 并发定向复测（挽回 14/24，首轮 JEV 解析失效与超时归零，全部证据覆盖率 46.5% → 70.5%，均值 17.54s → 12.67s）并完全覆盖合并后，200 题总指标为：
-  - **有据正确**：**155/180（86.11%）**（多证据 78/100 = 78.00%，企业题 74/80 = 92.50%）
-  - **证据充分率**：**166/180（92.22%）**，**Recall@5**：**82.50%**，**前五完整命中**：**68.89%**，**全部证据覆盖**：**90.42%**
-  - **无答案题无依据断言**：**0/20**（对照 WeKnora 智能推理 7/20）
-  - **耗时（成功请求，4 并发）**：平均 **13.30s**（含重试 14.47s），P50 **10.00s**，P95 **34.88s**（对照 WeKnora 智能推理归档 30.88s / 15.61s / 108.41s，历史估计并发 2）
+- **有据正确率**：**158/180（87.78%）**（多证据 **80/100 = 80.00%**、单证据 **78/80 = 97.50%**、企业题 **77/80 = 96.25%**、中文新闻 **53/60 = 88.33%**、MuSiQue **20/30 = 66.7%**、MultiHop **8/10**）
+- **证据充分率 / 全部证据覆盖**：**165/180（91.67%）** / **94.40%（160/180 全命中）**，**Complete@5 67.78%**，**Recall@5 80.60%**，**MRR@5 86.30%**
+- **无答案题无依据断言**：**0/20（0%，19 拒答 + 1 披露）**（对照 WeKnora 智能推理 7/20 = 35%）
+- **耗时（4 并发）**：平均 **19.23s**、P50 **14.47s**、P95 **49.95s**、Max **81.25s**（对照 WeKnora 智能推理归档 30.88s / 15.61s / 108.41s，均耗快 **37.7%**、P95 快 **53.9%**）
+- **运行可靠性**：200 题总尝试 204 次（4 题临时超时/租约失效补跑成功），`INTAKE INVALID = 0/200`；200/200 自动盲评完成。
 
-原始材料与汇总报告（`results/dm200/v7_clean_c4/report.md`、`results/dm200/v7_clean_fix_t24/report.md`、`results/dm200/v7_clean_merged_t24/report.md`）由 Git 忽略，保留在测评机器上。
+原始材料与汇总报告（`results/dm200/v8_aligned_medium_c4/report.md`、`summary.json`）由 Git 忽略，保留在测评机器上。
 
-使用以下命令可在新的目录独立测评。运行前核对 Keel 的实际模型和网关，保持服务端配置和知识库版本固定。运行环境需要 Python、`requests`、本机 DocuMind 和已完成入库的 DM200。每题一个独立会话，先采集回答，再冻结输入，最后打乱顺序判分。已有的成功题请保留原始响应与链路。
+使用以下命令可在新的目录独立测评。运行前核对 Keel 的实际模型、温度与思考档位，保持服务端配置和知识库版本固定。运行环境需要 Python、`requests`、本机 DocuMind 和已完成入库的 DM200。每题一个独立会话，先采集回答，再冻结输入，最后打乱顺序判分。已有的成功题请保留原始响应与链路。
 
 ```sh
-out=evaluation/results/dm200/new_v7_run/documind
-python3 evaluation/run_dm200.py --out "$out" --mode AGENT --concurrency 4 --request-timeout 300
-python3 evaluation/report_agent_run.py freeze --out "$out" --server-timings
-python3 evaluation/judge_dm200.py --out "$out/judged" --workers 4
-python3 evaluation/report_agent_run.py report --out "$out"
+out=evaluation/results/dm200/new_v8_run
+python3 evaluation/run_dm200.py --out "$out" --mode AGENT --concurrency 4 --request-timeout 330
+python3 evaluation/judge_dm200.py --out "$out" --workers 2
 ```
 
-`--server-timings` 让逐题表统一使用服务端计时。省略时需要 200 份完整客户端耗时。汇总分别统计各自有效样本的均值、最近秩 P50 和 P95，保留首轮及计入失败重试的耗时。只补未成功提交的题时，核对失败题号后向采集命令追加 `--qids` 和 `--retry-failed`。裁判格式失败时，判分命令追加 `--retry-failed`，不重新调用问答模型。
+## 四组正式全量测评对照
 
-## 四组历史全量测评
+当前测评机仅保留 DocuMind 两种模式与 WeKnora 两种模式共四份正式全量基线。检索和有据正确率使用 180 道有标准证据的题，20 道无答案题另计。
 
-以下结果保留原来的归档口径。V6 智能推理复用了 166 题 V5 记录，另有 34 题重新测评。检索和有据正确率使用 180 道有标准证据的题，20 道无答案题另计。
-
-| 系统与模式 | 结果目录 | Recall@5 | 前五完整命中 | 全部证据覆盖 | 有据正确 | 企业题有据正确 |
-| --- | --- | ---: | ---: | ---: | ---: | ---: |
-| DocuMind 智能推理（Keel Agent + JEV） | `agent_keel_jev_v6_merged_wb` | 83.84% | 71.11% | 94.31% | **163/180** | **78/80** |
-| WeKnora 智能推理 | `weknora_smart_reasoning` | 81.34% | 67.22% | 94.21% | 157/180 | 77/80 |
-| DocuMind 快速问答（Jev 1.16） | `run_004_jev116` | 85.74% | 72.78% | 90.23% | 153/180 | 74/80 |
-| WeKnora 快速问答 | `weknora_quick_answer` | 71.81% | 61.11% | 73.06% | 106/180 | 44/80 |
-
-- DocuMind 智能推理（`agent_keel_jev_v6_merged_wb`）在 180 道可回答题上达到 **163/180（90.56%）** 有据正确（单证据 79/80、多证据 84/100），20 道无答案题无依据断言为 **0/20**（拒答 18、披露补充 2）；完整耗时 P50/P95 为 27.29/114.57 秒。
-- DocuMind 快速问答（`run_004_jev116`）达到 **153/180（85.00%）** 有据正确，完整耗时 P50/P95 为 7.83/40.72 秒。
+| 系统与模式 | 结果目录 | Recall@5 | 前五完整命中 | 全部证据覆盖 | 有据正确 | 企业题有据正确 | 无答案断言 | 平均 / P95 耗时 |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| **DocuMind 智能推理（V8 封盘版，c=4）** | `v8_aligned_medium_c4` | 80.60% | 67.78% | **94.40%** | **158/180** | **77/80** | **0/20** | **19.23s / 49.95s** |
+| WeKnora 智能推理 | `weknora_smart_reasoning` | 81.34% | 67.22% | 94.21% | 157/180 | **77/80** | 7/20 | 30.88s / 108.41s |
+| DocuMind 快速问答（Jev 1.16） | `run_004_jev116` | **85.74%** | **72.78%** | 90.23% | 153/180 | 74/80 | 5/20 | 14.64s / 40.72s |
+| WeKnora 快速问答 | `weknora_quick_answer` | 71.81% | 61.11% | 73.06% | 106/180 | 44/80 | 0/20 | 6.93s / 13.02s |
 
 ### 本机查阅
 
 `data/` 与 `results/` 由 Git 忽略。以下路径相对 `evaluation/results/dm200/`，查看无需调用模型。
 
-- `agent_keel_jev_v6_merged_wb/`：DocuMind 智能推理全量 200 题 `predictions.jsonl`、`grades.jsonl`、`failures.json`、`summary.json`、`config.json` 与 `report.md`。
+- `v8_aligned_medium_c4/`：DocuMind 智能推理 V8 最终封盘版全量 200 题 `predictions.jsonl`、`traces.jsonl`、`cases.jsonl`、`retrieval.jsonl`、`grades.jsonl`、`summary.json`、`config.json` 与 `report.md`。
 - `run_004_jev116/`：DocuMind 快速问答 `report.md`、`summary.json` 与 `config.json`。
 - `weknora_quick_answer/` 与 `weknora_smart_reasoning/`：WeKnora 两种模式的 `report.md`、`summary.json` 与 `config.json`。
-- `RECOVERY_NOTE.md`：四份归档结果的来源与保留范围说明。
+- `RECOVERY_NOTE.md`：四份最终归档结果的来源与保留范围说明。
 
 ## Keel 智能推理全量测评
 

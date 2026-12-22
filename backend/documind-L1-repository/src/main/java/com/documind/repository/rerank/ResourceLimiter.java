@@ -12,7 +12,7 @@ import java.util.function.Supplier;
 /** Per-instance limits. The admission semaphore bounds active + waiting callers. */
 @Component
 public class ResourceLimiter {
-    public final Pool database, jev, chat, embedding;
+    public final Pool database, jev, rerank, chat, embedding;
 
     public ResourceLimiter(@Value("${rag.limits.database:6}") int db,
                            @Value("${rag.limits.jev:4}") int judge,
@@ -24,6 +24,7 @@ public class ResourceLimiter {
         database = new Pool(db, queue, wait);
         chat = new Pool(generation, queue, wait);
         jev = shared ? chat : new Pool(judge, queue, wait);
+        rerank = new Pool(judge, queue, wait);
         embedding = shared ? chat : new Pool(embed, queue, wait);
     }
 

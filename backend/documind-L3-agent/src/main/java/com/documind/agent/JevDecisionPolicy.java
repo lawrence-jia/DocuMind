@@ -393,26 +393,29 @@ final class JevDecisionPolicy {
             // enforce stricter thresholds so multi-doc enterprise/CRUD sub-questions are not answered partially.
             double repairThreshold = intakeRequiredResearch ? STEP0_RESEARCH_REPAIR_THRESHOLD : ANSWER_REPAIR_THRESHOLD;
             double missingThreshold = intakeRequiredResearch ? STEP0_RESEARCH_MISSING_THRESHOLD : ANSWER_MISSING_SEARCH_THRESHOLD;
+            double maxBadCitation = 1.0 - repairThreshold;
             List<String> failed = new ArrayList<>();
             if (addresses.probability() < repairThreshold) failed.add("addresses_task=" + fmt(addresses.probability()));
             boolean partial = answers.has("qualified_partial")
                     && NoulScore.parse(answers.path("qualified_partial"), "qualified_partial").probability() >= MIN_FIT;
-            boolean supported = supports.probability() >= MIN_FIT && badCitation.probability() <= LOW_GAIN
+            boolean supported = supports.probability() >= 0.70 && badCitation.probability() <= 0.30
                     && misread < MISREAD_THRESHOLD;
+            if (partial && canSearchMore && (intakeRequiredResearch || searchRounds < 1)) {
+                failed.add("qualified_partial_before_search");
+                return new AnswerVerdict(VerifyVerdict.NEEDS_RESEARCH, FallbackReason.LOW_FIT,
+                        kbHasAnswer.probability(), List.copyOf(failed),
+                        "[JEV Evidence Gap: " + String.join(", ", failed) + "] "
+                                + "当前尚未充分检索知识库，不能仅凭首轮材料只答部分并提前声明其余信息缺失。"
+                                + "本步必须先调用 search、search_batch 或 read 补查缺失的实体、中间跳或限定条件，再完整作答。");
+            }
             if (partial && supported && (!canSearchMore || missing.probability() < missingThreshold)) {
                 return new AnswerVerdict(VerifyVerdict.PERMIT, FallbackReason.NONE,
                         kbHasAnswer.probability(), List.of("qualified_partial"), "");
             }
-            // A marginal score alone need not force another generation when the independent
-            // checks agree on a complete answer. Partial answers still require full support.
-            boolean corroborated = !partial && !intakeRequiredResearch && supports.probability() >= .75
-                    && addresses.probability() >= .90 && kbHasAnswer.probability() >= .90
-                    && badCitation.probability() <= .10 && missing.probability() <= .10
-                    && answers.has("misread") && misread <= .10;
-            if (!corroborated && (supports.probability() < MIN_FIT || misread >= MISREAD_THRESHOLD))
+            if (supports.probability() < repairThreshold || misread >= MISREAD_THRESHOLD)
                 failed.add("evidence_supports=" + fmt(supports.probability()));
             if (missing.probability() >= missingThreshold) failed.add("missing_evidence=" + fmt(missing.probability()));
-            if (badCitation.probability() > LOW_GAIN) failed.add("bad_citation=" + fmt(badCitation.probability()));
+            if (badCitation.probability() > maxBadCitation) failed.add("bad_citation=" + fmt(badCitation.probability()));
 
             if (failed.isEmpty()) {
                 return new AnswerVerdict(VerifyVerdict.PERMIT, FallbackReason.NONE,

@@ -50,6 +50,19 @@ class JevDecisionClientChoiceTest {
                     + normalized.at("/select/probabilities/deep_read").asDouble()
                     + normalized.at("/select/probabilities/escalate").asDouble();
             assertEquals(1.0, sum, 1e-6);
+            var variantObj = client.expandAgentAnswers(json.readTree(
+                    "{\"valid\":{\"type\":\"noul\",\"probability\":0.88},\"select\":{\"type\":\"choice\",\"choice\":\"deep_read\"}}"),
+                    questions);
+            assertEquals("noul", variantObj.at("/valid/type").asText());
+            assertEquals(0.88, variantObj.at("/valid/noul").asDouble(), 1e-9);
+            var variantStr = client.expandAgentAnswers(json.readTree(
+                    "{\"valid\":\"0.75\",\"select\":{\"type\":\"choice\",\"choice\":\"deep_read\"}}"),
+                    questions);
+            assertEquals(0.75, variantStr.at("/valid/noul").asDouble(), 1e-9);
+            var boolNotNormalized = client.expandAgentAnswers(json.readTree(
+                    "{\"valid\":true,\"select\":{\"type\":\"choice\",\"choice\":\"deep_read\"}}"),
+                    questions);
+            assertTrue(boolNotNormalized.path("valid").isBoolean());
         }
     }
 

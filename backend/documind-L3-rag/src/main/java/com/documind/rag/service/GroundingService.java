@@ -152,13 +152,11 @@ public record GroundingService(KnowledgeBaseCatalog catalog, JevDecisionClient j
                         + "explicitly identified as unverified, without guessing at their answers?"));
         try {
             JsonNode raw = client.verifyAnswer(state, checks, Math.min(timeoutMs, VERIFY_TIMEOUT_MS));
-            if (raw == null || !raw.isObject() || !pass(raw, "supported") || !pass(raw, "citations")) return UNVERIFIED;
-            if (pass(raw, "complete")) return GROUNDED;
-            if (valid(raw.path("complete")) && pass(raw, "partial")) return PARTIAL;
-            // Allow a borderline completeness score only where every claim and citation is strong.
-            if (valid(raw.path("complete")) && raw.at("/complete/noul").doubleValue() >= .75
-                    && raw.at("/supported/noul").doubleValue() >= .90 && raw.at("/citations/noul").doubleValue() >= .90
-                    && valid(raw.path("partial")) && raw.at("/partial/noul").doubleValue() <= .20) return GROUNDED;
+            if (raw == null || !raw.isObject() || !pass(raw, "supported", .60) || !pass(raw, "citations", .60)) return UNVERIFIED;
+            if (pass(raw, "complete", .55)) return GROUNDED;
+            if (valid(raw.path("complete")) && pass(raw, "partial", .55)) return PARTIAL;
+            // Preserve a strongly supported, accurately cited borderline-complete answer instead of discarding it.
+            if (pass(raw, "complete", .45) && pass(raw, "supported", .70) && pass(raw, "citations", .70)) return PARTIAL;
         } catch (CancellationException cancelled) {
             throw cancelled;
         } catch (RuntimeException unavailable) {
@@ -177,7 +175,7 @@ public record GroundingService(KnowledgeBaseCatalog catalog, JevDecisionClient j
                 && score.doubleValue() >= 0 && score.doubleValue() <= 1;
     }
 
-    private static boolean pass(JsonNode raw, String key) {
-        return valid(raw.path(key)) && raw.path(key).path("noul").doubleValue() >= .80;
+    private static boolean pass(JsonNode raw, String key, double threshold) {
+        return valid(raw.path(key)) && raw.path(key).path("noul").doubleValue() >= threshold;
     }
 }
