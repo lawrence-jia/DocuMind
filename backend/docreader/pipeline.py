@@ -261,6 +261,12 @@ def extract(request, data=None):
     if isinstance(image_sources, str):
         image_sources = json.loads(image_sources)
     assets, edits, total_bytes, ocr_count = [], [], 0, 0
+    read_images = policy != "off" and options.get("defer_ocr") != "true"
+    if read_images and document.images and not shutil.which("tesseract"):
+        if policy == "always" or file_type in IMAGE_FORMATS or "scanned_pdf" in image_sources.values():
+            raise ValueError("此文件需要 OCR，请安装 Tesseract 和相应语言包，或上传含可复制正文的文档")
+        read_images = False
+        document.metadata["ocr_skipped_reason"] = "tesseract_unavailable"
     recognized_regions = {}
     for ref, encoded in document.images.items():
         raw = base64.b64decode(encoded, validate=True)
@@ -278,7 +284,7 @@ def extract(request, data=None):
             raise ValueError("提取的图片资产超过资源上限")
         source = image_sources.get(ref, "embedded_image")
         ocr_text = ""
-        if policy != "off" and options.get("defer_ocr") != "true":
+        if read_images:
             ocr_text, regions = ocr_image_layout(raw, options.get("ocr_language", "chi_sim+eng"))
             recognized_regions[ref] = regions
             ocr_count += 1

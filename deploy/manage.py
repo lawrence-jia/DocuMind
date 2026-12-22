@@ -39,8 +39,7 @@ def reader_env():
     key = next((line.partition('=')[2].strip() for line in lines if line.startswith('DOCREADER_API_KEY=')), '')
     if not key:
         raise SystemExit('Missing DOCREADER_API_KEY in deploy/.env')
-    path = str(DEPLOY / 'private/ocr/bin') + os.pathsep + os.environ.get('PATH', '')
-    return {**os.environ, 'PATH': path, 'DOCREADER_API_KEY': key, 'DOCREADER_GRPC_HOST': '127.0.0.1',
+    return {**os.environ, 'DOCREADER_API_KEY': key, 'DOCREADER_GRPC_HOST': '127.0.0.1',
             'DOCREADER_GRPC_PORT': str(APPS['docreader'][0])}
 
 

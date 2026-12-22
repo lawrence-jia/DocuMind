@@ -37,6 +37,22 @@ def pdf(scanned=True):
     return result.getvalue()
 
 
+def test_optional_ocr_without_tesseract(monkeypatch):
+    monkeypatch.setenv("PATH", "")
+    image = io.BytesIO()
+    Image.new("RGB", (20, 20), "white").save(image, format="PNG")
+    encoded = base64.b64encode(image.getvalue()).decode()
+    data = f"正文\n\n![配图](data:image/png;base64,{encoded})".encode()
+    result = extract(request(data, "md"))
+    assert "正文" in result["markdown_content"]
+    assert result["image_refs"][0]["ocr_text"] == ""
+    assert result["metadata"]["ocr_skipped_reason"] == "tesseract_unavailable"
+    assert "789" in extract(request(pdf(False), "pdf"))["markdown_content"]
+    for payload in (request(data, "md", ocr_mode="always"), request(image.getvalue(), "png"), request(pdf(), "pdf")):
+        with pytest.raises(ValueError, match="Tesseract"):
+            extract(payload)
+
+
 def test_mixed_pdf_preserves_native_and_ocr_content_with_exact_pages():
     result = extract(request(pdf(), "pdf", ocr_language="eng"))
     text = result["markdown_content"]

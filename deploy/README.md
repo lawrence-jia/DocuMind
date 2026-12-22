@@ -63,7 +63,9 @@ JEV 会将相关查询、对话上下文或候选片段发给判定服务。批�
 
 ## 文档解析
 
-首次部署时在仓库根目录执行 `(cd backend/docreader && uv sync --frozen)`，准备 Python 3.12 及以上版本的项目虚拟环境。宿主机安装 LibreOffice 并确保能找到 `soffice`。扫描版 PDF 还需 Tesseract 和 `chi_sim`、`eng` 语言包。启动器优先使用本机私有的 `deploy/private/ocr/bin`，然后从系统 PATH 查找 OCR 程序。项目虚拟环境、OCR 本地依赖和私有密钥均不入库。
+首次部署时在仓库根目录执行 `(cd backend/docreader && uv sync --frozen)`，准备 Python 3.12 及以上版本的项目虚拟环境。宿主机安装 LibreOffice 并确保能找到 `soffice`。
+
+OCR 按需安装。需要识别扫描页和图片文字时，在启动环境的 `PATH` 中提供 `tesseract`，并安装所需语言包（默认 `chi_sim` 和 `eng`）。未安装时，内置解析器在 `auto` 模式下保留正文和内嵌图片，跳过配图识别。遇到扫描页、单独上传的图片或强制识别请求时会提示缺少 OCR。
 
 在 `deploy/.env` 设置 `DOCREADER_API_KEY`，可使用 `openssl rand -hex 32` 生成。直接填写十六进制值，Java 和 Python 共用该密钥。修改后通过 `./deploy/manage.py restart` 同步两端。统一启动时请保持 50051 端口空闲，无需另外启动 Docker 版 DocReader。
 
