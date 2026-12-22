@@ -41,7 +41,7 @@ V8 的向量和普通重排模型分别是 `BAAI/bge-m3` 与 `BAAI/bge-reranker-
 
 | 用途 | 脚本 | 是否调用模型 |
 | --- | --- | --- |
-| 离线构建、上传语料、只读验收 | [build.py](build.py)、[prepare_dm200.py](prepare_dm200.py)、[verify_dm200.py](verify_dm200.py) | 上传后由服务端向量化 |
+| 上传语料、只读验收 | [prepare_dm200.py](prepare_dm200.py)、[verify_dm200.py](verify_dm200.py) | 上传后由服务端向量化 |
 | 限额抽测 | [probe_agent.py](probe_agent.py) | 问答和判分，每批最多 4 题 |
 | 对比两个本机实例 | [compare_agent.py](compare_agent.py) | 两端各预热 1 题、测 20 题，共 42 次问答，详见[配对试验](../docs/02-architecture/07-jev-agent.md) |
 | 正式问答 | [run_dm200.py](run_dm200.py) | Documind快速回答或 Documind智能推理 |
@@ -96,18 +96,12 @@ python3 evaluation/report_dm200.py --out "$out"
 
 按用途控制规模。[Databricks](https://docs.databricks.com/aws/en/agents/tutorials/ai-cookbook/evaluate-define-quality)建议评估集优先做到 100–200 题，[Dropbox Dash](https://dropbox.tech/machine-learning/practical-blueprint-evaluating-conversational-ai-at-scale-dash)每次 PR 检查约 150 道固定查询。DM200 用于固定版本回归。公开题已参与过历史实验，中文题主要来自新闻，企业材料来自模拟公司，无答案题只覆盖英文。分组结果不能直接推算线上准确率或中文企业用户满意度。
 
-## 数据和复现
+## 固定测评数据
 
-在仓库根目录使用 Python 3.9+ 标准库构建。默认从 `evaluation/data/sources/` 读取冻结的四个题源。该目录仅在本机保存，和生成的 `data/dm200/` 一起备份。新检出仓库需要恢复源文件或用 `--source` 指定同结构的快照。以下两条命令任选一条，已有成品时用第二条核对，构建器拒绝覆盖已有输出。不同 SQLite 版本生成的数据库文件哈希可能不同，本机用 `/usr/bin/python3` 可逐字节重建原始文件。
-
-```bash
-python3 evaluation/build.py
-python3 evaluation/build.py --out evaluation/data/check
-```
+直接使用本机的 `evaluation/data/dm200/`。题单、参考答案和入库文件均已固定，复测时无需重新选题。该目录由 Git 忽略，在其他机器上运行时需要提供完整的同版数据集。仓库中的[锁定清单](dm200.lock.json)仅用于校验内容。
 
 | 本地文件 | 用法 |
 | --- | --- |
-| `evaluation/data/sources/` | 企业库 10K 原文与标注、四组候选题、其余三库正文、MultiHop-RAG 原始问题与来源清单 |
 | `evaluation/data/dm200/questions.csv` | 人工审题，含题目、参考答案、来源与证据编号 |
 | `evaluation/data/dm200/dm200.sqlite` | 离线标注库，包含问题表 `questions`、语料表 `passages` 和关联表 `qrels` |
 | `evaluation/data/dm200/dataset.jsonl` | 每行一题，保留原题号、答案、全局证据编号 `pids` 与对应正文 |
@@ -125,16 +119,13 @@ python3 evaluation/prepare_dm200.py
 python3 evaluation/verify_dm200.py
 ```
 
-- 上传前验证 47 个源文件与冻结清单。目标知识库名为 DM200，集合名为 `dm200_bge_m3`，同时打开向量检索与关键词检索。按标题切分，目标长度为 4,096 字符，重叠为 0。保留完整结构时单块可能更长。关闭自动摘要、标签和问题生成。
+- 上传前验证 47 个 Markdown 文件与冻结清单。目标知识库名为 DM200，集合名为 `dm200_bge_m3`，同时打开向量检索与关键词检索。按标题切分，目标长度为 4,096 字符，重叠为 0。保留完整结构时单块可能更长。关闭自动摘要、标签和问题生成。
 - 脚本通过上传接口提交文件，同一时间最多处理四份文档。DocuMind 负责解析、分块、向量化和发布，按单实例的请求和 token 预算调整发送速度。重启时复用同名同哈希的已上传文件。有失败文档时先排查分块日志，处理后再续传。不要修改原始语料或向数据库手工补向量。
 - 验收脚本只读本地数据。从 SQLite 按段落编号还原上传文件并核对哈希，再与按序拼接的已发布正文比对，忽略空白及解析时清理的 NUL、BOM。另检查题目与证据的数量和外键、向量维度、模型签名和输入哈希。验收通过后再进行检索质量测评。
 
-### 选题与证据校验
+### 题目与标准证据
 
-- [构建器](build.py)从 `benchmark_1000` 读取各题源，企业题结合 `EnterpriseRAG-Bench/dataset_470_10k` 的完整万条语料及题型元数据。每层按 `SHA-256("42|题源键|原题号")` 升序取样，题源键见脚本。最终题号按问题正文哈希排序。
-- 企业题选单证据和 2–6 条不同证据两组，避开重复标注及过长证据清单。中文题按 1、2、3 条证据各取 20 题。新闻可回答题含时间和比较各 4 题，正反答案各半，另有推断 2 题。
-- 无答案题取自本地原始 MultiHop-RAG 的 `null_query`。固定 20 个题号，检查原始无证据标注，并在合库后检查关键实体全名缺失。此检查无法排除别名、翻译或其他等价证据，首次正式判分前需逐题复核。MultiHop-RAG 的 `source_qid` 为原始 JSON 数组从 1 开始的行号，其余为各自题集中的题号。
-- 原始段落按题源分配全局唯一编号，保留原始编号和分包文件名。构建时比对标注正文、题源编号、数据库外键及冻结的内容摘要。更新语料或题单时另起版本，旧分数保留原版本号。
+企业题分为单证据和 2–6 条证据两组，中文题按 1、2、3 条证据各取 20 题。20 道无答案题来自 MultiHop-RAG 的 `null_query`。题单保留了原题号 `source_qid` 和全局证据编号 `pids`。MultiHop-RAG 的原题号按原始 JSON 数组从 1 开始计数。
 
 在 SQLite 中可直接展开一道题的证据，替换末行题号即可。
 
