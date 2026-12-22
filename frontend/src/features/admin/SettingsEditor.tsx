@@ -35,7 +35,7 @@ const notes: Record<string, string> = {
   向量模型: '已有索引依赖当前模型和维度，切换模型需要重建向量索引。',
   向量批处理: 'USER 按用户隔离。SHARED 允许多个用户共享合批，仅适合可信的单租户环境。',
   资源限流: '共享并发池时，JEV 和向量请求使用对话模型的并发上限。',
-  生成与兜底: '严格模式只依据知识库，混合模式会标注补充知识，开放模式允许直接生成。',
+  生成与兜底: '通用知识回答由各知识库单独控制。仅在确认无依据、未带附件且所有选中库均允许时启用。',
   上传与解析: '单文件和单次请求还受部署中的上传限制约束。',
   对话模型: '模型标识用于业务引用。更换上游时请修改模型名称和服务地址，视觉模型需要支持图片。',
   反馈召回: '选择检索时启用的反馈通道，全部关闭时沿用原始排序。',
@@ -43,18 +43,14 @@ const notes: Record<string, string> = {
   重排模型: '重排服务需要先部署并启用候选模型。',
 }
 const choices: Record<string, string> = {
-  FIXED: '固定文案',
-  MODEL: '模型回答',
-  STRICT: '严格溯源',
-  HYBRID_LABELED: '混合并标注',
-  OPEN: '开放回答',
   USER: '按用户隔离',
   SHARED: '共享批次',
 }
 function display(item: Item, value: Value) {
   if (item.key.endsWith('.apiKey')) return value ? '已配置' : '未配置'
   if (typeof value === 'boolean') return value ? '开启' : '关闭'
-  return choices[String(value)] || String(value) || '未指定'
+  if (item.key === 'ai.embeddingBatchIsolationMode') return choices[String(value)] || String(value)
+  return String(value) || '未指定'
 }
 const clean = (text: string) => text.toLowerCase().replace(/[\s._-]/g, '')
 function matches(i: Item, term: string) {

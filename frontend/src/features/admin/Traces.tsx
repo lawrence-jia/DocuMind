@@ -10,7 +10,6 @@ import { Badge, Details, Identifier, ms, PageTitle, useListParams } from './Comm
 export interface Run {
   traceId: string
   traceName: string
-  entryMethod: string
   conversationId: string
   taskId: string
   username: string
@@ -21,11 +20,9 @@ export interface Run {
   ttftMs: number | null
   question: string
   startTime: string
-  endTime: string
 }
 interface Node {
   nodeId: string
-  parentNodeId: string
   nodeType: string
   nodeName: string
   depth: number
@@ -35,7 +32,6 @@ interface Node {
   errorMessage: string
   durationMs: number | null
   startTime: string
-  endTime: string
   extraData: string
 }
 const path = '/rag/traces/runs'
@@ -183,7 +179,7 @@ export function TraceDetail() {
       <State q={q} />
       {r && !q.error && (
         <>
-          <section className="run-info">
+          <section>
             <h2>{r.traceName || '问答请求'}</h2>
             <div className="row split">
               <span>

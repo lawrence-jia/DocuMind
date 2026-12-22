@@ -43,6 +43,9 @@ export default function Mappings({ size }: { size: number }) {
       enabled: data.has('enabled'),
     }
     if (!body.sourceTerm || !body.targetTerm) return fail('请填写原词和目标词')
+    if ([body.sourceTerm, body.targetTerm].some((s) => Array.from(s).length > 128))
+      return fail('原词和目标词各不能超过 128 个字符')
+    if (Array.from(body.remark).length > 255) return fail('备注不能超过 255 个字符')
     wait(true)
     fail('')
     try {
@@ -118,11 +121,11 @@ export default function Mappings({ size }: { size: number }) {
           <form onSubmit={save}>
             <label>
               原词
-              <input name="sourceTerm" required maxLength={128} defaultValue={editing?.sourceTerm} />
+              <input name="sourceTerm" required defaultValue={editing?.sourceTerm} />
             </label>
             <label>
               目标词
-              <input name="targetTerm" required maxLength={128} defaultValue={editing?.targetTerm} />
+              <input name="targetTerm" required defaultValue={editing?.targetTerm} />
             </label>
             <label>
               优先级
@@ -137,7 +140,7 @@ export default function Mappings({ size }: { size: number }) {
             </label>
             <label>
               备注
-              <input name="remark" maxLength={255} defaultValue={editing?.remark} />
+              <input name="remark" defaultValue={editing?.remark} />
             </label>
             <label className="check">
               <input type="checkbox" name="enabled" defaultChecked={editing?.enabled ?? true} />

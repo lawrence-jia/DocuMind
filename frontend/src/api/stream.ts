@@ -1,9 +1,8 @@
 import { ApiError, parse, send, message } from './http'
-export interface Meta {
+interface Meta {
   taskId?: string
   conversationId?: string
   messageId?: string
-  traceId?: string
 }
 export type Stream<T = unknown> = Meta & {
   text: string
@@ -14,7 +13,8 @@ export type Stream<T = unknown> = Meta & {
   error?: string
 }
 export const initial = <T>(): Stream<T> => ({ text: '', sources: [], sequence: 0, status: 'running' })
-export type Payload<T> = Meta & {
+type Payload<T> = Meta & {
+  type?: string
   status?: string
   stage?: string
   delta?: string
@@ -23,30 +23,40 @@ export type Payload<T> = Meta & {
   error?: string
   content?: string
 }
+function withMeta<T>(state: Stream<T>, meta: Meta): Stream<T> {
+  return {
+    ...state,
+    taskId: meta.taskId ?? state.taskId,
+    conversationId: meta.conversationId ?? state.conversationId,
+    messageId: meta.messageId ?? state.messageId,
+  }
+}
 export function reduce<T>(s: Stream<T>, name: string, p: Payload<T>): Stream<T> {
   if (s.status !== 'running' || (s.taskId && p.taskId && p.taskId !== s.taskId)) return s
   switch (name) {
     case 'meta':
-      return { ...s, ...p, status: 'running' }
+      return withMeta(s, p)
     case 'progress':
       return { ...s, stage: p.stage }
     case 'sources':
       return { ...s, sources: p.sources ?? [] }
     case 'snapshot':
+      // The server replays persisted terminal answers with a fresh sequence of 1.
       return { ...s, text: p.content ?? '', sequence: p.sequence ?? 0 }
     case 'message':
+      if (p.type !== 'response' || !p.delta) return s
       return p.sequence != null && p.sequence <= s.sequence
         ? s
-        : { ...s, text: s.text + (p.delta ?? ''), sequence: p.sequence ?? s.sequence + 1 }
+        : { ...s, text: s.text + p.delta, sequence: p.sequence ?? s.sequence + 1 }
     case 'replaced':
       return { ...s, status: 'replaced' }
     case 'cancel':
-      return { ...s, status: 'cancel' }
+      return { ...withMeta(s, p), status: 'cancelled' }
     case 'error':
       return { ...s, status: 'error', error: p.error || '本轮未完成' }
     case 'finish':
       return {
-        ...s,
+        ...withMeta(s, p),
         status: p.status && p.status.toUpperCase() !== 'SUCCESS' ? p.status.toLowerCase() : 'done',
       }
     default:
@@ -115,9 +125,10 @@ export async function stream<T>(
       throw new Error('连接已断开')
     } catch (e) {
       if (signal.aborted) return
-      if (e instanceof ApiError && e.code === 'RAG_REQUEST_EXISTS' && e.data)
-        state = { ...state, ...(e.data as Meta), status: 'running' }
-      else if (e instanceof ApiError && e.status < 500) {
+      if (e instanceof ApiError && e.code === 'RAG_REQUEST_EXISTS' && !state.taskId) {
+        const registration = e.data as Meta | null
+        if (registration?.taskId) state = withMeta(state, registration)
+      } else if (e instanceof ApiError && e.status < 500) {
         state = { ...state, status: 'error', error: e.message }
         publish()
         return

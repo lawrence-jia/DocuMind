@@ -2,32 +2,34 @@ export interface User {
   userId: string
   username: string
   role: string
-  avatar: string
+  avatar: string | null
   preferences: { theme: string; pageSize: number }
 }
 export interface Page<T> {
   records: T[]
   total: number
-  size: number
   current: number
-  pages: number
 }
 export interface Conversation {
   conversationId: string
   title: string
-  lastTime: string
 }
 export interface Source {
   index: number
   docId: string
   docName: string
   chunkId: string
+  fileType?: string
   snippet: string
   sourceLocators?: { page?: number; source_hash?: string }[]
 }
 export interface Attachment {
   id: string
   name: string
+  kind: 'document' | 'image'
+  size: number
+  url: string
+  expiresAt?: string | number | null
   status: string
   errorMessage?: string
 }
@@ -37,6 +39,7 @@ export interface Entry {
   role: string
   status?: string
   sources?: Source[]
+  images?: Attachment[]
   attachments?: Attachment[]
   taskId?: string
   errorMessage?: string
@@ -47,13 +50,29 @@ export interface Scope {
 }
 export interface Library extends Scope {
   fallbackPolicy?: 'STRICT_ABSTAIN' | 'GENERAL_FALLBACK'
+  embeddingModel?: string | null
   documentCount: number
-  collectionName: string
   initStatus: string
   initError: string
   keywordEnabled: boolean
   vectorEnabled: boolean
   updateTime: string
+}
+export interface RagSettings {
+  upload: { maxFileSize: number; maxRequestSize: number }
+  rag: { default: { dimension: number } }
+  ai: {
+    embedding: {
+      defaultModel: string | null
+      candidates: {
+        id: string
+        model: string
+        enabled: boolean
+        dimension: number | null
+        serviceOrigin: string | null
+      }[]
+    }
+  }
 }
 export interface Document {
   id: string
@@ -61,13 +80,10 @@ export interface Document {
   kbId: string
   status: string
   publishedParseVersion?: number
-  fileType: string
-  fileSize: number
   enabled: boolean
   chunkCount: number
   parserEngine: string
   chunkStrategy: string
-  processingStage: string
   lifecycleStatus: string
   updateTime: string
 }

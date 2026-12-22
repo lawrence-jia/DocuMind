@@ -24,12 +24,12 @@ it('keeps split UTF-8 and multi-line data across arbitrary packet boundaries', a
 it('replaces snapshots, keeps sources and ignores late deltas or a different run', () => {
   let s = reduce(initial<number>(), 'meta', { taskId: '1' })
   s = reduce(s, 'sources', { sources: [2] })
-  s = reduce(s, 'message', { delta: 'A', sequence: 1 })
+  s = reduce(s, 'message', { type: 'response', delta: 'A', sequence: 1 })
   s = reduce(s, 'snapshot', { content: 'B', sequence: 2 })
-  expect(reduce(s, 'message', { delta: 'C', sequence: 2 })).toBe(s)
+  expect(reduce(s, 'message', { type: 'response', delta: 'C', sequence: 2 })).toBe(s)
   expect(reduce(s, 'cancel', { taskId: '2' })).toBe(s)
   s = reduce(s, 'replaced', {})
-  expect(reduce(s, 'message', { delta: 'X' })).toMatchObject({
+  expect(reduce(s, 'message', { type: 'response', delta: 'X' })).toMatchObject({
     text: 'B',
     status: 'replaced',
     sources: [2],
@@ -38,6 +38,7 @@ it('replaces snapshots, keeps sources and ignores late deltas or a different run
 
 it('uses only a matching terminal event and keeps partial output for cancellation or failure', () => {
   const state = reduce(reduce(initial(), 'meta', { taskId: 'run' }), 'message', {
+    type: 'response',
     sequence: 1,
     delta: '部分内容',
   })
@@ -49,5 +50,15 @@ it('uses only a matching terminal event and keeps partial output for cancellatio
     error: '执行中断',
     text: '部分内容',
   })
-  expect(reduce(state, 'cancel', {})).toMatchObject({ status: 'cancel', text: '部分内容' })
+  expect(reduce(state, 'cancel', { messageId: 'result', status: 'CANCELLED' })).toMatchObject({
+    status: 'cancelled', messageId: 'result', text: '部分内容',
+  })
+})
+
+it('displays only response deltas and lets a final replay restart numbering', () => {
+  const state = reduce(initial(), 'message', { type: 'response', delta: '部分', sequence: 8 })
+  expect(state.text).toBe('部分')
+  expect(reduce(state, 'message', { type: 'other', delta: '忽略', sequence: 9 })).toBe(state)
+  const replay = reduce(state, 'snapshot', { sequence: 1, content: '最终内容' })
+  expect(replay).toMatchObject({ text: '最终内容', sequence: 1 })
 })

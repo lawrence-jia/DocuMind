@@ -1,8 +1,17 @@
 import { useState, type FormEvent } from 'react'
-import { api, message, refresh, enc } from '../../api/http'
+import { api, message, refresh } from '../../api/http'
 import type { User } from '../../api/types'
-import { Action, ErrorText, Resource } from '../../ui/Common'
+import { Action, ErrorText } from '../../ui/Common'
+
+export function passwordProblem(password: string) {
+  const length = Array.from(password).length
+  return !password.trim() || length < 8 || length > 64 || new TextEncoder().encode(password).length > 72
+    ? '密码需为 8 至 64 个字符，UTF-8 编码不超过 72 字节'
+    : ''
+}
+
 export default function Account({ user }: { user: User }) {
+  const fixedName = user.username.toLowerCase() === 'admin'
   const [busy, wait] = useState(false),
     [error, fail] = useState(''),
     [ok, success] = useState('')
@@ -11,10 +20,17 @@ export default function Account({ user }: { user: User }) {
     if (busy) return
     const form = e.currentTarget,
       data = new FormData(form)
-    wait(true)
     fail('')
     success('')
+    if (path === 'password') {
+      const issue = passwordProblem(String(data.get('newPassword') ?? ''))
+      if (issue) return fail(issue)
+    }
     const avatar = path === 'avatar'
+    const file = data.get('file')
+    if (avatar && (!(file instanceof File) || !file.size || file.size > 2 * 1024 * 1024))
+      return fail('头像须为不超过 2 MiB 的 PNG 或 JPEG 图片')
+    wait(true)
     try {
       await api(
         '/user/' + path,
@@ -24,10 +40,14 @@ export default function Account({ user }: { user: User }) {
           : path === 'preferences'
             ? { theme: data.get('theme'), pageSize: Number(data.get('pageSize')) }
             : path === 'me'
-              ? { username: data.get('username'), avatar: user.avatar }
+              ? { username: String(data.get('username')).trim(), avatar: user.avatar }
               : Object.fromEntries(data),
       )
-      if (avatar || path === 'password') form.reset()
+      if (path === 'password') {
+        window.dispatchEvent(new Event('expired'))
+        return
+      }
+      if (avatar) form.reset()
       await refresh('/user/me')
       success('已保存')
     } catch (e) {
@@ -36,7 +56,6 @@ export default function Account({ user }: { user: User }) {
       wait(false)
     }
   }
-  const handle = user.avatar?.match(/^(?:resource:\/\/|(?:\/api\/documind)?\/resources\/)([\w-]+)/)?.[1]
   return (
     <main className="page narrow">
       <h1>账户设置</h1>
@@ -49,19 +68,24 @@ export default function Account({ user }: { user: User }) {
         <form onSubmit={(e) => submit(e, 'me')}>
           <label>
             用户名
-            <input name="username" required defaultValue={user.username} />
+            <input
+              name="username"
+              required
+              maxLength={64}
+              readOnly={fixedName}
+              defaultValue={user.username}
+            />
           </label>
-          <button disabled={busy}>保存资料</button>
+          {fixedName ? (
+            <small>默认管理员用户名不可修改</small>
+          ) : (
+            <button disabled={busy}>保存资料</button>
+          )}
         </form>
         <form onSubmit={(e) => submit(e, 'avatar')}>
           <label>
             头像
-            {handle && (
-              <span className="avatar">
-                <Resource key={handle} path={'/resources/' + enc(handle) + '/content'} alt="当前头像" />
-              </span>
-            )}
-            {!handle && /^https?:\/\//.test(user.avatar) && (
+            {user.avatar && /^https?:\/\//i.test(user.avatar) && (
               <span className="avatar">
                 <img src={user.avatar} loading="lazy" referrerPolicy="no-referrer" alt="当前头像" />
               </span>
@@ -122,6 +146,7 @@ export default function Account({ user }: { user: User }) {
               minLength={8}
             />
           </label>
+          <small>修改成功后，所有已登录设备都需要重新登录。</small>
           <button disabled={busy}>修改密码</button>
         </form>
       </section>

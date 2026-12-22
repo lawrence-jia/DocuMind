@@ -7,7 +7,6 @@ import { base, reload } from '../knowledge/Knowledge'
 import { Badge, PageTitle } from './Common'
 type Run = {
   id: string
-  trigger: string
   status: string
   createTime: string
   startedAt: string

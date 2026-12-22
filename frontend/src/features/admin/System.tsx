@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { Database, HardDrive, Layers3, Network, FileText, ChevronDown } from 'lucide-react'
 import { date, useData } from '../../api/http'
+import type { RagSettings } from '../../api/types'
 import { State, ErrorText } from '../../ui/Common'
 import { Badge, ms, PageTitle } from './Common'
 import SettingsEditor, { settingsPath, type Settings } from './SettingsEditor'
@@ -14,7 +15,6 @@ type Info = {
     javaVersion: string
     startedAt: number
     buildTime?: string
-    sourceDirty: string
   }
   docreader: { type: string; address: string }
   targetSchemaVersion: string
@@ -51,10 +51,7 @@ const services = {
 } as const
 
 function ServiceDetails({ v }: { v: Info }) {
-  const limits = useData<{
-    upload: { maxFileSize: number; maxRequestSize: number }
-    rag: { default: { dimension: number } }
-  }>('/rag/settings')
+  const limits = useData<RagSettings>('/rag/settings')
   const details: Record<string, string | number | undefined> = {
     应用版本: [v.build.name, v.build.version].filter(Boolean).join(' '),
     修订版本: v.build.revision,
@@ -144,7 +141,10 @@ export default function System() {
             })}
           </div>
           <div className="row split health-caption">
-            <small>已检查服务连通性与解析格式，未调用模型推理</small>
+            <div className="row">
+              <Badge value={h.status} />
+              <small>已检查服务连通性与解析格式，未调用模型推理</small>
+            </div>
             <small>
               {h.cached ? '缓存结果' : '最近检查'} · {date(h.checkedAt)}
             </small>

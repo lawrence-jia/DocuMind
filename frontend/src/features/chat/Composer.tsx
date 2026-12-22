@@ -2,14 +2,26 @@ import { useRef, useState } from 'react'
 import { Paperclip, ArrowUp, Square, Library, ChevronDown, X, Zap, Waypoints } from 'lucide-react'
 import type { AnswerMode, Attachment, Draft, Scope } from '../../api/types'
 import { api, enc, message, useData } from '../../api/http'
-import { State, Dialog, ErrorText } from '../../ui/Common'
+import { State, Dialog, ErrorText, Resource } from '../../ui/Common'
 import { problem } from './request'
-function Extraction({ file, close }: { file: Attachment; close: () => void }) {
-  const q = useData<{ markdown: string }>('/chat/attachments/' + enc(file.id) + '/extraction')
+function AttachmentPreview({ file, close }: { file: Attachment; close: () => void }) {
+  const image = file.kind === 'image'
+  const handle = file.url?.match(/^resource:\/\/([\w-]+)$/)?.[1]
+  const q = useData<{ markdown: string }>('/chat/attachments/' + enc(file.id) + '/extraction', !image)
   return (
     <Dialog title={file.name} close={close}>
-      <State q={q} />
-      {q.data && <pre>{q.data.markdown || '未提供提取文本'}</pre>}
+      {image ? (
+        handle ? (
+          <Resource path={'/resources/' + enc(handle) + '/content'} alt={file.name} />
+        ) : (
+          <ErrorText value="图片资源不可用" />
+        )
+      ) : (
+        <>
+          <State q={q} />
+          {q.data && <pre>{q.data.markdown || '未提供提取文本'}</pre>}
+        </>
+      )}
     </Dialog>
   )
 }
@@ -49,6 +61,11 @@ export default function Composer({ draft, edit, busy, stop, submit }: Props) {
     const next = [...attachments],
       errors = []
     for (const file of files) {
+      const limit = file.type.startsWith('image/') ? 10 : 50
+      if (!file.size || file.size > limit * 1024 * 1024) {
+        errors.push(file.name + ' · 文件不能为空，且不能超过 ' + limit + ' MB')
+        continue
+      }
       const data = new FormData()
       data.append('file', file)
       try {
@@ -78,11 +95,18 @@ export default function Composer({ draft, edit, busy, stop, submit }: Props) {
   const missing = ids.some((id) => q.data && !q.data.some((x) => x.id === id))
   const issue =
       agent && !enabled
-        ? '智能推理暂不可用，请切换至快速问答'
+        ? '智能推理暂不可用，请切换至快速回答'
         : missing
           ? '知识库已不可用，请重新选择资料'
           : problem(draft),
     locked = busy || uploading
+  function sendQuestion() {
+    if (locked || issue) return
+    // A temporary attachment can expire while the composer is idle.
+    const current = problem(draft)
+    if (current) return fail(current)
+    submit()
+  }
   function hint() {
     if (uploading) return '附件上传中…'
     if ((question && issue) || (agent && !enabled)) return issue
@@ -95,7 +119,7 @@ export default function Composer({ draft, edit, busy, stop, submit }: Props) {
         {(enabled || agent) && (
           <div className="answer-mode" role="group" aria-label="问答模式">
             <button aria-pressed={!agent} disabled={locked} onClick={() => choose('QUICK')}>
-              <Zap /> 快速问答
+              <Zap /> 快速回答
             </button>
             <button
               aria-pressed={agent}
@@ -150,7 +174,7 @@ export default function Composer({ draft, edit, busy, stop, submit }: Props) {
               e.keyCode !== 229
             ) {
               e.preventDefault()
-              if (!issue) submit()
+              sendQuestion()
             }
           }}
         />
@@ -225,7 +249,7 @@ export default function Composer({ draft, edit, busy, stop, submit }: Props) {
               aria-label="发送"
               title={issue || '发送'}
               disabled={!!issue || uploading}
-              onClick={submit}
+              onClick={sendQuestion}
             >
               <ArrowUp />
             </button>
@@ -234,7 +258,7 @@ export default function Composer({ draft, edit, busy, stop, submit }: Props) {
       </div>
       <ErrorText value={error} />
       <small>{hint()}</small>
-      {file && <Extraction file={file} close={() => preview(undefined)} />}
+      {file && <AttachmentPreview file={file} close={() => preview(undefined)} />}
       {select && (
         <Dialog title="本轮资料" close={() => show(false)}>
           <p>
@@ -280,7 +304,7 @@ export default function Composer({ draft, edit, busy, stop, submit }: Props) {
           {q.data && !q.data.length && (
             <p>
               {agent
-                ? '暂无可用知识库，请切换至快速问答。'
+                ? '暂无可用知识库，请切换至快速回答。'
                 : '暂无可访问的知识库，可添加附件或直接对话。'}
             </p>
           )}

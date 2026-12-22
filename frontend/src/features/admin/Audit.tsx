@@ -12,7 +12,6 @@ type Change = {
   actionDesc: string
   operatorName: string
   operatorId: string
-  operatorRole: string
   success: boolean
   errorMessage: string
   createTime: string

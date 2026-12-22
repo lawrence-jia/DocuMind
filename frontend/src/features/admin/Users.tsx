@@ -4,6 +4,7 @@ import { api, date, enc, message, refresh, useData } from '../../api/http'
 import type { Page, User } from '../../api/types'
 import { State, ErrorText, Dialog, Pager, Action } from '../../ui/Common'
 import { SearchBox } from '../knowledge/Knowledge'
+import { passwordProblem } from '../account/Account'
 import { Identifier, PageTitle, useListParams } from './Common'
 interface Member {
   id: string
@@ -32,13 +33,8 @@ function UserForm({
       password = String(data.get('password') || '')
     if (!username) return fail('请输入用户名')
     if (password !== String(data.get('repeat') || '')) return fail('两次输入的密码不一致')
-    if (
-      password &&
-      ([...password].length < 8 ||
-        [...password].length > 64 ||
-        new TextEncoder().encode(password).length > 72)
-    )
-      return fail('密码需为 8 至 64 个字符，UTF-8 编码不超过 72 字节')
+    const issue = member && !password ? '' : passwordProblem(password)
+    if (issue) return fail(issue)
     const changes = {
       ...(username !== member?.username && { username }),
       ...(role !== member?.role && { role }),

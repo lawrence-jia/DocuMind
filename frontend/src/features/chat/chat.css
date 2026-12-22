@@ -229,6 +229,7 @@ article {
 .evidence h2 {
   margin: 7px 0 18px;
 }
+.compose dialog img,
 .evidence img {
   width: 100%;
   margin-bottom: 20px;

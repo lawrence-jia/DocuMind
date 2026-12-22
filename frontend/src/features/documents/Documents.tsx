@@ -6,12 +6,13 @@ import type { Document, Page, Library } from '../../api/types'
 import { Action, State, Dialog, Pager, ErrorText } from '../../ui/Common'
 import { base, reload, useFilters, SearchBox } from '../knowledge/Knowledge'
 interface Capabilities {
+  rules: Record<string, string>
   engines: {
     name: string
     description: string
     available: boolean
     file_types: string[]
-    unavailable_reason: string
+    unavailable_reason?: string
   }[]
 }
 interface Quota {
@@ -60,10 +61,15 @@ function UploadFiles({ path, close }: { path: string; close: () => void }) {
   const engines = caps.data?.engines.filter((e) => e.available) ?? []
   const formats = [
     ...new Set(
-      engines.filter((e) => e.name === 'simple' || e.name === 'builtin').flatMap((e) => e.file_types),
+      engines.flatMap((e) =>
+        e.file_types.filter((type) => {
+          const rule = caps.data?.rules?.[type]
+          return rule ? rule === e.name : e.name === 'simple' || e.name === 'builtin'
+        }),
+      ),
     ),
   ]
-  const engine = choice
+  const engine = choice && choice !== 'auto'
     ? engines.find((e) => e.name === choice)
     : formats.length
       ? { name: 'auto', file_types: formats }
@@ -97,8 +103,9 @@ function UploadFiles({ path, close }: { path: string; close: () => void }) {
       <State q={strategies} />
       {quota.data && (
         <p>
-          已使用 {(quota.data.usedBytes / 1048576).toFixed(2)} MB
-          {quota.data.quotaBytes > 0 ? ' / ' + (quota.data.quotaBytes / 1048576).toFixed(1) + ' MB' : ''}
+          索引已使用 {(quota.data.usedBytes / 1048576).toFixed(2)} MiB
+          {quota.data.reservedBytes > 0 && '，已预留 ' + (quota.data.reservedBytes / 1048576).toFixed(2) + ' MiB'}
+          {quota.data.quotaBytes > 0 && '，总配额 ' + (quota.data.quotaBytes / 1048576).toFixed(1) + ' MiB'}
         </p>
       )}
       {caps.data && (
@@ -109,7 +116,7 @@ function UploadFiles({ path, close }: { path: string; close: () => void }) {
             {caps.data.engines.map((e) => (
               <option disabled={!e.available} key={e.name} value={e.name}>
                 {e.description || e.name}
-                {!e.available ? ' · ' + e.unavailable_reason : ''}
+                {!e.available ? ' · ' + (e.unavailable_reason || '暂不可用') : ''}
               </option>
             ))}
           </select>
@@ -161,7 +168,10 @@ function UploadFiles({ path, close }: { path: string; close: () => void }) {
         </button>
         <button
           className="primary"
-          disabled={!engine || !quota.data || !strategies.data || busy || !items.some((i) => !i.result)}
+          disabled={
+            !engine || !quota.data || !strategies.data?.some((s) => s.value === strategy) ||
+            busy || !items.some((i) => !i.result)
+          }
           onClick={upload}
         >
           {items.some((i) => i.error) ? '重试失败项' : '开始上传'}
@@ -187,6 +197,8 @@ export default function Documents({ size }: { size: number }) {
     fail('')
   }, [page, keyword, kb])
   const selected = docs.data?.records.filter((d) => ids.includes(d.id)) || []
+  const processing = selected.some((d) => active(d.status))
+  const hasDisabled = selected.some((d) => !d.enabled)
   async function batch(action: string) {
     const errors: string[] = [],
       failed: string[] = []
@@ -242,11 +254,15 @@ export default function Documents({ size }: { size: number }) {
             <Action
               key={action}
               title={action}
+              disabled={action !== '删除' && (processing || (action === '重新分块' && hasDisabled))}
               danger={action === '删除'}
               confirm={action + '以下文档？' + selected.map((d) => d.docName).join('、')}
               run={() => batch(action)}
             />
           ))}
+          {processing ? (
+            <small>请等待处理完成后再启停或分块。</small>
+          ) : hasDisabled && <small>请先启用所选文档再重新分块。</small>}
         </div>
       )}
       <State q={docs} />

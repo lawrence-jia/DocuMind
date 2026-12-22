@@ -6,7 +6,11 @@ import type { Source } from '../../api/types'
 import { enc } from '../../api/http'
 import { Dialog, Resource } from '../../ui/Common'
 function Evidence({ source, close }: { source: Source; close: () => void }) {
-  const locators = source.sourceLocators?.filter((l) => Number(l.page) > 0 && l.source_hash) ?? []
+  const locators = source.fileType === 'pdf'
+    ? (source.sourceLocators ?? []).filter(
+        ({ page, source_hash }) => page != null && Number.isInteger(page) && page > 0 && source_hash?.trim(),
+      )
+    : []
   const [index, set] = useState(0),
     location = locators[index]
   return (

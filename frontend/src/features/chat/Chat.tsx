@@ -16,20 +16,15 @@ const stages: Record<string, string> = {
   vision: '读取图片',
   understand: '理解问题',
   retrieve: '检索资料',
-  retrieval: '检索资料',
-  rerank: '整理来源',
   answer: '生成回答',
   verify: '核验回答与引用',
-  generate: '生成回答',
   reconnecting: '连接中断，正在恢复',
 }
 const status: Record<string, string> = {
   offline: '连接中断',
   replaced: '另一页面正在接收这次回答',
-  cancel: '已停止',
   cancelled: '已停止',
   failed: '生成失败',
-  timeout: '生成超时',
 }
 function CopyButton({ label, value }: { label: string; value: string }) {
   const [notice, say] = useState('')
@@ -146,7 +141,14 @@ function Session({ start, client, drafts }: { start: string; client: string; dra
       controller.current = null
       stop(false)
       if (last) {
-        if (last.status === 'error' && original.current) edit(original.current)
+        if (last.status === 'error' && original.current) {
+          // Once registered, attachments belong to the saved message and cannot be sent again.
+          if (last.taskId) edit({ ...original.current, attachments: [] })
+          else {
+            edit(original.current)
+            setRows((current) => current?.slice(0, -1))
+          }
+        }
         if (last.status === 'offline' && !last.taskId && original.current) edit(original.current)
         if (!['replaced', 'offline'].includes(last.status)) {
           refresh('/conversations?')
@@ -159,11 +161,17 @@ function Session({ start, client, drafts }: { start: string; client: string; dra
   useEffect(() => () => controller.current?.abort(), [])
   useEffect(() => {
     if (rows || live || !history.data || history.isFetching) return
-    const messages = history.data.pages[0],
+    const messages = history.data.pages.slice().reverse().flat(),
       end = messages.at(-1)
     if (end?.taskId && end.status?.toLowerCase() === 'running') {
       setRows(messages.slice(0, -1))
-      run({ ...initial(), text: end.content || '', taskId: end.taskId, sources: end.sources || [] })
+      run({
+        ...initial(),
+        text: end.content || '',
+        taskId: end.taskId,
+        messageId: end.id,
+        sources: end.sources || [],
+      })
     }
   }, [history.data, history.isFetching, run, rows, live])
   useLayoutEffect(() => {
@@ -172,6 +180,7 @@ function Session({ start, client, drafts }: { start: string; client: string; dra
   }, [list.length, live])
   function submit() {
     if (controller.current || history.isLoading || history.isFetching) return
+    if (live?.status === 'offline' && !live.taskId) return run(live)
     body.current = request(draft, id.current)
     original.current = draft
     follow.current = true
@@ -270,7 +279,7 @@ function Session({ start, client, drafts }: { start: string; client: string; dra
             row.role.toLowerCase() === 'user' ? (
               <div key={row.id} className="question">
                 {row.content}
-                {row.attachments?.map((a) => (
+                {[...(row.images ?? []), ...(row.attachments ?? [])].map((a) => (
                   <small key={a.id}>{a.name}</small>
                 ))}
               </div>
@@ -319,7 +328,7 @@ function Session({ start, client, drafts }: { start: string; client: string; dra
           <ErrorText value={error} />
         </div>
       </div>
-      {!history.error && !history.isLoading && content}
+      {!history.error && !history.isLoading && !(interrupted && live.taskId) && content}
     </div>
   )
 }

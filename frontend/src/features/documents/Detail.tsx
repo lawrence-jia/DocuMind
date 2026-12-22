@@ -1,7 +1,7 @@
 import { useState, useEffect } from 'react'
 import { useParams, Link, useLocation } from 'react-router-dom'
 import { ArrowLeft, RefreshCw } from 'lucide-react'
-import { useData, api, date, enc } from '../../api/http'
+import { useData, api, date, enc, refresh } from '../../api/http'
 import type { Page, Document } from '../../api/types'
 import { Action, Pager, State, ErrorText } from '../../ui/Common'
 import { reload } from '../knowledge/Knowledge'
@@ -59,16 +59,16 @@ export default function Detail() {
   const text = useData<string>(path + '/preview', tab === '原文预览')
   const chunks = useData<Page<Chunk>>(path + '/chunks?' + pageQuery, tab === '文档分块')
   const logs = useData<Page<Log>>(path + '/chunk-logs?' + pageQuery, tab === '切分日志')
-  const busy = active(p?.status || d?.status || '')
+  const busy = active(p?.status || '') || active(d?.status || '')
   useEffect(() => {
     if (!busy) return
     let ticks = 0
     const timer = setInterval(() => {
-      reload()
+      refresh(path)
       if (++ticks >= 40) clearInterval(timer)
     }, 3000)
     return () => clearInterval(timer)
-  }, [busy, doc, p?.version])
+  }, [busy, path, p?.version])
   async function command(suffix: string, method = 'POST') {
     await api(path + suffix, method)
     show(undefined)
@@ -132,18 +132,18 @@ export default function Detail() {
                   danger
                   title="取消处理"
                   confirm={'取消 ' + d.docName + ' 的第 ' + p?.version + ' 版处理？'}
-                  disabled={!p}
+                  disabled={!p || !active(p.status)}
                   run={() => command('/cancel-processing?version=' + p?.version)}
                 />
               ) : (
                 <>
-                  <Action title="解析文档" run={() => command('/parse')} />
                   <Action
                     title="切分预览"
                     run={async () => show(await api<Preview>(path + '/chunk-preview', 'POST', {}))}
                   />
                   <Action
                     title={d.chunkCount ? '重新分块' : '开始分块'}
+                    disabled={!d.enabled}
                     confirm={
                       '使用 ' + d.chunkStrategy + ' 处理 ' + d.docName + '。发布后将更新检索内容。'
                     }
@@ -196,7 +196,7 @@ export default function Detail() {
           {tab === '原文预览' && (
             <>
               <State q={text} />
-              {text.data && <pre>{text.data}</pre>}
+              {text.data != null && <pre>{text.data || '未提取到正文'}</pre>}
             </>
           )}
           {tab === '文档分块' && (
@@ -208,6 +208,7 @@ export default function Detail() {
                     <strong>分块 {c.chunkIndex}</strong>
                     <Action
                       title={c.enabled ? '停用分块' : '启用分块'}
+                      disabled={busy || (!c.enabled && !d.enabled)}
                       confirm={'更改分块 ' + c.id + ' 的检索状态？'}
                       run={() =>
                         command('/chunks/' + enc(c.id) + '/enable?value=' + !c.enabled, 'PATCH')

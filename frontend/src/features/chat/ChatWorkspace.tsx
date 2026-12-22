@@ -35,10 +35,13 @@ export default function ChatWorkspace({ user }: { user: User }) {
     fail('')
     try {
       const id = item.conversationId
-      await api('/conversations/' + enc(id), title ? 'PUT' : 'DELETE', title ? { title } : undefined)
-      if (!title) {
+      if (title === undefined) {
+        await api('/conversations/' + enc(id), 'DELETE')
         drafts.current.delete(id)
         if (loc.pathname === '/chat/' + id) nav('/chat', { replace: true })
+      } else {
+        if (!title || Array.from(title).length > 128) return fail('对话标题须为 1 至 128 个字符')
+        await api('/conversations/' + enc(id), 'PUT', { title })
       }
       select(undefined)
       await refresh('/conversations?')
@@ -112,13 +115,12 @@ export default function ChatWorkspace({ user }: { user: User }) {
           <form
             onSubmit={(e) => {
               e.preventDefault()
-              const v = String(new FormData(e.currentTarget).get('title')).trim()
-              if (v) change(v)
+              change(String(new FormData(e.currentTarget).get('title') ?? '').trim())
             }}
           >
             <label>
               对话标题
-              <input name="title" defaultValue={item.title} required maxLength={100} />
+              <input name="title" defaultValue={item.title} required />
             </label>
             <ErrorText value={error} />
             <div className="row split">
