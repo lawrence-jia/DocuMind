@@ -150,7 +150,7 @@ class EvaluationTest(unittest.TestCase):
 
     def test_comparison_rejects_different_timing_or_datasets(self):
         def result(clock="client", dataset="A"):
-            return [], {"csv_timing": clock}, {"dataset.jsonl": dataset}
+            return [], {"csv_timing": clock, "chat_mode": "QUICK"}, {"dataset.jsonl": dataset}
         for other in (result(clock="server"), result(dataset="B")):
             with patch("report_dm200.load", side_effect=[result(), other]), self.assertRaises(ValueError):
                 generate(Path("one"), [Path("two")])

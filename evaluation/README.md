@@ -6,16 +6,29 @@ V8 的向量和普通重排模型分别是 `BAAI/bge-m3` 与 `BAAI/bge-reranker-
 
 ## 两种模式的正式测评
 
-本机保留 DocuMind 智能推理和快速问答两份正式基线。检索和有据正确率使用 180 道有标准证据的题，20 道无答案题另计。
+本机仅保留以下两种模式的正式成绩。目录名与模式名一致。检索和有据正确率使用 180 道有标准证据的题，20 道无答案题另计。
 
-| 系统与模式 | 结果目录 | Recall@5 | 前五完整命中 | 全部证据覆盖 | 有据正确 | 企业题有据正确 | 无答案断言 | 平均 / P95 耗时 |
-| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| **DocuMind 智能推理（V8 封盘版，c=4）** | `v8_aligned_medium_c4` | 80.60% | 67.78% | **94.40%** | **158/180** | **77/80** | **0/20** | **19.23s / 49.95s** |
-| DocuMind 快速问答（Jev 1.16） | `run_004_jev116` | **85.74%** | **72.78%** | 90.23% | 153/180 | 74/80 | 5/20 | 14.64s / 40.72s |
+| 模式 | 接口参数 | 并发 | Recall@5 | 前五完整命中 | 全部证据覆盖 | 有据正确 | 企业题有据正确 | 无答案断言 | 平均 / P95 耗时 |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Documind快速回答 | `QUICK` | 2 | **85.74%** | **72.78%** | 90.23% | 153/180 | 74/80 | 5/20 | 14.64s / 40.72s |
+| Documind智能推理 | `AGENT` | 4 | 80.60% | 67.78% | **94.40%** | **158/180** | **77/80** | **0/20** | 19.23s / 49.95s |
 
-两次运行的时间和并发条件不同。智能推理的并发为 4，快速问答的并发为 2，耗时只用于描述对应运行。
+两轮运行时间和并发条件不同，耗时仅供参考。
 
-## V8 智能推理测评（最终封盘版）
+### 本机归档
+
+| 报告路径 | 保留内容 |
+| --- | --- |
+| `evaluation/results/dm200/Documind快速回答/report.md` | JEV 1.16 的报告、配置和汇总，缺少逐题记录 |
+| `evaluation/results/dm200/Documind智能推理/report.md` | V8 的报告、配置、汇总、逐题回答、链路、冻结输入、检索指标、判分和失败记录 |
+
+`data/` 和 `results/` 由 Git 忽略。归档中的 `run_id` 和请求编号沿用测评时的原值，供追溯本次运行。
+
+## Documind快速回答
+
+本轮使用 JEV 1.16，以 2 并发完成 200 题，共 206 次请求。180 道可回答题中有据正确 153 道（85.00%），20 道无答案题中有 5 道出现无依据断言。成功请求平均耗时 14.64 秒，P50 为 7.83 秒，P95 为 40.72 秒。
+
+## Documind智能推理
 
 封盘提交为 `25e6757`。本次独立运行全部 200 题，未合并其他版本的回答或判分。Keel 主问答使用 `reasoning_effort=medium`、`temperature=0.7` 和 16,384 个输出 token 上限，JEV 单独使用 `reasoning_effort=none`。
 
@@ -24,10 +37,6 @@ V8 的向量和普通重排模型分别是 `BAAI/bge-m3` 与 `BAAI/bge-reranker-
 - **请求与判分**共 204 次问答尝试。Q1、Q11 超时，Q199、Q200 租约失效，四题补跑成功。200 题均完成自动盲评，`INTAKE INVALID` 为 0。两条同系列裁判通道分别完成 134 题和 66 题，逐题模型名与请求哈希保留在 `grades.jsonl`。
 - **耗时**取每题成功请求的服务端时长。平均 19.23 秒，P50 为 14.47 秒，P95 为 49.95 秒，最长 81.25 秒。将 200 个时长升序排列，封盘值对应中间两项均值和第 191 项。[通用报告脚本](report_dm200.py)按向上取整的排名取第 100 和 190 项，同一数据会显示 14.32 秒和 49.26 秒。比较时请注明取值方法。
 
-### 本机查阅
-
-`data/` 和 `results/` 由 Git 忽略。两份归档位于 `evaluation/results/dm200/`，内含 `report.md`、`summary.json` 与 `config.json`。V8 还保留逐题回答、链路、冻结输入、检索指标和判分。快速问答只保留汇总资料。早期小样本记录见[历史评测](../docs/历史评测/README.md)。
-
 ## 脚本用途
 
 | 用途 | 脚本 | 是否调用模型 |
@@ -35,7 +44,7 @@ V8 的向量和普通重排模型分别是 `BAAI/bge-m3` 与 `BAAI/bge-reranker-
 | 离线构建、上传语料、只读验收 | [build.py](build.py)、[prepare_dm200.py](prepare_dm200.py)、[verify_dm200.py](verify_dm200.py) | 上传后由服务端向量化 |
 | 限额抽测 | [probe_agent.py](probe_agent.py) | 问答和判分，每批最多 4 题 |
 | 对比两个本机实例 | [compare_agent.py](compare_agent.py) | 两端各预热 1 题、测 20 题，共 42 次问答，详见[配对试验](../docs/02-architecture/07-jev-agent.md) |
-| 正式问答 | [run_dm200.py](run_dm200.py) | 快速问答或智能推理 |
+| 正式问答 | [run_dm200.py](run_dm200.py) | Documind快速回答或 Documind智能推理 |
 | 冻结和统计检索 | [measure_dm200.py](measure_dm200.py) 调用 [prepare_judge.py](prepare_judge.py) 共享题库读取和证据校验 | 否 |
 | 盲评 | [judge_dm200.py](judge_dm200.py) | 仅判分 |
 | 单轮报告、跨轮配对 | [report_dm200.py](report_dm200.py) | 否 |
@@ -53,21 +62,21 @@ V8 的向量和普通重排模型分别是 `BAAI/bge-m3` 与 `BAAI/bge-reranker-
 python3 evaluation/probe_agent.py --out evaluation/results/dm200/my_probe --qids 14 77 142 176
 ```
 
-每批 1–4 题并发，同一目录累计最多 8 题。调用前写入 `reservations.jsonl`，失败或中断也保留名额。每题单独会话，只发起一次问答，成功后最多判一次。判分晚于当批全部问答，与历史 V7 一样只向裁判呈现实际返回的证据。请保留失败记录，不将缺失评分计作通过。原始问答、追踪、证据命中和判分分别保存在 `predictions.jsonl`、`traces.jsonl`、`retrieval.jsonl`、`grades.jsonl`。不要用按退化题选出的小样本估算全量准确率。
+每批 1–4 题并发，同一目录累计最多 8 题。调用前写入 `reservations.jsonl`，失败或中断也保留名额。每题单独会话，只发起一次问答，成功后最多判一次。判分晚于当批全部问答，只向裁判呈现实际返回的证据。请保留失败记录，不将缺失评分计作通过。原始问答、追踪、证据命中和判分分别保存在 `predictions.jsonl`、`traces.jsonl`、`retrieval.jsonl`、`grades.jsonl`。不要用按退化题选出的小样本估算全量准确率。
 
-## 新建 V8 全量测评
+## 新建全量测评
 
 仅在计划全量测评时运行。问答和判分都会消耗模型额度。先确认 DM200 已完成入库、知识库为严格策略、Keel 参数与目标配置一致。每轮使用新目录，保留失败尝试。
 
 ```sh
-out=evaluation/results/dm200/new_v8_run
+out=evaluation/results/dm200/new_run
 python3 evaluation/run_dm200.py --out "$out" --mode AGENT --concurrency 4 --request-timeout 330
 python3 evaluation/measure_dm200.py --out "$out" --server-timings
 python3 evaluation/judge_dm200.py --out "$out/judged" --workers 2
 python3 evaluation/report_dm200.py --out "$out"
 ```
 
-快速问答将第一条命令中的 `--mode AGENT` 改为 `--mode QUICK`，使用另一个新目录。单并发使用 `--concurrency 1`。测量命令只读问答和链路，校验通过后把判分输入和检索指标写入 `$out/judged/`。`--server-timings` 指定服务端计时，省略时使用客户端计时。报告保留两种计时下的成功请求、首次尝试和含重试累计耗时。
+示例使用 Documind智能推理。切换到 Documind快速回答时，将问答命令中的 `--mode AGENT` 改为 `--mode QUICK`，使用另一个新目录。单并发使用 `--concurrency 1`。测量命令只读问答和链路，校验通过后把判分输入和检索指标写入 `$out/judged/`。`--server-timings` 指定服务端计时，省略时使用客户端计时。报告保留两种计时下的成功请求、首次尝试和含重试累计耗时。
 
 封盘归档使用当时的平铺目录和双通道判分格式，直接查阅已有的 `report.md` 和 `summary.json`。历史实测见[首版故障复盘](../docs/历史评测/agent-dm200.md)和[共享检索后的 DM200 对照](../docs/历史评测/agent-shared.md)。
 
@@ -150,7 +159,7 @@ WHERE q.qid = 3;
 | 同上 | Recall@5、MRR@5、完整命中@5、证据覆盖 | 按标准段落正文匹配，同题等权。另列命中的标注关联总数 |
 | 无答案 20 题 | 拒答、披露补充、直接回答 | 三者互斥。另列未披露且依据不足的直接回答，单独检查错引与标注疑点 |
 | 全 200 题 | 原始成功请求数 / 总尝试、最终覆盖、首字及完整耗时 P50/P95 | 按冻结时选定的计时来源和最近秩分位数统计。不同并发下只对照记录 |
-| 快速问答实际补查题 | 补查前后覆盖、补齐和退化题号 | 从实际检索轮次读出最后一次原问题选择和最终选择，按分块与正文位置重叠至少 32 个 Java 字符单元计。仅用于同次请求诊断 |
+| 快速回答实际补查题 | 补查前后覆盖、补齐和退化题号 | 从实际检索轮次读出最后一次原问题选择和最终选择，按分块与正文位置重叠至少 32 个 Java 字符单元计。仅用于同次请求诊断 |
 
 证据匹配先消除段落标题和空白，做 NFKC 规范化及大小写折叠。分块与题目标注的同文件正文必须共享一段连续、在文件中唯一的 32 字符文本。短于 32 字符时要求整段匹配。命中反映看到了段落的一部分，关键答案是否得到支持由裁判另判。按 DocuMind 留存的引用顺序统计，保留原始来源编号。分块长度和上下文预算会影响指标。
 
@@ -160,7 +169,7 @@ WHERE q.qid = 3;
 
 首次输出上限 2,048 token。格式或服务错误单条最多尝试 3 次。仍有缺项时判分命令以非零状态退出，先检查 `judged/errors.jsonl`，再运行 `python3 evaluation/judge_dm200.py --out "$out/judged" --retry-failed --workers 3`。补判只处理未成功的记录，提醒合法证据编号并将上限提高到 8,192 token。中断后可重复执行常规判分命令，已成功项自动跳过。每轮汇总要求 200 题各有一份有效判分，按请求哈希核验题目、证据、模型与规则。
 
-- `judged/manifest.json` 和 `judged/cases.jsonl` 固定题目、回答和原始证据顺序。`judged/retrieval.jsonl` 保存检索命中、回答引用的标准段落及快速问答的补查诊断。
+- `judged/manifest.json` 和 `judged/cases.jsonl` 固定题目、回答和原始证据顺序。`judged/retrieval.jsonl` 保存检索命中、回答引用的标准段落及快速回答的补查诊断。
 - `judged/rubric.json`、`judged/grades.jsonl` 和 `judged/errors.jsonl` 保存裁判规则、逐题判分和失败尝试。
 - 运行目录下的 `report.md` 和 `summary.json` 汇总本轮结果。`review.html` 支持按分组和引用告警筛选。`results.csv` 包含所有回答，`review.csv` 列出无答案题、正确性与支持度不一致及需要复核的引用。
 

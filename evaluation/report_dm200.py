@@ -14,7 +14,7 @@ from statistics import mean
 from judge_dm200 import MODEL_NAMES, PARAMS, PROMPT, key, payload, validate
 from measure_dm200 import WIDTH, citation_indices
 from prepare_dm200 import HERE
-from prepare_judge import digest, lines, require, write
+from prepare_judge import MODE_NAMES, digest, lines, require, write
 
 
 def unique(name, out):
@@ -32,6 +32,8 @@ def load(base):
     require(cfg["inputs"] == manifest["cases_sha256"] == digest(out / "cases.jsonl"), "Inputs changed")
     require(cfg["params"] == PARAMS and cfg["prompt"] == PROMPT, "Rubric changed")
     audit = manifest["systems"]["documind"]
+    mode = audit.get("mode") or json.loads((base / "config.json").read_text())["execution"]["mode"]
+    require(mode in MODE_NAMES, "Unexpected chat mode")
     for name in ("predictions", "traces"):
         require(digest(base / f"{name}.jsonl") == audit[f"{name}_sha256"], f"Changed {name}")
     if "retrieval_sha256" in manifest:
@@ -63,7 +65,8 @@ def load(base):
     usage["missing"] = sum(not g.get("usage") for g in grades.values())
     usage["long_retry"] = sum(g.get("max_tokens", 2048) > 2048 for g in grades.values())
     stats = summarize(rows, audit)
-    stats.update(judge_usage=usage, seconds=timings(list(lines(base / "predictions.jsonl"))),
+    stats.update(run_id=audit["run"], chat_mode=mode, judge_usage=usage,
+                 seconds=timings(list(lines(base / "predictions.jsonl"))),
                  csv_timing=manifest.get("timing_source", "client"),
                  grounded_hits=sum(r["grounded"] for r in rows if r["gold"]))
     if all("cited" in r for r in rows):
@@ -167,7 +170,7 @@ def followup(dm):
 
 def save_csv(path, rows):
     stream = io.StringIO(newline="")
-    cols = ["qid", "system", "judge", "source", "group", "kind", "correct", "support", "mode", "bad_citation",
+    cols = ["qid", "system", "chat_mode_name", "judge", "source", "group", "kind", "correct", "support", "mode", "bad_citation",
             "grounded", "reason", "ids", "recall5", "complete5", "mrr5", "coverage", "gold", "top5",
             "covered", "observed_only", "restored", "restored_cited", "blocks", "chars",
             "first_s", "total_s", "question", "reference", "answer"]
@@ -203,7 +206,8 @@ def review_page(rows, names):
 
 def report(methods, names, pairs):
     clock = "服务端" if methods["documind"]["csv_timing"] == "server" else "客户端"
-    md = ["# DocuMind DM200 测评", "",
+    title = "DM200 测评对比" if pairs else names["documind"]
+    md = [f"# {title}", "",
           "每轮 180 道可回答题和 20 道无答案题，回答质量分母含拒答。", "",
           "## 回答质量", "",
           "主指标为有据正确率。只有回答完整正确，且全部关键事实与必要推理都能由该系统留存的证据支持，才记 1 分。"
@@ -282,11 +286,17 @@ def generate(base, compare_with=()):
             reference = hashes
         require(hashes == reference, "Different datasets")
         require(not i or stats["csv_timing"] == methods["documind"]["csv_timing"], "Different timing sources")
-        names[system] = f"DocuMind {run.name}"
+        names[system] = MODE_NAMES[stats["chat_mode"]]
+        stats["chat_mode_name"] = names[system]
         methods[system] = stats
         for row in group:
             row["system"] = system
+            row["chat_mode_name"] = names[system]
         rows.extend(group)
+    counts = Counter(names.values())
+    for i, (system, name) in enumerate(names.items(), 1):
+        if counts[name] > 1:
+            names[system] = f"{name}（第 {i} 轮）"
     pairs = {s: paired(rows, s) for s in methods if s != "documind"}
     out = base / "comparison" if pairs else base
     summary = dict(names=names, systems=methods, paired=pairs) if pairs else methods["documind"]

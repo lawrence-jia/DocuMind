@@ -6,6 +6,7 @@ import re
 from prepare_dm200 import DATA, LOCK
 
 MODEL = "workbuddy-ai/deepseek-v4.1-flash"
+MODE_NAMES = {"QUICK": "Documind快速回答", "AGENT": "Documind智能推理"}
 
 
 def require(value, message):
@@ -107,7 +108,7 @@ def freeze(base, *, server_timings=False):
     require(not (base / "cases.jsonl").exists(), "Use a new run directory, not a flat archive or probe")
     cfg = json.loads((base / "config.json").read_text())
     mode = cfg["execution"]["mode"]
-    require(mode in ("AGENT", "QUICK"), "Unexpected chat mode")
+    require(mode in MODE_NAMES, "Unexpected chat mode")
     items, meta = load_dataset()
     hashes = {"dm200.sqlite": meta["dm200_sqlite_sha256"], "dataset.jsonl": meta["dataset_jsonl_sha256"]}
     require(all(meta[k] == cfg["dataset"][k] for k in ("dm200_sqlite_sha256", "dataset_jsonl_sha256")),

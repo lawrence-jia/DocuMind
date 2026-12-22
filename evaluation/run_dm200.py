@@ -41,7 +41,7 @@ from prepare_dm200 import (  # noqa: E402
     require,
     sql,
 )
-from prepare_judge import lines, load_dataset  # noqa: E402
+from prepare_judge import MODE_NAMES, lines, load_dataset  # noqa: E402
 
 # A benchmark may target a freshly started backend on a handover port while the
 # existing instance continues serving users.
@@ -780,7 +780,8 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument("--request-timeout", type=float, default=330.0, help="Per-question wall timeout in seconds")
     parser.add_argument("--trace-timeout", type=float, default=15.0, help="Trace flush poll timeout in seconds")
-    parser.add_argument("--mode", choices=("QUICK", "AGENT"), default="QUICK", help="Chat mode (default: QUICK)")
+    parser.add_argument("--mode", choices=tuple(MODE_NAMES), default="QUICK",
+                        help=" / ".join(f"{key} = {name}" for key, name in MODE_NAMES.items()) + " (default: QUICK)")
     return parser.parse_args()
 
 
