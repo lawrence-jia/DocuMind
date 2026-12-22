@@ -17,7 +17,7 @@ import java.time.OffsetDateTime;
 import java.util.ArrayList;
 import java.util.List;
 
-class RagWeKnoraParityTest {
+class RetrievalRegressionTest {
     @Test
     void onlyAnEmptySemanticAgentHopCanRetainOneVeryCloseVector() {
         var catalog = mock(KnowledgeBaseCatalog.class);
@@ -286,7 +286,7 @@ class RagWeKnoraParityTest {
 
         // Case 1: 0.95 * 0.35 = 0.3325 -> keeps 0.95 and 0.85, prunes 0.25 and 0.22
         var case1 =
-                service.applyWeKnoraThreshold(
+                service.applyRerankThreshold(
                         List.of(
                                 new ConfiguredReranker.Rank(0, 0.95),
                                 new ConfiguredReranker.Rank(1, 0.85),
@@ -297,7 +297,7 @@ class RagWeKnoraParityTest {
 
         // Case 2: Only 1 chunk above cliff (0.95), but minKeep=2 retains 0.25 as floor
         var case2 =
-                service.applyWeKnoraThreshold(
+                service.applyRerankThreshold(
                         List.of(
                                 new ConfiguredReranker.Rank(0, 0.95),
                                 new ConfiguredReranker.Rank(1, 0.25),
@@ -310,7 +310,7 @@ class RagWeKnoraParityTest {
     void mmrPinFirstPreservesAnchoredTop1EvenWhenSecondHasHigherScore() {
         var anchored = List.of("anchored-winner", "higher-base-score", "third");
         var scores = java.util.Map.of("anchored-winner", 0.70, "higher-base-score", 0.90, "third", 0.50);
-        var selected = WeKnoraMmrSelector.select(
+        var selected = MmrSelector.select(
                 anchored, scores::get, s -> s, 2, 0.7, true);
         assertEquals(List.of("anchored-winner", "higher-base-score"), selected);
     }

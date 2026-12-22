@@ -12,11 +12,11 @@ import org.junit.jupiter.api.Test;
 import java.util.List;
 import java.util.Map;
 
-class Sag2LexicalBm25Test {
+class Bm25ScorerTest {
 
     @Test
     void tokenizerPreservesCompoundIdentifiersFiltersStopwordsAndEmitsCjkNgrams() {
-        List<String> tokens = Sag2LexicalTokenizer.tokenize("What is the RFC-123 v2.1 苹果种植指南？");
+        List<String> tokens = LexicalTokenizer.tokenize("What is the RFC-123 v2.1 苹果种植指南？");
         assertTrue(tokens.contains("rfc-123"));
         assertTrue(tokens.contains("rfc"));
         assertTrue(tokens.contains("123"));
@@ -30,23 +30,23 @@ class Sag2LexicalBm25Test {
         assertFalse(tokens.contains("苹"));
 
         // Stopword-only query falls back rather than returning empty.
-        assertFalse(Sag2LexicalTokenizer.tokenizeQuery("the is 的").isEmpty());
+        assertFalse(LexicalTokenizer.tokenizeQuery("the is 的").isEmpty());
     }
 
     @Test
     void bm25PrioritizesRareTermsAndTitleHeadingMatchesOverBodyOnly() {
         var bodyOnly =
-                new Sag2Bm25Scorer.Candidate<>(
+                new Bm25Scorer.Candidate<>(
                         "body-only", "General Notes", "## Misc", "system rfc-9110 details", 0.9);
         var titleMatch =
-                new Sag2Bm25Scorer.Candidate<>(
+                new Bm25Scorer.Candidate<>(
                         "title-match", "RFC-9110 Specification", "## HTTP", "protocol overview", 0.5);
         var commonTerm =
-                new Sag2Bm25Scorer.Candidate<>(
+                new Bm25Scorer.Candidate<>(
                         "common-only", "System Guide", "## System", "system system system", 0.95);
 
         var ranked =
-                Sag2Bm25Scorer.rank(
+                Bm25Scorer.rank(
                         "system RFC-9110",
                         List.of(commonTerm, bodyOnly, titleMatch),
                         1000L,

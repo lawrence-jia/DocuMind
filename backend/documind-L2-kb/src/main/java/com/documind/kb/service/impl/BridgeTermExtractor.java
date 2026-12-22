@@ -13,12 +13,12 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * Zero-LLM bridge term extractor ported from SAG2's {@code expansion_terms}.
+ * Extracts bridge terms from retrieved passages without a model call.
  *
  * <p>Scores candidate words and capitalized name phrases from high-scoring seed passages using:
  * {@code (1 + ln(tf)) * idf(t) * (1 + sentence_query_context_idf) * (0.5 + 0.5 * seedWeight)}.
  */
-public final class Sag2ExpansionTermExtractor {
+public final class BridgeTermExtractor {
     private static final Pattern SENTENCE_SPLIT =
             Pattern.compile("(?<!\\b[A-Z])[.!?]\\s+|[。！？]+\\s*|\\n+");
     private static final Pattern NAME_PHRASE =
@@ -27,7 +27,7 @@ public final class Sag2ExpansionTermExtractor {
                             + "(?:[ \\t]+(?:\\p{Lu}\\.|\\p{Lu}[\\p{L}\\p{M}]*(?:[-’']\\p{Lu}[\\p{L}\\p{M}]*)*))+"
                             + "(?![\\p{L}\\p{N}])");
 
-    private Sag2ExpansionTermExtractor() {}
+    private BridgeTermExtractor() {}
 
     public record Seed(String chunkId, String content, double score) {}
 
@@ -45,16 +45,16 @@ public final class Sag2ExpansionTermExtractor {
             return List.of();
         }
         var terms = new LinkedHashSet<String>();
-        terms.addAll(Sag2LexicalTokenizer.tokenizeQuery(query));
+        terms.addAll(LexicalTokenizer.tokenizeQuery(query));
         for (Seed seed : seeds) {
             if (seed == null || seed.content() == null || seed.content().isBlank()) {
                 continue;
             }
             for (String sentence : SENTENCE_SPLIT.split(seed.content())) {
-                terms.addAll(Sag2LexicalTokenizer.tokenize(sentence));
+                terms.addAll(LexicalTokenizer.tokenize(sentence));
                 Matcher matcher = NAME_PHRASE.matcher(sentence);
                 while (matcher.find()) {
-                    List<String> phraseTokens = Sag2LexicalTokenizer.tokenize(matcher.group());
+                    List<String> phraseTokens = LexicalTokenizer.tokenize(matcher.group());
                     if (!phraseTokens.isEmpty()) {
                         terms.add(String.join(" ", phraseTokens));
                         terms.addAll(phraseTokens);
@@ -74,7 +74,7 @@ public final class Sag2ExpansionTermExtractor {
         if (seeds == null || seeds.isEmpty() || limit <= 0) {
             return List.of();
         }
-        Set<String> originalTerms = new HashSet<>(Sag2LexicalTokenizer.tokenizeQuery(query));
+        Set<String> originalTerms = new HashSet<>(LexicalTokenizer.tokenizeQuery(query));
         double maxScore = 0.0;
         for (Seed seed : seeds) {
             if (seed != null && Double.isFinite(seed.score()) && seed.score() > maxScore) {
@@ -100,7 +100,7 @@ public final class Sag2ExpansionTermExtractor {
                 Matcher matcher = NAME_PHRASE.matcher(sentence);
                 int end = 0;
                 while (matcher.find()) {
-                    List<String> phraseTokens = Sag2LexicalTokenizer.tokenize(matcher.group());
+                    List<String> phraseTokens = LexicalTokenizer.tokenize(matcher.group());
                     if (!phraseTokens.isEmpty()) {
                         String phrase = String.join(" ", phraseTokens);
                         phraseTerms.add(phrase);
@@ -110,7 +110,7 @@ public final class Sag2ExpansionTermExtractor {
                     end = matcher.end();
                 }
                 ungrouped.append(sentence, end, sentence.length());
-                var words = new ArrayList<>(Sag2LexicalTokenizer.tokenize(ungrouped.toString()));
+                var words = new ArrayList<>(LexicalTokenizer.tokenize(ungrouped.toString()));
                 words.addAll(sentenceNames);
                 sentenceEntries.add(Map.entry(sentence, words));
             }
@@ -126,7 +126,7 @@ public final class Sag2ExpansionTermExtractor {
             for (var entry : sentenceEntries) {
                 double context = 0.0;
                 var seenQueryTerms = new HashSet<String>();
-                for (String token : Sag2LexicalTokenizer.tokenize(entry.getKey())) {
+                for (String token : LexicalTokenizer.tokenize(entry.getKey())) {
                     if (originalTerms.contains(token) && seenQueryTerms.add(token)) {
                         long freq = lookupDf(token, dfMap);
                         context += idf(effectiveTotal, freq);
@@ -143,7 +143,7 @@ public final class Sag2ExpansionTermExtractor {
             for (var entry : counts.entrySet()) {
                 String term = entry.getKey();
                 int tf = entry.getValue();
-                List<String> parts = Sag2LexicalTokenizer.tokenize(term);
+                List<String> parts = LexicalTokenizer.tokenize(term);
                 if (parts.isEmpty() || originalTerms.containsAll(parts)) {
                     continue;
                 }

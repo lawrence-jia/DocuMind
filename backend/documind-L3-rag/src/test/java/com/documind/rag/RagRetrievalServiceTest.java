@@ -312,7 +312,7 @@ class RagRetrievalServiceTest {
         assertEquals(List.of("v1", "k1"), hits(result).stream().map(KnowledgeVectorSearchService.Hit::chunkId).toList());
     }
 
-    @Test void lowRecallTriggersWeKnoraLocalKeywordQueryExpansion() {
+    @Test void lowRecallTriggersLocalKeywordQueryExpansion() {
         when(catalog.requireReady("kb")).thenReturn(new KnowledgeBaseCatalog.Scope("kb", "Text library", "server-space", null, false, true));
         when(search.expand(anyString(), anyList(), any(java.time.OffsetDateTime.class))).thenAnswer(call -> call.getArgument(1));
         when(search.searchKeywords(eq("server-space"), eq("什么是特殊教育需要"), eq(30), any(java.time.OffsetDateTime.class))).thenReturn(List.of());
@@ -325,7 +325,7 @@ class RagRetrievalServiceTest {
         verify(search).searchKeywords(eq("server-space"), eq("特殊教育需要"), eq(60), any(java.time.OffsetDateTime.class));
     }
 
-    @Test void sufficientInitialRecallSkipsWeKnoraQueryExpansion() {
+    @Test void sufficientInitialRecallSkipsLocalQueryExpansion() {
         properties.setTopK(5);
         properties.setEmbeddingTopK(5);
         when(catalog.requireReady("kb")).thenReturn(new KnowledgeBaseCatalog.Scope("kb", "Text library", "server-space", null, false, true));
@@ -420,7 +420,7 @@ class RagRetrievalServiceTest {
         assertEquals(List.of("p1", "c3"), hits(result).stream().map(KnowledgeVectorSearchService.Hit::chunkId).toList());
     }
 
-    @Test void applyWeKnoraThresholdTopsUpToMinKeepRespectingFallbackFloor() {
+    @Test void applyRerankThresholdTopsUpToMinKeepRespectingFallbackFloor() {
         ready();
         properties.setRerankThreshold(0.20);
         properties.setRerankMinKeep(3);

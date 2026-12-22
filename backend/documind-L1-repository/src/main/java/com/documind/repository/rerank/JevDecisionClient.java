@@ -24,7 +24,7 @@ import java.util.Map;
 import java.util.concurrent.TimeUnit;
 
 /**
- * Optional SAG2-aligned JEV ({@code noul}) contextual necessary-evidence decision client.
+ * Optional JEV ({@code noul}) contextual necessary-evidence decision client.
  *
  * <p>Disabled unless {@code rag.jev.enabled=true} with {@code url} and {@code model} configured.
  * Adaptive callers keep RRF order if scoring is unavailable.

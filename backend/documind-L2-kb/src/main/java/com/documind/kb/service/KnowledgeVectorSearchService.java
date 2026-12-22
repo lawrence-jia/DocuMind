@@ -48,7 +48,7 @@ public interface KnowledgeVectorSearchService {
     List<Hit> searchKeywordsExpanded(
             String collectionName, String question, Map<String, Double> extraTermWeights, int topK, OffsetDateTime asOf);
 
-    /** SAG2 multi-hop bridge-term expansion with seen-chunk exclusion and rank interleaving. */
+    /** Multi-hop bridge-term expansion with seen-chunk exclusion and rank interleaving. */
     default List<Hit> expandByTerms(String collectionName, String question, List<ExpansionSeed> seeds,
                                     Set<String> excludedChunkIds, int termLimit, int candidateLimit) {
         return expandByTerms(collectionName, question, seeds, excludedChunkIds, termLimit,

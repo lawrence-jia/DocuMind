@@ -9,13 +9,13 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * Port of WeKnora's local low-recall query expansion ({@code chat_pipeline/query_expansion.go}).
+ * Generates local query variants when initial recall is low.
  *
  * <p>Generates up to 5 zero-LLM keyword query variants when initial recall is below target topK:
  * stopword-stripped keywords, quoted phrases, delimiter-split segments, and question-word-stripped
  * text. Intended for keyword-only fallback retrieval.
  */
-public final class WeKnoraQueryExpander {
+public final class LocalQueryExpander {
     private static final int MAX_EXPANSIONS = 5;
 
     private static final Set<String> STOPWORDS =
@@ -39,7 +39,7 @@ public final class WeKnoraQueryExpander {
 
     private static final Pattern DELIMITERS = Pattern.compile("[,，;；、。！？!?\\s]+");
 
-    private WeKnoraQueryExpander() {}
+    private LocalQueryExpander() {}
 
     public static List<String> expand(String query) {
         if (query == null) {

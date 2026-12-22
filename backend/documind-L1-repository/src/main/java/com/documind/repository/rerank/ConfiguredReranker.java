@@ -18,7 +18,7 @@ import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 
-/** WeKnora text rerank protocol: index + relevance_score, preserve original source text. */
+/** Maps index and relevance_score to the original passage text. */
 @Slf4j
 @Component
 public class ConfiguredReranker {

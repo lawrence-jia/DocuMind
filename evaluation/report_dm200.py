@@ -12,7 +12,7 @@ from prepare_judge import HERE, OUT, RUNS, digest, lines, require, write
 from judge_dm200 import MODEL, PARAMS, PROMPT, key, payload, validate
 from measure_dm200 import WIDTH
 
-NAMES = {"documind": "DocuMind", "quick": "WeKnora 快速", "smart": "WeKnora 智能"}
+NAMES = {key: f"DocuMind {folder}" for key, folder in RUNS.items()}
 
 
 def unique(name, out=OUT):
@@ -22,7 +22,7 @@ def unique(name, out=OUT):
     return lookup
 
 
-def load(out=OUT, expected=600):
+def load(out=OUT, expected=200 * len(RUNS)):
     cfg = json.loads((out / "rubric.json").read_text())
     manifest = json.loads((out / "manifest.json").read_text())
     require(cfg["inputs"] == manifest["cases_sha256"] == digest(out / "cases.jsonl"), "Inputs changed")
@@ -186,7 +186,7 @@ def review_page(rows, out=OUT, names=NAMES):
 
 def report(summary):
     methods = summary["systems"]
-    md = ["# DM200 三组同题评价", "",
+    md = ["# DocuMind DM200 三轮同题评测", "",
           "每组 180 道可回答题和 20 道无答案题，回答质量分母含拒答。"
           "三组复用冻结回答。检索、性能和 Agent 补查指标从原始记录重新计算。", "",
           "## 回答质量", "",
@@ -200,9 +200,8 @@ def report(summary):
         g = methods[s]["quality"]["all"]
         md.append(f"| {name} | {rate(g,'correct_full')} | {rate(g,'supported_full')} | {rate(g,'grounded')} | {g['incomplete_support']} |")
     md += ["", "### 裁判构成与同裁判复核", "",
-           "每条回答只采纳一份有效评分。切换前的 MiniMax M4 结果原样保留，DeepSeek V4.1 Flash 补齐缺项。"
-           "两者采用相同评分规则。各组裁判占比不同，DeepSeek 还与生成模型同系列，可能引入自评偏差。"
-           "末列仅取同题三个回答都由同一裁判评价的可回答题，属于子集复核。", "",
+           "每条回答只采纳一份有效评分。末列只统计同题三份回答都由同一裁判评定的可回答题。"
+          "生成与判分使用同系列模型时，可能存在自评偏差。", "",
            "| 系统 | MiniMax M4 | DeepSeek V4.1 Flash | 同裁判子集有据正确 |",
            "|---|---:|---:|---:|"]
     for s, name in NAMES.items():
@@ -212,21 +211,16 @@ def report(summary):
         rate_text = f"{hits}/{n}（{hits/n:.2%}）" if n else "无"
         md.append(f"| {name} | {counts.get('workbuddy/minimax-m4',0)} | {counts.get(MODEL,0)} | {rate_text} |")
     md += ["", "### 有据正确率的同题差值", "",
-           "| DocuMind 对比 | 差值（百分点） | 95% 重采样区间（百分点） | 胜 / 平 / 负 |",
+           f"| {NAMES['documind']} 相对各轮 | 差值（百分点） | 95% 重采样区间（百分点） | 胜 / 平 / 负 |",
            "|---|---:|---:|---:|"]
     for s, v in summary["paired"].items():
         lo, hi = v["ci95"]
         md.append(f"| {NAMES[s]} | {100*v['delta']:+.2f} | {100*lo:+.2f} 至 {100*hi:+.2f} | {v['wins']} / {v['ties']} / {v['losses']} |")
     md += ["", "按单证据和多证据题分层，有放回地抽取 10,000 组配对样本。区间仅反映题目抽样差异，不含裁判波动。若区间包含 0，无法据此确认领先。", "",
-           "### 各组有据正确率", "", "| 组别 | DocuMind | WeKnora 快速 | WeKnora 智能 |", "|---|---:|---:|---:|"]
+           "### 各组有据正确率", "", "| 组别 | " + " | ".join(NAMES.values()) + " |", "|---|" + "---:|" * len(NAMES)]
     for group, title in [("single", "单证据"), ("multi", "多证据"), ("enterprise", "Enterprise"),
                          ("crud", "CRUD"), ("musique", "MuSiQue"), ("multihop", "MultiHop-RAG")]:
         md.append(f"| {title} | " + " | ".join(rate(methods[s]["quality"][group], "grounded") for s in NAMES) + " |")
-    doc = methods["documind"]["quality"]["enterprise"]
-    smart = methods["smart"]["quality"]["enterprise"]
-    if doc["grounded"] < smart["grounded"]:
-        md += ["", f"企业题中，DocuMind 达到有据正确标准的题目比智能推理少 {round(smart['grounded']*smart['n'] - doc['grounded']*doc['n'])} 道。"
-               f"DocuMind 有 {doc['incomplete_support']} 题答对但依据不足。建议先对照这些题的回答与实际引用，检查遗漏条款和没有材料支持的补充。"]
     md += ["", "## 无答案题", "",
            "前三类互斥，每行合计 20。明确说明缺少库内依据后仍给出具体答案，归为披露补充。"
            "末列为未披露且缺少充分证据的断言，是风险指标，不能据此断言内容在现实中必然为假。", "",
@@ -242,12 +236,7 @@ def report(summary):
     for s, name in NAMES.items():
         g = methods[s]["quality"]["all"]
         md.append(f"| {name} | {g['recall5']:.2%} | {g['mrr5']:.4f} | {g['complete5']:.2%} | {g['coverage']:.2%} | {g['covered_links']}/{g['gold_links']} | {g['blocks']:.1f} / {g['chars']:,.0f} |")
-    sg = methods["smart"]["quality"]["all"]
-    md += ["", "DocuMind 取实际发给模型的引用，快速问答取返回的知识引用，智能推理取所有工具结果按首次出现顺序去重。"
-           "智能模式的工具并集可能超过最终可见上下文。三种证据预算和顺序不同，以上指标用于诊断，不作为统一排名。", "",
-           f"智能模式有 {summary['restored_questions']} 题、{summary['restored_slots']} 个证据位置由原知识库 ID 还原。"
-           f"排除还原正文时，可回答题的覆盖为 {sg['observed_coverage']:.2%}。"
-           f"裁判的支持证据编号在 {sg['restored_cited']} 道可回答题中涉及还原正文。", ""]
+    md += ["", "各轮按 DocuMind 留存的来源顺序统计。证据预算和截断策略会影响覆盖率。", ""]
     f = summary["followup"]
     md += ["## DocuMind 按需补查", "",
            f"共 {f['fired']}/200 题执行补查，其中 {f['answerable']} 道可回答，{f['valid']} 道可比较。"
@@ -278,7 +267,7 @@ def main():
     rows, manifest, usage = load()
     metrics = {"judges": judge_mix(rows), "valid_grade_usage": usage, "restored_questions": len(manifest["restored_questions"]),
                "restored_slots": manifest["restored_slots"], "systems": {}, "followup": followup(rows),
-               "paired": {s: paired(rows, s) for s in ("quick", "smart")}}
+               "paired": {s: paired(rows, s) for s in RUNS if s != "documind"}}
     for s in RUNS:
         metrics["systems"][s] = summarize([r for r in rows if r["system"] == s], manifest["systems"][s])
     write(OUT / "review.html", review_page(rows))

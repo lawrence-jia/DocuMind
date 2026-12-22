@@ -236,8 +236,8 @@ const pages=[
         "note": "splitDocument 分块"
       },
       {
-        "name": "WeKnoraParityTest.java",
-        "path": "backend/documind-L1-doc/src/test/java/com/documind/doc/chunk/blockaware/WeKnoraParityTest.java",
+        "name": "ChunkSplitterRegressionTest.java",
+        "path": "backend/documind-L1-doc/src/test/java/com/documind/doc/chunk/blockaware/ChunkSplitterRegressionTest.java",
         "note": "对照分块样例"
       }
     ]
@@ -586,8 +586,8 @@ const pages=[
     "width": 2240,
     "section": "诊断与测评",
     "focus": "用原始题数检查每个指标的分母，再分别给检索不足、证据裁剪和回答遗漏提出验证办法。",
-    "q": "DocuMind 的 Recall@5 更高，为何不能推出回答也更好，或直接归因给 Agent？",
-    "a": "召回统计证据命中，回答还依赖多条证据是否齐全、关键句是否保留和模型是否正确使用。180 道有答案题中两者相差 9 题，配对差值的置信区间跨零。应按题比较实际证据和回答，不能用总分锁定单一原因。",
+    "q": "为什么 V8 的前五召回率更低，有据正确题数却更多？",
+    "a": "前五召回只看前五条结果，智能推理还会补查。V8 的全部证据覆盖为 94.40%，有据正确 158/180。要定位差异，还需看每轮实际用到的证据和最终答案。",
     "code": [
       {
         "name": "measure_dm200.py",

@@ -6,7 +6,7 @@ import com.documind.doc.parser.*;
 
 import java.util.*;
 
-/** Java port of WeKnora profiler/strategy/heading/heuristic/budget semantics. No model calls. */
+/** Adapts structural chunks to original source offsets without model calls. */
 public final class AdaptiveSplitter {
     public record Profile(
             int totalChars,
@@ -62,13 +62,13 @@ public final class AdaptiveSplitter {
 
     public DocumentChunkingService.Result split(
             DocumentExtraction document, AdaptiveOptions options, boolean strictHeadingBoundary) {
-        if (WeKnoraSplitter.strip(document.markdown()).isEmpty())
+        if (ChunkSplitter.strip(document.markdown()).isEmpty())
             return new Result(
                     document,
                     List.of(),
                     List.of(),
                     new Diagnostics("legacy", List.of(), List.of(), null));
-        var output = WeKnoraSplitter.split(document.markdown(), options, strictHeadingBoundary);
+        var output = ChunkSplitter.split(document.markdown(), options, strictHeadingBoundary);
         int[] source = document.markdown().codePoints().toArray();
         return new DocumentChunkingService.Result(
                 document,
@@ -77,7 +77,7 @@ public final class AdaptiveSplitter {
                 output.diagnostics());
     }
 
-    private Slice adapt(int[] source, WeKnoraSplitter.C c) {
+    private Slice adapt(int[] source, ChunkSplitter.C c) {
         if (c.start() < 0 || c.end() > source.length || c.end() <= c.start())
             throw new IllegalStateException("切分器返回无效来源区间");
         String raw = new String(source, c.start(), c.end() - c.start());
@@ -91,7 +91,7 @@ public final class AdaptiveSplitter {
     }
 
     public static String indexBody(String content, String header) {
-        String body = WeKnoraSplitter.strip(content);
+        String body = ChunkSplitter.strip(content);
         return header == null || header.isEmpty() ? body : header + "\n\n" + body;
     }
 
@@ -103,11 +103,11 @@ public final class AdaptiveSplitter {
                     || c.end() <= c.start()
                     || !c.content().equals(new String(p, c.start(), c.end() - c.start())))
                 return "source range mismatch";
-        return WeKnoraSplitter.validate(
+        return ChunkSplitter.validate(
                 chunks.stream()
                         .map(
                                 c ->
-                                        new WeKnoraSplitter.C(
+                                        new ChunkSplitter.C(
                                                 c.contextBody().isEmpty()
                                                         ? c.content()
                                                         : c.contextBody(),
@@ -124,7 +124,7 @@ public final class AdaptiveSplitter {
         if (child.isEmpty()) return parent;
         var a = parent.split("\n", -1);
         var b = new ArrayList<>(List.of(child.split("\n", -1)));
-        if (WeKnoraSplitter.strip(a[a.length - 1]).equals(WeKnoraSplitter.strip(b.get(0))))
+        if (ChunkSplitter.strip(a[a.length - 1]).equals(ChunkSplitter.strip(b.get(0))))
             b.remove(0);
         return b.isEmpty() ? parent : parent + "\n" + String.join("\n", b);
     }

@@ -187,7 +187,7 @@ public class RagRetrievalService {
             if (!quick && scope.keywordEnabled() && properties.isQueryExpansionEnabled() && bestKeyword.size() < properties.getTopK()) {
                 int depth = Math.min(200, Math.max(recallTopK, properties.getTopK()) * 2);
                 var variants = new HashSet<String>();
-                for (String variant : WeKnoraQueryExpander.expand(question)) {
+                for (String variant : LocalQueryExpander.expand(question)) {
                     if (!variants.add(variant.toLowerCase(java.util.Locale.ROOT))) continue;
                     checkCancelled(cancelled);
                     var hits = limits.database.call(() -> search.searchKeywords(scope.collectionName(), variant, depth, asOf));
@@ -399,7 +399,7 @@ public class RagRetrievalService {
                         .filter(r -> r.index() >= 0 && r.index() < remote.size() && Double.isFinite(r.score()))
                         .toList();
         // JEV 判别式打分呈强两极分布，不能套用常规 Cross-Encoder 的 0.20 硬阈值过滤，否则会误杀二跳桥接句甚至导致 0 召回。
-        var passing = usedJev ? valid : applyWeKnoraThreshold(valid, skipJev ? Math.min(resultLimit, 5) : 0);
+        var passing = usedJev ? valid : applyRerankThreshold(valid, skipJev ? Math.min(resultLimit, 5) : 0);
         if (skipJev && passing.size() < Math.min(3, resultLimit)) {
             passing = retainExactBridge(combinedQuery, remote, valid, passing);
         }
@@ -526,7 +526,7 @@ public class RagRetrievalService {
         return title + "\n" + EvidenceBuilder.extractRelevantSnippet(query, body, cap - title.length() - 1);
     }
 
-    /** WeKnora ModelPassage + fitPassages: prepend document title and trim overly long passages. */
+    /** Prepend document title and trim overly long passages. */
     private String rerankPassage(RagEvidence evidence) {
         String content = evidence.content() == null ? "" : evidence.content().strip();
         String title = evidence.docName() == null ? "" : evidence.docName().strip();
@@ -560,7 +560,7 @@ public class RagRetrievalService {
         }
         List<ScoredEvidence> selected =
                 properties.isMmrEnabled() && collapsed.size() > 1
-                        ? WeKnoraMmrSelector.select(
+                        ? MmrSelector.select(
                                 collapsed,
                                 ScoredEvidence::score,
                                 item -> item.evidence().content(),
@@ -612,11 +612,11 @@ public class RagRetrievalService {
     }
 
     /**
-     * WeKnora 阈值过滤与阶梯降级 + 动态悬崖裁剪（保留 rerankMinKeep 保底，避免空返伤 Hit Rate）。
+     * 阈值过滤与阶梯降级 + 动态悬崖裁剪（保留 rerankMinKeep 保底，避免空返伤 Hit Rate）。
      */
-    List<ConfiguredReranker.Rank> applyWeKnoraThreshold(
+    List<ConfiguredReranker.Rank> applyRerankThreshold(
             List<ConfiguredReranker.Rank> scores) {
-        return applyWeKnoraThreshold(scores, 0);
+        return applyRerankThreshold(scores, 0);
     }
 
     /**
@@ -624,7 +624,7 @@ public class RagRetrievalService {
      * that already cleared {@code rerankThreshold} before applying relative top-1 cliff pruning,
      * so one strong hop-1 hit does not prune genuine hop-2/3 passages.
      */
-    List<ConfiguredReranker.Rank> applyWeKnoraThreshold(
+    List<ConfiguredReranker.Rank> applyRerankThreshold(
             List<ConfiguredReranker.Rank> scores, int cliffProtectCount) {
         if (scores.isEmpty()) return List.of();
         double threshold = properties.getRerankThreshold();
@@ -693,7 +693,7 @@ public class RagRetrievalService {
         return out;
     }
 
-    /** WeKnora CompositeScore: clamp(0.6 * modelScore + 0.3 * baseScore + 0.1 * 1.0, 0, 1). */
+    /** Composite score: clamp(0.6 * modelScore + 0.3 * baseScore + 0.1 * 1.0, 0, 1). */
     private static double compositeScore(double modelScore, double baseScore) {
         double composite = 0.6 * modelScore + 0.3 * baseScore + 0.1;
         return Math.min(1.0, Math.max(0.0, composite));
@@ -1214,7 +1214,7 @@ public class RagRetrievalService {
     }
 
     /**
-     * WeKnora ParentSlotAggregation: resolve parent/context chunks and collapse sibling slots
+     * Resolve parent/context chunks and collapse sibling slots
      * before Top-K.
      */
     private List<ScoredEvidence> expandAndCollapseParentSlots(
@@ -1325,7 +1325,7 @@ public class RagRetrievalService {
                 channels.stream().map(c -> new WeightedChannel(c, 1.0)).toList(), topK);
     }
 
-    /** WeKnora 加权 RRF：score += weight / (rrfK + rank)，并归一化到 [0, 1] 供 CompositeScore 融合。 */
+    /** 加权 RRF：score += weight / (rrfK + rank)，并归一化到 [0, 1] 供 CompositeScore 融合。 */
     private List<ScoredEvidence> fuseWeightedChannels(List<WeightedChannel> channels, int topK) {
         int rrfK = Math.max(1, properties.getRrfK());
         var candidates = new LinkedHashMap<EvidenceKey, RagEvidence>();

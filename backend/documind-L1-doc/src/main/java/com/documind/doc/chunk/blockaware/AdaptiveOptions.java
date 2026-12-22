@@ -5,7 +5,7 @@ import com.documind.foundation.exceptions.ClientException;
 import java.util.*;
 
 /**
- * Character/rune budgets follow WeKnora SplitterConfig; tokenLimit is an estimate, never a
+ * Character limits count Unicode code points. tokenLimit is an estimate, never a
  * tokenizer.
  */
 public record AdaptiveOptions(

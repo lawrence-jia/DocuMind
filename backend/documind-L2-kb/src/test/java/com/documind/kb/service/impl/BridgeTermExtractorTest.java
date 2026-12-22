@@ -14,18 +14,18 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
-class Sag2ExpansionTermExtractorTest {
+class BridgeTermExtractorTest {
 
     @Test
     void prefersBridgeTermsCooccurringWithQueryInSameSentenceAndCapitalizedNames() {
         var seed =
-                new Sag2ExpansionTermExtractor.Seed(
+                new BridgeTermExtractor.Seed(
                         "s1",
                         "Project Orion was founded by Dr. Helena Vance in Zurich. General office notes mention coffee.",
                         0.95);
 
         var terms =
-                Sag2ExpansionTermExtractor.extract(
+                BridgeTermExtractor.extract(
                         "Where was Project Orion founded?",
                         List.of(seed),
                         1000L,
@@ -41,7 +41,7 @@ class Sag2ExpansionTermExtractorTest {
 
         assertFalse(terms.isEmpty());
         // Terms in the same sentence as "Project Orion" (Helena Vance / Zurich) outrank unrelated "coffee"
-        List<String> names = terms.stream().map(Sag2ExpansionTermExtractor.TermScore::term).toList();
+        List<String> names = terms.stream().map(BridgeTermExtractor.TermScore::term).toList();
         assertTrue(names.contains("helena vance") || names.contains("zurich"));
         int bridgePos =
                 names.indexOf("helena vance") >= 0

@@ -1,4 +1,4 @@
-"""Complete WeKnora's extraction result before handing it back to Java.
+"""Prepare document extraction results for the DocuMind Java service.
 
 The vendored parsers own format conversion and PDF page classification. This
 adapter owns local OCR and the transport; it never calls a chunker or an LLM.
@@ -53,7 +53,7 @@ def engine_catalog():
         result = subprocess.run(["tesseract", "--list-langs"], capture_output=True, text=True, timeout=5)
         langs = result.stdout.splitlines()[1:] if result.returncode == 0 else []
     return {"engines": [
-        {"name": "builtin", "description": "WeKnora 原生解析", "file_types": sorted(formats),
+        {"name": "builtin", "description": "通用文档解析", "file_types": sorted(formats),
          "available": True, "ocr": bool(langs), "ocr_languages": langs},
         {"name": "markitdown", "description": "MarkItDown 格式转换", "file_types": ["docx", "xlsx", "xls", "pptx", "html", "epub"],
          "available": importlib.util.find_spec("markitdown") is not None, "ocr": bool(langs), "ocr_languages": langs},
@@ -324,4 +324,4 @@ def extract(request, data=None):
     blocks.sort(key=lambda block: (block["start"], block["end"]))
     return {"markdown_content": markdown, "image_refs": assets, "source_blocks": blocks,
             "metadata": {**document.metadata, "engine": engine, "ocr_image_count": ocr_count,
-                         "ocr_mode": policy, "ocr_deferred": options.get("defer_ocr") == "true", "offset_unit": "unicode_codepoint", "upstream": "WeKnora"}}
+                         "ocr_mode": policy, "ocr_deferred": options.get("defer_ocr") == "true", "offset_unit": "unicode_codepoint"}}

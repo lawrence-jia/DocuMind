@@ -24,7 +24,7 @@ flowchart TD
     subgraph Pipeline["核心入库流水线 (KnowledgeDocumentChunkConsumer)"]
         C1["DocumentExtractor<br/>simple / builtin / enhanced(gRPC)"]
         C2["extractionService 缓存解析结果<br/>图片转存 documind-resources"]
-        C3["DocumentChunkingService<br/>(WeKnoraSplitter 块感知父子分块)"]
+        C3["DocumentChunkingService<br/>(ChunkSplitter 块感知父子分块)"]
         C4["KnowledgeDocumentIndexWriter<br/>200 块分窗 Embedding + SHA256 向量复用"]
         C5["单事务蓝绿发布<br/>published=true & 推进 parse_version"]
     end
@@ -79,7 +79,7 @@ flowchart TD
 
 ## 块感知父子分块
 
-分块由 `documind-L1-doc` 中的 `DocumentChunkingService` 封装，由 `AdaptiveSplitter` 调用 `WeKnoraSplitter` 执行结构分块。入库任务和 `/chunk-preview` 共用同一个 Spring Bean 解析配置、生成切片。
+分块由 `documind-L1-doc` 中的 `DocumentChunkingService` 封装，由 `AdaptiveSplitter` 调用 `ChunkSplitter` 执行结构分块。入库任务和 `/chunk-preview` 共用同一个 Spring Bean 解析配置、生成切片。
 
 ### 策略与自适应降级链
 
@@ -125,13 +125,13 @@ flowchart TD
 
 ### 验证切分边界
 
-[固定样本](../../backend/documind-L1-doc/src/test/resources/chunking/weknora-parity.json)来自 WeKnora 的 Go 分块器，参考提交为 `cbdcebabf48c5ee2d6868b370326aa8341703f62`。[对照测试](../../backend/documind-L1-doc/src/test/java/com/documind/doc/chunk/blockaware/WeKnoraParityTest.java)读取 133 组输入及预期结果，日常运行只需要 Java 和 Maven。在仓库根目录执行以下命令。
+[固定样本](../../backend/documind-L1-doc/src/test/resources/chunking/chunk-splitting.json)保留分块规则的输入、预期输出与来源指纹。[对照测试](../../backend/documind-L1-doc/src/test/java/com/documind/doc/chunk/blockaware/ChunkSplitterRegressionTest.java)读取 133 组输入及预期结果，日常运行只需要 Java 和 Maven。在仓库根目录执行以下命令。
 
 ```sh
-mvn -f backend/pom.xml test -pl documind-L1-doc -am -Dtest=WeKnoraParityTest -Dsurefire.failIfNoSpecifiedTests=false
+mvn -f backend/pom.xml test -pl documind-L1-doc -am -Dtest=ChunkSplitterRegressionTest -Dsurefire.failIfNoSpecifiedTests=false
 ```
 
-修改分块器时，重点检查跨块表头、长代码段、中英文混排、重叠边界和父子块的原文偏移。只有更新参考实现时才需要用 [Go 样本生成脚本](../../scripts/generate-weknora-chunk-fixtures.py)重新生成对照数据。这个测试的覆盖范围止于切分行为，端到端效果另见 [DM200](../../evaluation/README.md)。
+修改分块器时，重点检查跨块表头、长代码段、中英文混排、重叠边界和父子块的原文偏移。修改固定样本时应逐项核对预期边界和原文偏移。这个测试的覆盖范围止于切分行为，端到端效果另见 [DM200](../../evaluation/README.md)。
 
 ## 分窗向量化与蓝绿发布
 
@@ -194,7 +194,7 @@ sequenceDiagram
 | 上传、重跑与分块入口 | `documind-L2-kb/.../controller/KnowledgeDocumentController.java`、`.../service/impl/KnowledgeDocumentServiceImpl.java` |
 | 上传并发限流过滤器 | `documind-L2-kb/.../filter/KnowledgeUploadFilter.java` |
 | 解析路由与规范化 | `documind-L1-doc/.../parser/DocumentExtractor.java`、`ExtractionNormalizer.java`、`SourceIndex.java` |
-| 块感知父子分块 | `documind-L1-doc/.../chunking/`（`DocumentChunkingService`、`AdaptiveSplitter`、`WeKnoraSplitter`、`WeKnoraLegacy`） |
+| 块感知父子分块 | `documind-L1-doc/.../chunk/blockaware/`（`DocumentChunkingService`、`AdaptiveSplitter`、`ChunkSplitter`、`BoundarySplitter`） |
 | MQ 消费与事务回查 | `documind-L2-kb/.../mq/KnowledgeDocumentChunkConsumer.java`、`KnowledgeDocumentChunkTransactionChecker.java` |
 | 分窗向量化与蓝绿发布 | `documind-L2-kb/.../service/impl/KnowledgeDocumentIndexWriter.java`、`.../ingestion/IndexStorageLedger.java` |
 | 阶段状态机与取消治理 | `documind-L2-kb/.../ingestion/IngestionStages.java`、`.../service/impl/KnowledgeDocumentTaskService.java` |

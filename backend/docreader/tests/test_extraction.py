@@ -129,6 +129,13 @@ def test_grpc_upload_contract_uses_real_worker_and_reports_errors(monkeypatch):
                 client = rpc.DocReaderStub(channel)
                 engines = await client.ListEngines(pb.ListEnginesRequest())
                 assert [e.name for e in engines.engines] == ["builtin"]
+                assert engines.engines[0].description == "通用文档解析"
+                monkeypatch.delenv("DOCREADER_BUILD_REVISION", raising=False)
+                info = await client.GetInfo(pb.GetInfoRequest())
+                assert info.version == "documind-2" and not info.commit_id
+                monkeypatch.setenv("DOCREADER_BUILD_REVISION", "test-build")
+                info = await client.GetInfo(pb.GetInfoRequest())
+                assert info.commit_id == "test-build"
 
                 async def upload(data, kind):
                     yield pb.UploadFrame(header=pb.ReadRequest(file_name="sample." + kind, file_type=kind))

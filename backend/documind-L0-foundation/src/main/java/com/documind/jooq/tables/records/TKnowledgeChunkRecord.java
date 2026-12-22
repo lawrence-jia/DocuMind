@@ -430,9 +430,9 @@ public class TKnowledgeChunkRecord extends UpdatableRecordImpl<TKnowledgeChunkRe
     }
 
     /**
-     * Setter for <code>public.t_knowledge_chunk.context_body</code>. WeKnora
-     * canonical body with synthetic context; empty when identical to original
-     * content. Never used as source offsets.
+     * Setter for <code>public.t_knowledge_chunk.context_body</code>. Chunk body
+     * with added reading context. Empty when identical to the original content.
+     * Never used for source offsets.
      */
     public TKnowledgeChunkRecord setContextBody(String value) {
         set(27, value);
@@ -440,9 +440,9 @@ public class TKnowledgeChunkRecord extends UpdatableRecordImpl<TKnowledgeChunkRe
     }
 
     /**
-     * Getter for <code>public.t_knowledge_chunk.context_body</code>. WeKnora
-     * canonical body with synthetic context; empty when identical to original
-     * content. Never used as source offsets.
+     * Getter for <code>public.t_knowledge_chunk.context_body</code>. Chunk body
+     * with added reading context. Empty when identical to the original content.
+     * Never used for source offsets.
      */
     public String getContextBody() {
         return (String) get(27);

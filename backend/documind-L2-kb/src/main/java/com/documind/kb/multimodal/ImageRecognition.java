@@ -16,7 +16,7 @@ import org.springframework.stereotype.Service;
 import java.io.*;
 import java.util.*;
 
-/** Port of WeKnora image_multimodal.go's OCR/caption actions. Never run within a DB transaction. */
+/** Runs image OCR and caption generation. Never run within a DB transaction. */
 @Service
 @RequiredArgsConstructor
 public class ImageRecognition {

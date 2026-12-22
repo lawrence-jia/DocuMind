@@ -194,11 +194,11 @@ public class TKnowledgeChunk extends TableImpl<TKnowledgeChunkRecord> {
     public final TableField<TKnowledgeChunkRecord, String> INDEX_CONTENT = createField(DSL.name("index_content"), SQLDataType.CLOB.nullable(false).defaultValue(DSL.field(DSL.raw("''::text"), SQLDataType.CLOB)), this, "文档标题 + ContextHeader + 原文，供向量和全文索引；不改写 content");
 
     /**
-     * The column <code>public.t_knowledge_chunk.context_body</code>. WeKnora
-     * canonical body with synthetic context; empty when identical to original
-     * content. Never used as source offsets.
+     * The column <code>public.t_knowledge_chunk.context_body</code>. Chunk body
+     * with added reading context. Empty when identical to the original content.
+     * Never used for source offsets.
      */
-    public final TableField<TKnowledgeChunkRecord, String> CONTEXT_BODY = createField(DSL.name("context_body"), SQLDataType.CLOB.nullable(false).defaultValue(DSL.field(DSL.raw("''::text"), SQLDataType.CLOB)), this, "WeKnora canonical body with synthetic context; empty when identical to original content. Never used as source offsets.");
+    public final TableField<TKnowledgeChunkRecord, String> CONTEXT_BODY = createField(DSL.name("context_body"), SQLDataType.CLOB.nullable(false).defaultValue(DSL.field(DSL.raw("''::text"), SQLDataType.CLOB)), this, "Chunk body with added reading context. Empty when identical to the original content. Never used for source offsets.");
 
     /**
      * The column <code>public.t_knowledge_chunk.generation_task_id</code>.

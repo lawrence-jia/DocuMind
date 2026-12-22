@@ -25,7 +25,7 @@ import static com.documind.rag.retrieval.RagRetrievalService.identity;
 /**
  * Monotonic, append-only Evidence Ledger and progressive RAG tool execution layer.
  *
- * <p>Inspired by WeKnora's {@code modelcontext.Registry} and progressive retrieval tools:
+ * <p>Evidence is registered as retrieval tools return results.
  * every admitted passage receives a stable 1-based {@code [来源N]} index that never shifts across
  * steps; {@code search}, {@code search_batch}, {@code read}, {@code read_document}, and
  * {@code query_knowledge_graph} all admit citable passages into the same ledger and return compact
@@ -271,7 +271,7 @@ record AgentEvidence(RagRetrievalService retrieval, RetrievalPipeline pipeline,
             if (task.keywords.contains(key)) return QueryFetch.error("关键词已查");
             var hits = sources.keyword(task, query, limit);
             if (hits == null || hits.isEmpty()) {
-                // Keyword index unavailable: transparently fall back to hybrid (WeKnora mode_fallback).
+                // Fall back to hybrid retrieval when the keyword index is unavailable.
                 if (task.alreadySearched("hybrid", query)) return QueryFetch.error("关键词索引不可用，相同问题已用 hybrid 检索");
                 var fallback = freshVectors(task, List.of(query), limit, false);
                 if (fallback == null) return QueryFetch.error("检索暂不可用");
@@ -505,7 +505,7 @@ record AgentEvidence(RagRetrievalService retrieval, RetrievalPipeline pipeline,
         return out;
     }
 
-    /** WeKnora-style compact XML tool output carrying full newly admitted [来源N] passages directly. */
+    /** Compact XML tool output carrying full newly admitted [来源N] passages directly. */
     private static String formatRetrievalXml(String tool, String mode, List<AdmittedEntry> entries,
                                              int totalSources, String notice, boolean emptyAdded) {
         var out = new StringBuilder(2048);

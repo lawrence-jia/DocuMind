@@ -1,11 +1,9 @@
-// Adapted from Tencent/WeKnora, MIT; see ../vendor/WEKNORA-LICENSE.
+// DocuMind document processing service. For third-party attribution see ../vendor/NOTICE.md.
 syntax = "proto3";
 
 package docreader;
 option java_package = "com.documind.doc.parser.grpc";
 option java_multiple_files = true;
-
-option go_package = "github.com/Tencent/WeKnora/internal/docreader/proto";
 
 service DocReader {
   // DocuMind extension: bounded client upload and streamed extraction result.

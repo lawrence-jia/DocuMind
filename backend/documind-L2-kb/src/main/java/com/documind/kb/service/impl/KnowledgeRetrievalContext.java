@@ -11,7 +11,7 @@ import java.util.*;
 import java.util.stream.Stream;
 
 /**
- * WeKnora merge.go / merge_expand.go semantics, using current source bodies, never stale offsets.
+ * Merges adjacent passages using current source bodies to avoid stale offsets.
  */
 final class KnowledgeRetrievalContext {
     private final KnowledgeChunkMapper chunks;

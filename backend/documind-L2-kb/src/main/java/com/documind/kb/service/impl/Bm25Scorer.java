@@ -8,19 +8,19 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * Field-weighted BM25F scorer aligned with SAG2 ({@code title: 2, heading: 2, body: 1}).
+ * Field-weighted BM25F scorer ({@code title: 2, heading: 2, body: 1}).
  *
  * <p>Uses collection-wide document frequencies when available, and gracefully falls back to
  * candidate-pool DF when corpus statistics are absent (for example, in isolated unit tests).
  */
-public final class Sag2Bm25Scorer {
+public final class Bm25Scorer {
     static final double TITLE_WEIGHT = 2.0;
     static final double HEADING_WEIGHT = 2.0;
     static final double BODY_WEIGHT = 1.0;
     static final double K1 = 1.2;
     static final double B = 0.75;
 
-    private Sag2Bm25Scorer() {}
+    private Bm25Scorer() {}
 
     public record Candidate<T>(
             T payload, String title, String heading, String body, double lexicalHint) {}
@@ -45,7 +45,7 @@ public final class Sag2Bm25Scorer {
             return List.of();
         }
         var termWeights = new java.util.LinkedHashMap<String, Double>();
-        for (String term : Sag2LexicalTokenizer.tokenizeQuery(question)) {
+        for (String term : LexicalTokenizer.tokenizeQuery(question)) {
             termWeights.put(term, 1.0);
         }
         if (extraTermWeights != null && !extraTermWeights.isEmpty()) {
@@ -54,7 +54,7 @@ public final class Sag2Bm25Scorer {
                 if (weight <= 0.0 || entry.getKey() == null || entry.getKey().isBlank()) {
                     continue;
                 }
-                for (String token : Sag2LexicalTokenizer.tokenizeQuery(entry.getKey())) {
+                for (String token : LexicalTokenizer.tokenizeQuery(entry.getKey())) {
                     termWeights.merge(token, weight, Math::max);
                 }
             }
@@ -140,7 +140,7 @@ public final class Sag2Bm25Scorer {
 
     private static double accumulate(
             String text, double weight, Map<String, Double> tf, HashSet<String> seenInDoc) {
-        List<String> tokens = Sag2LexicalTokenizer.tokenize(text);
+        List<String> tokens = LexicalTokenizer.tokenize(text);
         for (String token : tokens) {
             tf.merge(token, weight, Double::sum);
             seenInDoc.add(token);

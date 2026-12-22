@@ -38,9 +38,9 @@ public class RagChatProperties {
     private boolean jevQuickAnswerSimpleOnly = true;
 
     @Min(1) @Max(200) private int topK = 8;
-    /** WeKnora 宽进严出粗召回池深度（默认每路召回 30 条送入 RRF 与 Rerank）。 */
+    /** 每路粗召回池深度（默认每路召回 30 条送入 RRF 与 Rerank）。 */
     @Min(1) @Max(200) private int embeddingTopK = 30;
-    /** 余弦距离越小越相似；对齐 WeKnora vector_threshold=0.20（即 maxDistance=0.80）。 */
+    /** 余弦距离越小越相似。距离上限 0.80 对应最低相似度 0.20。 */
     @DecimalMin("0.0") @DecimalMax("2.0") private double maxDistance = 0.80;
     /** Agent semantic-only fallback when reranking rejected every hit. Zero disables it. */
     @DecimalMin("0.0") @DecimalMax("1.0") private double agentSemanticFallbackMaxDistance = 0.35;
@@ -66,7 +66,7 @@ public class RagChatProperties {
     @NotBlank private String fallbackFixedMessage = "知识库暂无足够依据回答这个问题，请尝试补充资料或调整问题。";
     private boolean summaryEnabled = true;
 
-    /** 最终回答生成温度（对齐 WeKnora 默认 0.7）。 */
+    /** 最终回答生成温度。 */
     @DecimalMin("0.0") @DecimalMax("2.0") private Double temperature = 0.7;
 
     /** Legacy configuration keys are accepted during upgrades. Library policy now controls isolation. */
@@ -74,13 +74,13 @@ public class RagChatProperties {
     public enum GroundingMode { STRICT, HYBRID_LABELED, OPEN }
 
     public enum FallbackStrategy { FIXED, MODEL }
-    /** WeKnora 加权 RRF 融合参数（默认 k=60，向量权重 0.7，关键词权重 0.3）。 */
+    /** 加权 RRF 融合参数（默认 k=60，向量权重 0.7，关键词权重 0.3）。 */
     @Min(1) @Max(1000) private int rrfK = 60;
     @DecimalMin("0.0") @DecimalMax("10.0") private double rrfVectorWeight = 0.7;
     @DecimalMin("0.0") @DecimalMax("10.0") private double rrfKeywordWeight = 0.3;
-    /** WeKnora 低召回本地关键词查询扩展开关。 */
+    /** 低召回本地关键词查询扩展开关。 */
     private boolean queryExpansionEnabled = true;
-    /** WeKnora Rerank 阈值与兜底分数（低于阈值触发降级，仍全军覆没且低于兜底分则拒答）。 */
+    /** Rerank 阈值与兜底分数（低于阈值触发降级，仍全军覆没且低于兜底分则拒答）。 */
     @DecimalMin("-10.0") @DecimalMax("10.0") private double rerankThreshold = 0.10;
     @DecimalMin("-10.0") @DecimalMax("10.0") private double rerankFallbackMinScore = 0.08;
     /** 精排 Top-1 锚定保护：当 Cross-Encoder 首名得分与领先优势达标时，防止后续 RRF/权威度加权将其挤出首位。 */
@@ -89,19 +89,19 @@ public class RagChatProperties {
     /** 精排动态悬崖截断比例（0 关闭；开启时裁剪低于 topScore * ratio 的尾部噪声，同时保留至少 rerankMinKeep 条保底）。 */
     @DecimalMin("0.0") @DecimalMax("1.0") private double rerankCliffRatio = 0.20;
     @Min(1) @Max(50) private int rerankMinKeep = 2;
-    /** 送入 Rerank 模型的单段最大字符数（对齐 WeKnora fitPassages，0 表示不截断）。 */
+    /** 送入 Rerank 模型的单段最大字符数（0 表示不截断）。 */
     @Min(0) @Max(32_000) private int rerankMaxPassageChars = 4000;
     /** 送入 Rerank 的最大候选数（控制 MPS/Cross-Encoder 延迟；补查轮次使用更小候选池）。 */
     @Min(8) @Max(200) private int maxRerankCandidates = 40;
     @Min(4) @Max(200) private int followUpMaxRerankCandidates = 24;
     @Min(1) @Max(50) private int followUpTopK = 5;
-    /** WeKnora Rerank 后 MMR 多样性重排（默认 lambda=0.7）。 */
+    /** Rerank 后 MMR 多样性重排（默认 lambda=0.7）。 */
     private boolean mmrEnabled = true;
     @DecimalMin("0.0") @DecimalMax("1.0") private double mmrLambda = 0.70;
-    /** SAG2 DPP 多样性开关（A/B 实验默认关闭以与基线 MMR 控制单一变量）。 */
+    /** DPP 多样性开关（A/B 实验默认关闭以与基线 MMR 控制单一变量）。 */
     private boolean dppDiversityEnabled = false;
     private boolean synonymExpansionEnabled = true;
-    /** SAG2 多跳桥接词扩展参数。 */
+    /** 多跳桥接词扩展参数。 */
     private boolean multihopExpansionEnabled = true;
     @Min(0) @Max(2) private int multihopMaxHops = 1;
     /** 首轮真实精排（JEV/Rerank）Top-1 分数不低于该阈值且无多子问题时跳过多跳扩展；0 表示关闭门控。 */

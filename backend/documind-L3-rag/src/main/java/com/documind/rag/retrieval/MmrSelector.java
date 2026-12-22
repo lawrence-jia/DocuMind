@@ -9,15 +9,15 @@ import java.util.function.Function;
 import java.util.function.ToDoubleFunction;
 
 /**
- * Port of WeKnora's Maximal Marginal Relevance selector ({@code internal/reranking/mmr.go}).
+ * Selects diverse passages by maximal marginal relevance (MMR).
  *
  * <p>Greedily picks up to {@code k} candidates maximizing
  * {@code lambda * score - (1 - lambda) * maxJaccardRedundancy(candidate, selected)}.
  */
-public final class WeKnoraMmrSelector {
+public final class MmrSelector {
     public static final double DEFAULT_LAMBDA = 0.7;
 
-    private WeKnoraMmrSelector() {}
+    private MmrSelector() {}
 
     public static <T> List<T> select(
             List<T> items,

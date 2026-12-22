@@ -10,13 +10,13 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * SAG2-aligned lexical tokenizer for mixed Chinese/English technical documents.
+ * Lexical tokenizer for mixed Chinese/English technical documents.
  *
  * <p>Preserves compound identifiers (e.g. {@code RFC-123}, {@code v2.1}, {@code half-ounce}) along
  * with their sub-tokens, emits CJK bigrams/trigrams to avoid single-character stopword noise, and
  * filters high-frequency bilingual stopwords.
  */
-public final class Sag2LexicalTokenizer {
+public final class LexicalTokenizer {
     private static final int MAX_QUERY_TERMS = 80;
 
     private static final Pattern TOKEN_RUN =
@@ -34,7 +34,7 @@ public final class Sag2LexicalTokenizer {
                     "was", "were", "be", "by", "with", "from", "which", "what", "who", "how",
                     "when", "where", "does", "do", "did", "that", "this", "it", "as");
 
-    private Sag2LexicalTokenizer() {}
+    private LexicalTokenizer() {}
 
     public static List<String> tokenize(String text) {
         return tokenizeInternal(text, true);

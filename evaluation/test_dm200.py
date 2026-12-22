@@ -10,7 +10,7 @@ from compare_agent import observation, read_reply
 from judge_dm200 import judge, payload, validate
 from probe_agent import check_budget
 from measure_dm200 import normalize, windows
-from prepare_judge import freeze, tool_evidence
+from prepare_judge import freeze, source_evidence
 from report_dm200 import paired, quantile, review_page
 from report_agent_run import timings
 
@@ -64,14 +64,19 @@ class EvaluationTest(unittest.TestCase):
             validate(self.grade, case)
         validate({**self.grade, "correct": "na", "mode": "disclosed", "support": "none", "ids": []}, case)
 
-    def test_tool_order_and_text_recovery(self):
-        calls = [{"success": True, "display_type": "knowledge_chunks_list",
-                  "knowledge_title": "x", "chunk_ids": ["b", "a"]},
-                 {"success": True, "display_type": "search_results",
-                  "results": [{"chunk_id": "b", "knowledge_filename": "x", "content": "text"}]}]
-        result = tool_evidence({"tool_results": [{"data": call} for call in calls]})
-        self.assertEqual(["b", "a"], list(result))
-        self.assertEqual(("x", "text"), result["b"])
+    def test_source_order_matches_citation_numbers(self):
+        pred = {"sources": [
+            {"chunkId": key, "docName": "dm200_001.md", "snippet": snippet}
+            for key, snippet in [("b", "first"), ("a", "second"), ("b", "extra")]
+        ]}
+        result = source_evidence(pred)
+        self.assertEqual(["b", "a", "b"], [v["id"] for v in result])
+        self.assertEqual(["first", "second", "extra"], [v["text"] for v in result])
+        self.assertFalse(any(v["restored"] for v in result))
+
+    def test_duplicate_run_directories_rejected_before_reading(self):
+        with self.assertRaisesRegex(ValueError, "distinct"):
+            freeze(runs={"documind": "same", "baseline_a": "same"})
 
     def test_title_and_short_fragment(self):
         self.assertEqual("abc", normalize("## Passage 1245\n\n A Ｂ c"))

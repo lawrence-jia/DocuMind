@@ -1,16 +1,16 @@
 package com.documind.doc.chunk.blockaware;
 
 import static com.documind.doc.chunk.blockaware.AdaptiveSplitter.*;
-import static com.documind.doc.chunk.blockaware.WeKnoraLegacy.*;
+import static com.documind.doc.chunk.blockaware.BoundarySplitter.*;
 
 import java.nio.charset.StandardCharsets;
 import java.util.*;
 import java.util.regex.*;
 
 /**
- * Canonical WeKnora algorithm output. The source-only public adapter is kept outside this kernel.
+ * Splits documents by structure and budget. AdaptiveSplitter maps results to source slices.
  */
-final class WeKnoraSplitter {
+final class ChunkSplitter {
     record C(String content, String header, int start, int end, int parentIndex) {
         C(String content, String header, int start, int end) {
             this(content, header, start, end, -1);
@@ -351,7 +351,7 @@ final class WeKnoraSplitter {
                                         profile == null ? profile(text) : profile,
                                         strictHeadingBoundary);
                         case "heuristic" -> heuristic(text, cfg);
-                        default -> WeKnoraLegacy.split(text, cfg);
+                        default -> BoundarySplitter.split(text, cfg);
                     };
             chunks = budget(chunks, cfg.budget());
             chosen = tier;
@@ -406,12 +406,12 @@ final class WeKnoraSplitter {
     static List<C> headings(
             String text, Config cfg, Profile profile, boolean strictHeadingBoundary) {
         int primary = profile.dominant();
-        if (primary == 0) return WeKnoraLegacy.split(text, cfg);
+        if (primary == 0) return BoundarySplitter.split(text, cfg);
         var bounds = new TreeMap<Integer, String>();
         bounds.put(0, "");
         for (var line : lines(text))
             if (line.level > 0 && line.level <= primary) bounds.put(line.start, line.text);
-        if (bounds.size() <= 1) return WeKnoraLegacy.split(text, cfg);
+        if (bounds.size() <= 1) return BoundarySplitter.split(text, cfg);
         int[] points = text.codePoints().toArray();
         var starts = new ArrayList<>(bounds.keySet());
         var out = new ArrayList<C>();
@@ -436,7 +436,7 @@ final class WeKnoraSplitter {
                 out.add(new C(body, breadcrumb, start, end));
                 continue;
             }
-            for (var c : WeKnoraLegacy.split(body, cfg)) {
+            for (var c : BoundarySplitter.split(body, cfg)) {
                 var entry = breadcrumbs.floorEntry(c.start);
                 out.add(
                         new C(
@@ -591,7 +591,7 @@ final class WeKnoraSplitter {
 
     static List<C> heuristic(String text, Config cfg) {
         int[] p = text.codePoints().toArray();
-        if (p.length <= cfg.size) return WeKnoraLegacy.split(text, cfg);
+        if (p.length <= cfg.size) return BoundarySplitter.split(text, cfg);
         var bounds = new TreeSet<Integer>();
         for (int i = 0; i < p.length; i++) if (p[i] == '\f') bounds.add(i);
         boolean code = false;
@@ -617,7 +617,7 @@ final class WeKnoraSplitter {
             }
         var protection = protectedSpans(text);
         bounds.removeIf(pos -> protection.stream().anyMatch(s -> s.start() < pos && pos < s.end()));
-        if (bounds.isEmpty()) return WeKnoraLegacy.split(text, cfg);
+        if (bounds.isEmpty()) return BoundarySplitter.split(text, cfg);
         bounds.add(0);
         bounds.add(p.length);
         var positions = new ArrayList<>(bounds);
@@ -627,7 +627,7 @@ final class WeKnoraSplitter {
             int next = positions.get(i);
             if (next - end > cfg.size) {
                 append(result, p, start, end);
-                for (var sub : WeKnoraLegacy.split(part(p, end, next), cfg))
+                for (var sub : BoundarySplitter.split(part(p, end, next), cfg))
                     result.add(new C(sub.content, "", end + sub.start, end + sub.end));
                 start = end = next;
                 continue;

@@ -1,7 +1,7 @@
 [project]
 name = "documind-docreader"
 version = "0.1.0"
-description = "WeKnora extraction components with pre-ingestion OCR for DocuMind"
+description = "DocuMind document extraction and OCR service"
 requires-python = ">=3.12"
 dependencies = [
   "grpcio>=1.78,<2", "grpcio-health-checking>=1.78,<2", "protobuf>=6.33,<8", "pydantic>=2.10,<3",

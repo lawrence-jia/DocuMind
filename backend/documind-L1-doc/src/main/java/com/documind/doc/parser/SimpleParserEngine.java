@@ -11,7 +11,7 @@ import java.nio.*;
 import java.nio.charset.*;
 import java.util.*;
 
-/** Java equivalent of WeKnora's SimpleFormatReader, without retrieval chunking. */
+/** Reads simple text formats without splitting them into retrieval chunks. */
 @Component
 public class SimpleParserEngine implements DocumentParserEngine {
     private final ObjectMapper json;

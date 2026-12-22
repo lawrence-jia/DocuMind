@@ -5,7 +5,7 @@ import org.jsoup.parser.Parser;
 import java.util.*;
 
 /**
- * Adapted from Tencent/WeKnora internal/sourceloc (MIT). Only complete, unambiguous units are
+ * Only complete, unambiguous units are
  * anchored.
  */
 public final class SourceAnchorAligner {

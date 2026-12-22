@@ -7,7 +7,7 @@ import org.springframework.stereotype.Component;
 import java.util.*;
 import java.util.regex.Pattern;
 
-/** WeKnora order: sanitize -> LF -> HTML table normalization, before resolving images. */
+/** Sanitize text, normalize line endings and HTML tables, then resolve images. */
 @Component
 public class ExtractionNormalizer {
     public DocumentExtraction normalize(DocumentExtraction input) {

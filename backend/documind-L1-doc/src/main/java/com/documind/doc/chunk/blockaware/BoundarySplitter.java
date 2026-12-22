@@ -1,12 +1,12 @@
 package com.documind.doc.chunk.blockaware;
 
-import static com.documind.doc.chunk.blockaware.WeKnoraSplitter.*;
+import static com.documind.doc.chunk.blockaware.ChunkSplitter.*;
 
 import java.util.*;
 import java.util.regex.*;
 
-/** Behavioral port of WeKnora splitter.go/header_tracker.go, including generated table context. */
-final class WeKnoraLegacy {
+/** Splits at text boundaries while preserving protected spans and repeated table headers. */
+final class BoundarySplitter {
     record Unit(String text, int start, int end) {}
 
     record Span(int start, int end) {}

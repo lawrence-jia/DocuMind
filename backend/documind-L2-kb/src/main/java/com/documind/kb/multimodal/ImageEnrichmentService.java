@@ -26,7 +26,7 @@ import java.util.*;
 import java.util.stream.Collectors;
 
 /**
- * WeKnora image fan-out / retry / child chunks / finalization adapted to a durable RocketMQ outbox.
+ * Coordinates image jobs, retries, child chunks and finalization through a durable RocketMQ outbox.
  */
 @Service
 @RequiredArgsConstructor

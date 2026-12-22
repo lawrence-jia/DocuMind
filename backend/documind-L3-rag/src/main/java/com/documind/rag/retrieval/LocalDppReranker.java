@@ -1,6 +1,6 @@
 package com.documind.rag.retrieval;
 
-import com.documind.kb.service.impl.Sag2LexicalTokenizer;
+import com.documind.kb.service.impl.LexicalTokenizer;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -9,7 +9,7 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * Zero-model local Determinantal Point Process (DPP) diversity reranker ported from SAG2.
+ * Zero-model local Determinantal Point Process (DPP) diversity reranker.
  *
  * <p>Builds a TF-IDF cosine kernel weighted by rank-derived quality scores and runs greedy Cholesky
  * selection. Distinct candidates keep their exact original order, while near-duplicate chunks are
@@ -32,7 +32,7 @@ public final class LocalDppReranker {
         for (T item : head) {
             var counts = new HashMap<String, Integer>();
             var seen = new HashSet<String>();
-            for (String token : Sag2LexicalTokenizer.tokenize(textExtractor.apply(item))) {
+            for (String token : LexicalTokenizer.tokenize(textExtractor.apply(item))) {
                 counts.merge(token, 1, Integer::sum);
                 seen.add(token);
             }

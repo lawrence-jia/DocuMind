@@ -1,16 +1,16 @@
-"""Freeze the three systems' original answers and observed evidence. No scoring or live chat."""
+"""Freeze DocuMind answers and evidence from recorded runs. No scoring or live chat."""
 import hashlib
 import json
 import re
 import sqlite3
-import subprocess
 from collections import Counter
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 DATA = HERE / "data/dm200"
 RAW = HERE / "results/dm200"
-RUNS = {"documind": "run_001", "quick": "weknora_quick_answer", "smart": "weknora_smart_reasoning"}
+# For a three-run comparison, the first run supplies the reference traces.
+RUNS = {"documind": "run_001", "baseline_a": "run_002", "baseline_b": "run_003"}
 OUT = RAW / RUNS["documind"] / "judged"
 
 
@@ -40,46 +40,14 @@ def write(path, text):
     temp.replace(path)
 
 
-def recover(kb, ids):
-    """One read-only query, restricted to the exact DM200 KB and recorded read_document IDs."""
-    if not ids:
-        return {}
-    require(all(re.fullmatch(r"[0-9a-fA-F-]{36}", v) for v in [kb, *ids]), "Invalid KB/chunk ID")
-    values = ",".join(f"'{v}'" for v in sorted(ids))
-    sql = f"""BEGIN READ ONLY;
-        SELECT json_build_array(c.id,k.file_name,c.content,c.updated_at)
-        FROM chunks c JOIN knowledges k ON c.knowledge_id=k.id
-        WHERE c.knowledge_base_id='{kb}' AND k.knowledge_base_id='{kb}'
-        AND c.deleted_at IS NULL AND k.deleted_at IS NULL AND c.id IN ({values});
-        COMMIT;"""
-    data = subprocess.run(["docker", "exec", "-i", "WeKnora-postgres", "psql", "-XqAt", "-v",
-                           "ON_ERROR_STOP=1", "-U", "postgres", "-d", "WeKnora"],
-                          input=sql, capture_output=True, text=True, check=True).stdout
-    rows = [json.loads(line) for line in data.splitlines() if line.strip()]
-    require(len(rows) == len(ids), "Missing or duplicated WeKnora chunks")
-    return {key: (name, body, ts) for key, name, body, ts in rows}
-
-
-def tool_evidence(trace):
-    chunks = {}
-    for event in trace["tool_results"]:
-        data = event.get("data") or {}
-        if not data.get("success"):
-            continue
-        if data.get("display_type") == "search_results":
-            for item in data["results"]:
-                key = item.get("chunk_id") or item["id"]
-                name = item.get("knowledge_filename") or item["knowledge_title"]
-                if key not in chunks or not chunks[key][1]:
-                    chunks[key] = (name, item["content"])
-        if data.get("display_type") == "knowledge_chunks_list":
-            for key in data.get("chunk_ids") or []:
-                chunks.setdefault(key, (data["knowledge_title"], ""))
-    return chunks
+def source_evidence(prediction):
+    """Keep the evidence order used for citation numbers, including repeated chunks."""
+    return [dict(id=item["chunkId"], doc=item["docName"], text=item["snippet"], restored=False)
+            for item in prediction["sources"]]
 
 
 def freeze(raw_dir=RAW, runs=RUNS, out=OUT, *, server_timings=False):
-    from datetime import datetime
+    require(len(set(runs.values())) == len(runs), "Run directories must be distinct")
     for folder in runs.values():
         for name in ("config.json", "predictions.jsonl", "traces.jsonl"):
             path = raw_dir / folder / name
@@ -110,38 +78,13 @@ def freeze(raw_dir=RAW, runs=RUNS, out=OUT, *, server_timings=False):
             "predictions_sha256": digest(base / "predictions.jsonl"),
             "traces_sha256": digest(base / "traces.jsonl"),
         }
-        if system == "smart":
-            calls = {}
-            for trace in lines(base / "traces.jsonl"):
-                qid = trace["qid"]
-                if trace["session_id"] == by_id[qid]["session_id"] and trace["status"] == "SUCCESS":
-                    require(qid not in calls and not trace["web_search_invoked"], f"Invalid tool trace {qid}")
-                    calls[qid] = tool_evidence(trace)
-            require(calls.keys() == gold.keys(), "Missing smart traces")
-            lookup = {k for items in calls.values() for k, (_, text) in items.items() if not text}
-            recovered = recover(cfg["knowledge_base"]["id"], lookup)
         for qid, pred in sorted(by_id.items()):
             question, reference, answerable, source, kind = gold[qid]
             require(question == pred["question"] and answerable == pred["answerable"]
                     and labels[qid] == sorted(pred["gold_pids"]) and bool(labels[qid]) == answerable,
                     f"Question or gold mismatch {system} {qid}")
             require(pred["answer"].strip() and pred["trace_complete"], f"Empty answer/trace {qid}")
-            evidence = []
-            if system == "smart":
-                for cid, (name, text) in calls[qid].items():
-                    restored = not text
-                    if restored:
-                        filename, text, updated = recovered[cid]
-                        require(name == filename and datetime.fromisoformat(updated) <= datetime.fromisoformat(pred["started_at"]),
-                                f"Chunk changed after generation {qid} {cid}")
-                    evidence.append(dict(id=cid, doc=name, text=text, restored=restored))
-            else:
-                for item in pred["sources"]:
-                    if system == "documind":
-                        cid, name, text = item["chunkId"], item["docName"], item["snippet"]
-                    else:
-                        cid, name, text = item["id"], item.get("knowledge_filename") or item["knowledge_title"], item["content"]
-                    evidence.append(dict(id=cid, doc=name, text=text, restored=False))
+            evidence = source_evidence(pred)
             require(all(re.fullmatch(r"dm200_\d{3}\.md", e["doc"]) and e["text"].strip()
                         for e in evidence), f"Unexpected evidence {system} {qid}")
             first = pred["server_ttft_ms"] if server_timings else pred["client_ttft_ms"]

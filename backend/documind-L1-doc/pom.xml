@@ -35,19 +35,14 @@
         <extensions><extension><groupId>kr.motd.maven</groupId><artifactId>os-maven-plugin</artifactId><version>1.7.1</version></extension></extensions>
         <resources>
             <resource><directory>src/main/resources</directory></resource>
-            <!-- 同一份许可同时保留在 JAR 的两个既有路径下。 -->
+            <!-- Java 与独立解析服务共用第三方声明和完整许可。 -->
             <resource>
-                <directory>${project.basedir}/../licenses</directory>
-                <targetPath>META-INF/licenses</targetPath>
-                <includes>
-                    <include>NOTICE.WeKnora.md</include>
-                    <include>WEKNORA-LICENSE</include>
-                </includes>
-            </resource>
-            <resource>
-                <directory>${project.basedir}/../licenses</directory>
+                <directory>${project.basedir}/../docreader/vendor</directory>
                 <targetPath>META-INF</targetPath>
-                <includes><include>WEKNORA-LICENSE</include></includes>
+                <includes>
+                    <include>NOTICE.md</include>
+                    <include>THIRD-PARTY-LICENSE.txt</include>
+                </includes>
             </resource>
         </resources>
         <plugins>

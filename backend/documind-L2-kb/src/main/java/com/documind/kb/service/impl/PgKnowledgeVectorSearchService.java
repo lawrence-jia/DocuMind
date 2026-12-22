@@ -49,7 +49,7 @@ public class PgKnowledgeVectorSearchService implements KnowledgeVectorSearchServ
             java.util.concurrent.Executors.newFixedThreadPool(
                     4,
                     r -> {
-                        Thread t = new Thread(r, "sag2-term-expand");
+                        Thread t = new Thread(r, "documind-term-expand");
                         t.setDaemon(true);
                         return t;
                     });
@@ -258,7 +258,7 @@ public class PgKnowledgeVectorSearchService implements KnowledgeVectorSearchServ
                     .toList();
         }
         int candidateLimit = Math.min(200, Math.max(topK * 5, 50));
-        List<String> queryTerms = Sag2LexicalTokenizer.tokenizeQuery(question);
+        List<String> queryTerms = LexicalTokenizer.tokenizeQuery(question);
         long totalDocs = 0L;
         Map<String, Long> docFrequencies = Map.of();
         String sqlQuestion = question;
@@ -319,7 +319,7 @@ public class PgKnowledgeVectorSearchService implements KnowledgeVectorSearchServ
                         && !entry.getKey().isBlank()
                         && entry.getValue() != null
                         && entry.getValue() > 0.0) {
-                    allQueryTerms.addAll(Sag2LexicalTokenizer.tokenizeQuery(entry.getKey()));
+                    allQueryTerms.addAll(LexicalTokenizer.tokenizeQuery(entry.getKey()));
                 }
             }
         }
@@ -334,7 +334,7 @@ public class PgKnowledgeVectorSearchService implements KnowledgeVectorSearchServ
                         .map(
                                 row -> {
                                     String[] split = splitHeadingAndBody(row.content());
-                                    return new Sag2Bm25Scorer.Candidate<>(
+                                    return new Bm25Scorer.Candidate<>(
                                             row,
                                             row.docName(),
                                             split[0],
@@ -342,7 +342,7 @@ public class PgKnowledgeVectorSearchService implements KnowledgeVectorSearchServ
                                             row.distance());
                                 })
                         .toList();
-        return Sag2Bm25Scorer.rank(question, extraTermWeights, candidates, totalDocs, docFrequencies)
+        return Bm25Scorer.rank(question, extraTermWeights, candidates, totalDocs, docFrequencies)
                 .stream()
                 .limit(topK)
                 .map(scored -> lexicalHit(scored.payload(), "keyword", scored.score()))
@@ -413,10 +413,10 @@ public class PgKnowledgeVectorSearchService implements KnowledgeVectorSearchServ
         int cappedCandidates = Math.min(candidateLimit, 200);
         var extractorSeeds =
                 seeds.stream()
-                        .map(s -> new Sag2ExpansionTermExtractor.Seed(s.chunkId(), s.content(), s.score()))
+                        .map(s -> new BridgeTermExtractor.Seed(s.chunkId(), s.content(), s.score()))
                         .toList();
         List<String> candidateTerms =
-                Sag2ExpansionTermExtractor.collectCandidateTerms(question, extractorSeeds);
+                BridgeTermExtractor.collectCandidateTerms(question, extractorSeeds);
         if (candidateTerms.isEmpty()) {
             return List.of();
         }
@@ -428,8 +428,8 @@ public class PgKnowledgeVectorSearchService implements KnowledgeVectorSearchServ
         Map<String, Long> docFrequencies =
                 getCachedTermDocFrequencies(collectionName, dfQueryTerms);
 
-        List<Sag2ExpansionTermExtractor.TermScore> terms =
-                Sag2ExpansionTermExtractor.extract(
+        List<BridgeTermExtractor.TermScore> terms =
+                BridgeTermExtractor.extract(
                         question, extractorSeeds, totalDocs, docFrequencies, cappedTerms);
         if (terms.isEmpty()) {
             return List.of();
@@ -478,7 +478,7 @@ public class PgKnowledgeVectorSearchService implements KnowledgeVectorSearchServ
             perTermLists.add(future.join());
         }
 
-        // SAG2 Rank Interleaving: round-robin across bridge-term result lists to prevent single-term domination.
+        // Interleave ranks in round-robin order across bridge-term result lists to prevent single-term domination.
         var interleaved = new java.util.ArrayList<KnowledgeChunkMapper.VectorHit>(cappedCandidates);
         var seen = new java.util.HashSet<String>();
         if (excludedChunkIds != null) {

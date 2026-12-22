@@ -87,7 +87,7 @@ record AgentSources(KnowledgeBaseCatalog catalog, KnowledgeVectorSearchService s
             if (primary != null) {
                 for (Hit h : primary) merged.putIfAbsent(hitKey(h), h);
             }
-            // WeKnora-style lexical resilience: if a multi-word query returns too few exact hits,
+            // If a multi-word query returns too few exact hits,
             // probe its strongest sub-terms and rank by multi-term coverage + exact phrase match.
             if (merged.size() < Math.min(4, limit) && terms.size() >= 2) {
                 int subLimit = Math.max(limit, 12);

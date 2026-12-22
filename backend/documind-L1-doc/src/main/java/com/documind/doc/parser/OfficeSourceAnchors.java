@@ -10,7 +10,7 @@ import java.util.zip.ZipFile;
 
 import javax.xml.stream.*;
 
-/** Java adaptation of WeKnora's attachStructureBlocks/StructureUnits fallback. */
+/** Builds source anchors from office document structure when parser offsets are missing. */
 public final class OfficeSourceAnchors {
     private OfficeSourceAnchors() {}
 

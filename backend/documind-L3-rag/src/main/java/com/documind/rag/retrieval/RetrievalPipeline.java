@@ -2,7 +2,7 @@ package com.documind.rag.retrieval;
 
 import com.documind.foundation.exceptions.ClientException;
 import com.documind.kb.service.RetrievalPatchService.Kind;
-import com.documind.kb.service.impl.Sag2LexicalTokenizer;
+import com.documind.kb.service.impl.LexicalTokenizer;
 import com.documind.rag.config.RagChatProperties;
 import com.documind.rag.prompt.EvidenceBuilder;
 import com.documind.rag.prompt.EvidenceSnapshot;
@@ -359,7 +359,7 @@ public class RetrievalPipeline {
         }
 
         boolean fast() {
-            var tokens = Sag2LexicalTokenizer.tokenizeQuery(plan.question());
+            var tokens = LexicalTokenizer.tokenizeQuery(plan.question());
             var text = snapshot.citations().stream().map(RagCitation::snippet).collect(Collectors.joining("\n")).toLowerCase(Locale.ROOT);
             double coverage = tokens.isEmpty() ? 0 : tokens.stream().filter(text::contains).count() / (double) tokens.size();
             double similarity = snapshot.citations().stream().map(RagCitation::distance)

@@ -27,7 +27,7 @@ import static com.keel.hook.ChatMessage.Role.USER;
  * Business decisions live in hooks. Our Java Keel skeleton alone advances the ReAct loop and executes tools.
  *
  * <p>Implements three bounded JEV decision boundaries inspired by {@code jev-harness} and Rust {@code keel},
- * paired with WeKnora-style progressive retrieval and stable monotonic evidence citations:
+ * paired with progressive retrieval and stable monotonic evidence citations:
  * <ol>
  *   <li><b>Intake ({@code OnRunStart})</b>: initial ranked retrieval + dual-signal JEV route &amp; focus.</li>
  *   <li><b>Proposed search ({@code AfterLLM})</b>: check the value of another retrieval only when requested.</li>

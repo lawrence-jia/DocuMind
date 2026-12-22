@@ -2,7 +2,7 @@ package com.documind.doc.parser;
 
 import java.util.*;
 
-/** Java adaptation of WeKnora internal/sourceloc/assign.go; offsets are Unicode code points. */
+/** Maps source locations to offsets measured in Unicode code points. */
 public final class SourceIndex {
     private final int[] text;
     private final List<DocumentExtraction.SourceBlock> blocks;

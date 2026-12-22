@@ -1,10 +1,12 @@
 # DocuMind DocReader（builtin 引擎）
 
-Python 复杂文档解析服务，源码与 Java 主服务同仓库，独立构建 Docker 镜像。复用的 WeKnora 组件位于 `vendor/`，版本与许可证见[组件说明](vendor/NOTICE.md)。该服务只执行 builtin，Java 注册中心另外管理 simple、enhanced。
+Python 复杂文档解析服务，源码与 Java 主服务同仓库，独立构建 Docker 镜像。第三方解析组件位于 `vendor/`，版本与许可证见[组件说明](vendor/NOTICE.md)。该服务只执行 builtin，Java 注册中心另外管理 simple、enhanced。
 
 ## 本机统一启动
 
 DocuMind 的本地部署由 `./deploy/manage.py start` 管理，使用 `backend/docreader/.venv`，监听 `127.0.0.1:50051`。密钥取自 `deploy/.env`，安装和诊断方式见[部署说明](../../deploy/README.md)。下方 Docker 方式用于独立部署，请避免重复占用端口。
+
+可通过环境变量 `DOCREADER_BUILD_REVISION` 提供本次部署的提交号。`GetInfo` 在未设置时返回空的 `commit_id`。
 
 ## 独立容器启动
 

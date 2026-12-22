@@ -35,14 +35,14 @@ class Reader(rpc.DocReaderServicer):
         engines = []
         for engine in engine_catalog()["engines"]:
             if engine["name"] == "builtin":
-                engines.append(pb.ParserEngineInfo(name="builtin", description="通用文档解析",
+                engines.append(pb.ParserEngineInfo(name="builtin", description=engine["description"],
                     file_types=engine["file_types"], available=engine["available"],
                     ocr=engine["ocr"], ocr_languages=engine["ocr_languages"]))
         return pb.ListEnginesResponse(engines=engines)
 
     async def GetInfo(self, request, context):
         await self.authorize(context)
-        return pb.GetInfoResponse(version="documind-2", commit_id="weknora-cbdcebab")
+        return pb.GetInfoResponse(version="documind-2", commit_id=os.getenv("DOCREADER_BUILD_REVISION", ""))
 
     async def ReadUpload(self, frames, context):
         await self.authorize(context)
