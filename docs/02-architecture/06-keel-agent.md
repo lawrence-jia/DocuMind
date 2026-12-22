@@ -37,7 +37,7 @@ java -jar documind-L4-app/target/documind-L4-app-0.0.1-SNAPSHOT.jar \
 
 ### 可选的 Jev 首轮路由
 
-V7 使用本机 WorkBuddyAI 的 `workbuddy-ai/deepseek-v4.1-flash`。DocuMind 的 [application.yml](../../deploy/application.yml) 使用 `rag.jev.protocol=openai-chat` 和 `CHAT_API_KEY`，不自动导入用户目录的原生 JEV 配置。使用 `rag.jev.agent-routing-enabled=false` 可关闭智能推理的 JEV 路由。判定时机和阈值见[判断条件](07-jev-agent.md)。
+V8 使用本机 WorkBuddyAI 的 `workbuddy-ai/deepseek-v4.1-flash`。DocuMind 的 [application.yml](../../deploy/application.yml) 使用 `rag.jev.protocol=openai-chat` 和 `CHAT_API_KEY`，不自动导入用户目录的原生 JEV 配置。使用 `rag.jev.agent-routing-enabled=false` 可关闭智能推理的 JEV 路由。判定时机和阈值见[判断条件](07-jev-agent.md)。
 
 ### 智能推理的作答模型
 
@@ -46,7 +46,9 @@ Keel 进程独立读取以下环境变量，`KEEL_MODEL_KEY` 通过本机私有�
 ```properties
 KEEL_MODEL_URL=http://127.0.0.1:3425/v1/chat/completions
 KEEL_MODEL=workbuddy-ai/deepseek-v4.1-flash
-KEEL_REASONING_EFFORT=none
+KEEL_REASONING_EFFORT=medium
+KEEL_TEMPERATURE=0.7
+KEEL_MAX_OUTPUT_TOKENS=16384
 ```
 
 Keel 在一条 ReAct 轨迹中使用工具、历史、记忆和证据。JEV 只给出结构化判断，工具授权、来源范围和引用检查由宿主执行。
@@ -56,9 +58,9 @@ Keel 在一条 ReAct 轨迹中使用工具、历史、记忆和证据。JEV 只�
 - 智能推理每次允许 8,000 个 Unicode 码点，最坏占 16,000 个 Java 字符。快速问答、单次检索词和 Jev 初查仍限 2,000 个码点。长问题直接进入智能体，由模型提取简短检索词。
 - Keel 默认模型按 `KEEL_MAX_INPUT_BYTES=262144` 限制消息与工具的总字节数，按 `KEEL_MAX_OUTPUT_TOKENS=16384` 限制单次生成。最后提交的回答统一受 `KEEL_MAX_ANSWER_CHARS=32000` 限制。输出预算不等于模型一定会生成的长度。
 - Keel 单次模型调用上限为 90 秒，整个 Run 限 120 秒。DocuMind 的 `keel.query-timeout` 默认 130 秒，整个聊天任务默认 300 秒。调大 Run 时限后要同步检查这两个外层超时。任何阶段都受剩余时间约束。
-- 本地测评为支持该参数的 Keel 默认模型设置 `KEEL_REASONING_EFFORT=none`，其他网关可留空。该参数不影响业务方提供的模型。
+- 上例采用 [V8 封盘测评](../../evaluation/README.md)的问答参数。JEV 证据判定独立使用 `reasoning_effort=none`。
 
-本地部署可按 Keel 服务支持情况设置默认模型的推理参数。输出截断、请求超时和调用失败都会上报错误。无可引用材料时沿用原来的证据不足提示。详见[首版故障复盘](08-agent-dm200.md)和[共享检索后的 DM200 对照](09-agent-shared.md)。
+本地部署可按 Keel 服务支持情况设置默认模型的推理参数。输出截断、请求超时和调用失败都会上报错误。缺少依据时按[知识库策略](11-evidence-policy.md)处理。早期实验见[首版故障复盘](../历史评测/agent-dm200.md)和[共享检索后的 DM200 对照](../历史评测/agent-shared.md)。
 
 ## 一次请求
 

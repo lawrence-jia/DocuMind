@@ -1,6 +1,2 @@
-node_modules/
-dist/
-.vite/
+# Vite also reads environment files named after custom modes.
 .env*
-*.log
-*.tsbuildinfo

@@ -10,12 +10,23 @@ from compare_agent import observation, read_reply
 from judge_dm200 import judge, payload, validate
 from probe_agent import check_budget
 from measure_dm200 import normalize, windows
-from prepare_judge import tool_evidence
+from prepare_judge import freeze, tool_evidence
 from report_dm200 import paired, quantile, review_page
 from report_agent_run import timings
 
 
 class EvaluationTest(unittest.TestCase):
+    def test_summary_only_archive_does_not_create_an_empty_judging_directory(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            run = root / "archived"
+            run.mkdir()
+            (run / "config.json").write_text("{}")
+            (run / "summary.json").write_text("{}")
+            with self.assertRaisesRegex(ValueError, "predictions.jsonl"):
+                freeze(root, {"documind": run.name}, run / "judged")
+            self.assertFalse((run / "judged").exists())
+
     def test_probe_reservations_cannot_repeat_or_exceed_budget(self):
         check_budget([5, 6, 7, 8], [1, 2, 3, 4])
         for ids, prior in [([], []), ([1, 1], []), ([200, 201], []), ([3], [3]),

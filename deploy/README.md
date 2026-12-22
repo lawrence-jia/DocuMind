@@ -46,7 +46,7 @@
 
 在私有 `deploy/.env` 中设置 `SILICONFLOW_API_KEY`，供向量和 BGE 重排接口使用。默认兼容模式的证据判定、回答与 Agent 规划经本机网关调用，读取 `CHAT_API_KEY`。
 
-V7 的 [部署配置](application.yml)让 JEV 和快速问答共用本机 WorkBuddyAI 网关及 `CHAT_API_KEY`。智能推理的生成模型由 Keel 独立加载，使用 `KEEL_MODEL=workbuddy-ai/deepseek-v4.1-flash` 和 `KEEL_MODEL_URL=http://127.0.0.1:3425/v1/chat/completions`。请在 Keel 进程环境中设置对应密钥，详见[接入说明](../docs/02-architecture/06-keel-agent.md)。
+V8 的[部署配置](application.yml)让 JEV 和快速问答共用本机 WorkBuddyAI 网关及 `CHAT_API_KEY`。智能推理的生成模型由 Keel 独立加载，使用 `KEEL_MODEL=workbuddy-ai/deepseek-v4.1-flash` 和 `KEEL_MODEL_URL=http://127.0.0.1:3425/v1/chat/completions`。请在 Keel 进程环境中设置对应密钥，详见[接入说明](../docs/02-architecture/06-keel-agent.md)。
 
 项目启动时不再自动读取用户目录的 `~/.config/documind/jev.properties`。如需复现历史 System One 实验，可以显式传入 `--spring.config.additional-location="file:$HOME/.config/documind/jev.properties"`。请同时配置协议、地址、模型及密钥，并在系统诊断中核对生效值。
 

@@ -75,7 +75,7 @@ def report(base):
                  grounded_hits=sum(r["grounded"] for r in rows if r["gold"]))
     write(base / "summary.json", json.dumps(stats, ensure_ascii=False, indent=2) + "\n")
     save_csv(base / "results.csv", rows)
-    write(base / "review.html", review_page(rows, out, {"documind": "DocuMind V7"}))
+    write(base / "review.html", review_page(rows, out, {"documind": "DocuMind 智能推理"}))
     print(stats["seconds"], stats["grounded_hits"], stats["unanswerable"])
 
 

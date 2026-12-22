@@ -10,7 +10,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 DATA = HERE / "data/dm200"
 RAW = HERE / "results/dm200"
-RUNS = {"documind": "agent_keel_jev_v6_merged_wb", "quick": "weknora_quick_answer", "smart": "weknora_smart_reasoning"}
+RUNS = {"documind": "run_001", "quick": "weknora_quick_answer", "smart": "weknora_smart_reasoning"}
 OUT = RAW / RUNS["documind"] / "judged"
 
 
@@ -80,7 +80,10 @@ def tool_evidence(trace):
 
 def freeze(raw_dir=RAW, runs=RUNS, out=OUT, *, server_timings=False):
     from datetime import datetime
-    out.mkdir(exist_ok=True, parents=True)
+    for folder in runs.values():
+        for name in ("config.json", "predictions.jsonl", "traces.jsonl"):
+            path = raw_dir / folder / name
+            require(path.is_file(), f"Missing raw run file: {path}")
     hashes = {name: digest(DATA / name) for name in ["dm200.sqlite", "dataset.jsonl"]}
     require(hashes["dataset.jsonl"] == json.loads((HERE / "dm200.lock.json").read_text())["dataset_sha256"], "Dataset changed")
     with sqlite3.connect((DATA / "dm200.sqlite").as_uri() + "?mode=ro", uri=True) as db:
@@ -150,6 +153,7 @@ def freeze(raw_dir=RAW, runs=RUNS, out=OUT, *, server_timings=False):
     cases = out / "cases.jsonl"
     tmp = "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in records)
     require(not cases.exists() or cases.read_text() == tmp, "Existing frozen inputs differ")
+    out.mkdir(exist_ok=True, parents=True)
     write(cases, tmp)
     audit["cases_sha256"] = digest(cases)
     audit["restored_questions"] = [r["qid"] for r in records if any(e["restored"] for e in r["evidence"])]

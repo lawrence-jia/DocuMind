@@ -4,6 +4,32 @@
 
 V8 的向量和普通重排模型分别是 `BAAI/bge-m3` 与 `BAAI/bge-reranker-v2-m3`。智能推理在首轮取证、继续检索和回答校验时按需调用 JEV（`reasoning_effort=none`），主问答由 Keel 通过本机 WorkBuddyAI 调用 `workbuddy-ai/deepseek-v4.1-flash`。
 
+## 四组正式全量测评对照
+
+当前测评机仅保留 DocuMind 两种模式与 WeKnora 两种模式共四份正式全量基线。检索和有据正确率使用 180 道有标准证据的题，20 道无答案题另计。
+
+| 系统与模式 | 结果目录 | Recall@5 | 前五完整命中 | 全部证据覆盖 | 有据正确 | 企业题有据正确 | 无答案断言 | 平均 / P95 耗时 |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| **DocuMind 智能推理（V8 封盘版，c=4）** | `v8_aligned_medium_c4` | 80.60% | 67.78% | **94.40%** | **158/180** | **77/80** | **0/20** | **19.23s / 49.95s** |
+| WeKnora 智能推理 | `weknora_smart_reasoning` | 81.34% | 67.22% | 94.21% | 157/180 | **77/80** | 7/20 | 30.88s / 108.41s |
+| DocuMind 快速问答（Jev 1.16） | `run_004_jev116` | **85.74%** | **72.78%** | 90.23% | 153/180 | 74/80 | 5/20 | 14.64s / 40.72s |
+| WeKnora 快速问答 | `weknora_quick_answer` | 71.81% | 61.11% | 73.06% | 106/180 | 44/80 | 0/20 | 6.93s / 13.02s |
+
+四组数据来自不同时间的归档。DocuMind 智能推理和快速问答的并发分别为 4 和 2，WeKnora 快速问答为 3，智能推理归档未明确并发数。耗时用于了解各次运行的表现，不能据此推算同并发下的加速比例。
+
+## V8 智能推理测评（最终封盘版）
+
+封盘提交为 `25e6757`。本次独立运行全部 200 题，未合并其他版本的回答或判分。Keel 主问答使用 `reasoning_effort=medium`、`temperature=0.7` 和 16,384 个输出 token 上限，JEV 单独使用 `reasoning_effort=none`。
+
+- **有据正确**为 158/180（87.78%），单证据题 78/80，多证据题 80/100。按题源分别为企业题 77/80、中文新闻 53/60、MuSiQue 20/30、MultiHop 8/10。
+- **证据充分**为 165/180（91.67%），160 题找全标准证据。各题证据覆盖比例的均值为 94.40%，MRR@5 为 86.30%。20 道无答案题中 19 道拒答、1 道明确披露局限。
+- **请求与判分**共 204 次问答尝试。Q1、Q11 超时，Q199、Q200 租约失效，四题补跑成功。200 题均完成自动盲评，`INTAKE INVALID` 为 0。两条同系列裁判通道分别完成 134 题和 66 题，逐题模型名与请求哈希保留在 `grades.jsonl`。
+- **耗时**取每题成功请求的服务端时长。平均 19.23 秒，P50 为 14.47 秒，P95 为 49.95 秒，最长 81.25 秒。将 200 个时长升序排列，封盘值对应中间两项均值和第 191 项。[通用报告脚本](report_dm200.py)按向上取整的排名取第 100 和 190 项，同一数据会显示 14.32 秒和 49.26 秒。比较时请注明取值方法。
+
+### 本机查阅
+
+`data/` 和 `results/` 由 Git 忽略。四个归档目录均位于 `evaluation/results/dm200/`，内含 `report.md`、`summary.json` 与 `config.json`。`RECOVERY_NOTE.md` 说明留存范围。仅 V8 目录另含完整的逐题回答、链路、冻结输入、检索指标和判分。其余三组只保留汇总资料，不能重建原始逐题对照。早期小样本记录见[历史评测](../docs/历史评测/README.md)。
+
 ## 限额小样本
 
 V8 的评测入口会核对数据库中 DM200 库的 `fallback_policy`。只有 `STRICT_ABSTAIN` 才能启动，避免将通用回答计入有据正确率。详见[回答依据与兜底策略](../docs/02-architecture/11-evidence-policy.md)。
@@ -16,62 +42,23 @@ python3 evaluation/probe_agent.py --out evaluation/results/dm200/my_probe --qids
 
 每批 1–4 题并发，同一目录累计最多 8 题。调用前写入 `reservations.jsonl`，失败或中断也保留名额。每题单独会话，只发起一次问答，成功后最多判一次。判分晚于当批全部问答，与历史 V7 一样只向裁判呈现实际返回的证据。请保留失败记录，不将缺失评分计作通过。原始问答、追踪、证据命中和判分分别保存在 `predictions.jsonl`、`traces.jsonl`、`retrieval.jsonl`、`grades.jsonl`。不要用按退化题选出的小样本估算全量准确率。
 
-## V8 首轮验证
+## 新建 V8 全量测评
 
-本轮只验证[首轮补查和草稿核验](../docs/02-architecture/07-jev-agent.md#v8-的补查与纠偏)的决策。使用 `v7_clean_merged_t24` 冻结的可见证据，向本机 WorkBuddyAI 的 `workbuddy-ai/deepseek-v4.1-flash` 发出 4 次独立 JEV 请求。后续修改使用同一批响应离线回放。
-
-| 样本 | 首次真实 JEV 响应 | 调整后的离线处理 |
-| --- | --- | --- |
-| Q137 | 明确要求继续查找，缺少 `gap` | 满足强缺证条件，可在首轮混合检索后切换语义通道 |
-| Q111 | 倾向直接作答，充分性未过阈值 | 保留原有核验，跳过强制补查 |
-| Q76 | 识别出误读，整句引文超过 80 字符 | 来源 1 和问题限定词核对通过，可定向纠偏 |
-| Q91 | 认可一个子项，仍放行整份草稿 | 旧响应仍放行，新增的逐项核对提示尚未实测 |
-
-本机记录位于 `results/dm200/v8_gates_4/`，包含请求、响应、耗时和离线判定。未重新检索真实知识库、生成答案或判分，未重测 WeKnora。这些观测无法推算 V8 的端到端耗时、正确率或无答案题表现。
-
-## V8 智能推理测评（最终封盘版）
-
-最终封盘的 V8 版本保留了三边界 JEV 调度、多跳去重前置、独立 `limits.rerank` 池、单库 `FallbackPolicy`（`STRICT_ABSTAIN` / `GENERAL_FALLBACK`）、`INTAKE` 变体容错（`INTAKE INVALID` 清零）、第 0 步 `qualified_partial` 防偷懒补查与 8,500 字引文核验窗口，并与 WeKnora 智能推理严格对齐主模型参数（`workbuddy-ai/deepseek-v4.1-flash`、`KEEL_REASONING_EFFORT=medium`、`KEEL_TEMPERATURE=0.7`、`max_tokens=16384`，4 并发，**0 合并独立全量 200 题**）：
-
-- **有据正确率**：**158/180（87.78%）**（多证据 **80/100 = 80.00%**、单证据 **78/80 = 97.50%**、企业题 **77/80 = 96.25%**、中文新闻 **53/60 = 88.33%**、MuSiQue **20/30 = 66.7%**、MultiHop **8/10**）
-- **证据充分率 / 全部证据覆盖**：**165/180（91.67%）** / **94.40%（160/180 全命中）**，**Complete@5 67.78%**，**Recall@5 80.60%**，**MRR@5 86.30%**
-- **无答案题无依据断言**：**0/20（0%，19 拒答 + 1 披露）**（对照 WeKnora 智能推理 7/20 = 35%）
-- **耗时（4 并发）**：平均 **19.23s**、P50 **14.47s**、P95 **49.95s**、Max **81.25s**（对照 WeKnora 智能推理归档 30.88s / 15.61s / 108.41s，均耗快 **37.7%**、P95 快 **53.9%**）
-- **运行可靠性**：200 题总尝试 204 次（4 题临时超时/租约失效补跑成功），`INTAKE INVALID = 0/200`；200/200 自动盲评完成。
-
-原始材料与汇总报告（`results/dm200/v8_aligned_medium_c4/report.md`、`summary.json`）由 Git 忽略，保留在测评机器上。
-
-使用以下命令可在新的目录独立测评。运行前核对 Keel 的实际模型、温度与思考档位，保持服务端配置和知识库版本固定。运行环境需要 Python、`requests`、本机 DocuMind 和已完成入库的 DM200。每题一个独立会话，先采集回答，再冻结输入，最后打乱顺序判分。已有的成功题请保留原始响应与链路。
+仅在计划全量测评时运行。问答和判分都会消耗模型额度。先确认 DM200 已完成入库、知识库为严格策略、Keel 参数与目标配置一致。每轮使用新目录，保留失败尝试。
 
 ```sh
 out=evaluation/results/dm200/new_v8_run
 python3 evaluation/run_dm200.py --out "$out" --mode AGENT --concurrency 4 --request-timeout 330
-python3 evaluation/judge_dm200.py --out "$out" --workers 2
+python3 evaluation/report_agent_run.py freeze --out "$out" --server-timings
+python3 evaluation/judge_dm200.py --out "$out/judged" --workers 2
+python3 evaluation/report_agent_run.py report --out "$out"
 ```
 
-## 四组正式全量测评对照
-
-当前测评机仅保留 DocuMind 两种模式与 WeKnora 两种模式共四份正式全量基线。检索和有据正确率使用 180 道有标准证据的题，20 道无答案题另计。
-
-| 系统与模式 | 结果目录 | Recall@5 | 前五完整命中 | 全部证据覆盖 | 有据正确 | 企业题有据正确 | 无答案断言 | 平均 / P95 耗时 |
-| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| **DocuMind 智能推理（V8 封盘版，c=4）** | `v8_aligned_medium_c4` | 80.60% | 67.78% | **94.40%** | **158/180** | **77/80** | **0/20** | **19.23s / 49.95s** |
-| WeKnora 智能推理 | `weknora_smart_reasoning` | 81.34% | 67.22% | 94.21% | 157/180 | **77/80** | 7/20 | 30.88s / 108.41s |
-| DocuMind 快速问答（Jev 1.16） | `run_004_jev116` | **85.74%** | **72.78%** | 90.23% | 153/180 | 74/80 | 5/20 | 14.64s / 40.72s |
-| WeKnora 快速问答 | `weknora_quick_answer` | 71.81% | 61.11% | 73.06% | 106/180 | 44/80 | 0/20 | 6.93s / 13.02s |
-
-### 本机查阅
-
-`data/` 与 `results/` 由 Git 忽略。以下路径相对 `evaluation/results/dm200/`，查看无需调用模型。
-
-- `v8_aligned_medium_c4/`：DocuMind 智能推理 V8 最终封盘版全量 200 题 `predictions.jsonl`、`traces.jsonl`、`cases.jsonl`、`retrieval.jsonl`、`grades.jsonl`、`summary.json`、`config.json` 与 `report.md`。
-- `run_004_jev116/`：DocuMind 快速问答 `report.md`、`summary.json` 与 `config.json`。
-- `weknora_quick_answer/` 与 `weknora_smart_reasoning/`：WeKnora 两种模式的 `report.md`、`summary.json` 与 `config.json`。
-- `RECOVERY_NOTE.md`：四份最终归档结果的来源与保留范围说明。
+`freeze` 和 `report` 只读取本地材料。新运行的冻结输入放在 `judged/`，封盘归档保留当时的平铺目录和双通道判分格式。不要对封盘目录执行上述命令。
 
 ## Keel 智能推理全量测评
 
-[agent_dm200.py](agent_dm200.py) 通过 DocuMind 的 `AGENT` 接口实测。同一份 DM200 必须已完整入库，模型、索引和分块配置需保持固定。请用独立测试账号及测试知识库，确保测试模型和本机裁判可用。每题新建会话，单并发，首题计入统计。首次运行在仓库根目录执行下面几条命令。请为每次新实验指定新目录，脚本会提示输入令牌，也可以通过 `DOCUMIND_TOKEN` 提供。
+[agent_dm200.py](agent_dm200.py) 通过 DocuMind 的 `AGENT` 接口实测。同一份 DM200 必须已完整入库，模型、索引和分块配置需保持固定。请用独立测试账号及测试知识库，确保测试模型和本机裁判可用。每题新建会话，单并发，首题计入统计。以下是早期单并发工具的命令，V8 的四并发流程见上节。请为每次新实验指定新目录，脚本会提示输入令牌，也可以通过 `DOCUMIND_TOKEN` 提供。
 
 ```sh
 out=evaluation/results/dm200/agent_001
@@ -82,7 +69,7 @@ python3 evaluation/agent_dm200.py report --out "$out"
 
 - 题库在其他工作区时，第一条 Python 命令追加 `--data-dir /path/to/evaluation/data/dm200`。中途退出后可原样续跑。已记录的失败请求默认不重发。只补缺失成功回答时显式加 `--retry-failed`，保留原始尝试和失败题号。已有相同格式的逐题观测文件时可用 `freeze` 代替 `run`，不再请求 Agent。
 - 收齐 200 份唯一成功回答后才可冻结和判分。按原始顺序匹配返回的正文片段，另按回答中的显式编号计算引全标准段落数。沿用原有[正文匹配](measure_dm200.py)和[盲评规则](judge_dm200.py)，判分只看到问题、参考答案、回答及返回的正文。裁判格式错误时只给判分命令加 `--retry-failed`。
-- `summary.json` 给出完整耗时、首字、分组质量和无答案题行为。`review.html` 支持逐题核对，`results.csv` 保留判分理由。目录中的回答、证据和判分材料仅保存在本地。详细实测见[首版故障复盘](../docs/02-architecture/08-agent-dm200.md)和[共享检索后的 DM200 对照](../docs/02-architecture/09-agent-shared.md)。
+- `summary.json` 给出完整耗时、首字、分组质量和无答案题行为。`review.html` 支持逐题核对，`results.csv` 保留判分理由。目录中的回答、证据和判分材料仅保存在本地。详细实测见[首版故障复盘](../docs/历史评测/agent-dm200.md)和[共享检索后的 DM200 对照](../docs/历史评测/agent-shared.md)。
 
 ## 一套题，三个分母
 
@@ -152,7 +139,7 @@ WHERE q.qid = 3;
 
 ### WeKnora 本机对照
 
-`prepare_weknora_dm200.py` 和 `run_weknora_dm200.py` 需要 Python 的 `requests` 包和本机私有文件 `evaluation/weknora.local.json`，文件权限设为 `600`。JSON 根对象的 `weknora` 字段包含 `base_url`、`email`、`password`。只填写本机测试服务的地址和账号，默认地址是 `http://127.0.0.1:8080/api/v1`。文件已加入 Git 忽略规则。离线构建、查看结果和离线复算 无需登录。
+`prepare_weknora_dm200.py` 和 `run_weknora_dm200.py` 需要 Python 的 `requests` 包和本机私有文件 `evaluation/weknora.local.json`，文件权限设为 `600`。JSON 根对象的 `weknora` 字段包含 `base_url`、`email`、`password`。只填写本机测试服务的地址和账号，默认地址是 `http://127.0.0.1:8080/api/v1`。文件已加入 Git 忽略规则。离线构建、查看结果和离线复算无需登录。
 
 ## 留存问答与判分
 
@@ -171,13 +158,11 @@ WHERE q.qid = 3;
 
 证据匹配先消除段落标题和空白，做 NFKC 规范化及大小写折叠。分块与题目标注的同文件正文必须共享一段连续、在文件中唯一的 32 字符文本。短于 32 字符时要求整段匹配。命中反映看到了段落的一部分，关键答案是否得到支持由裁判另判。顺序分别为 DocuMind 最终提示词引用、快速问答的返回引用、智能推理工具结果首次出现的顺序。智能模式按分块 ID 去重，只有 ID 时通过原库查回正文，校验知识库、文件名及更新时间。报告另列排除还原正文后的覆盖率。不同分块长度和工具上下文预算会影响指标。
 
-### 离线复算与判分
+### 三组原始回答的联合评测
 
-`prepare_judge.py` 对应三组输入 `agent_keel_jev_v6_merged_wb`、`weknora_quick_answer` 和 `weknora_smart_reasoning`。脚本中的 `OUT` 指向 DocuMind 本轮目录下的 `judged/`。每题每组恰有一条成功回答。
+仅适用于另行保留了三组完整原始输入的实验。每组必须包含 `config.json`、`predictions.jsonl` 和 `traces.jsonl`，每题恰好有一条成功回答。当前四份归档缺少 WeKnora 的逐题输入，不能直接运行此流程。
 
-已有本机数据时，在仓库根目录运行以下命令即可重建交互报告与逐题对照表。该命令校验三组原始记录、证据和评分，重新计算检索和回答指标。
-
-新实验请先在 `prepare_judge.py` 设置独立的运行目录。首次冻结智能推理的证据需要原 WeKnora PostgreSQL，已有冻结输入可跳过准备。以下命令依次准备输入、计算检索指标、判分和汇总，最后一步生成 `judged/` 下的基础报告。
+[prepare_judge.py](prepare_judge.py) 中的 `RUNS` 默认使用 `run_001`、`weknora_quick_answer` 和 `weknora_smart_reasoning`。若有其他实验目录，请将三组输入指向对应的独立副本。首次还原 WeKnora 智能推理证据还需要原始 PostgreSQL。已有冻结输入可跳过准备，已有完整判分时只需运行最后一行。判分会调用模型。
 
 ```bash
 python3 evaluation/prepare_judge.py
