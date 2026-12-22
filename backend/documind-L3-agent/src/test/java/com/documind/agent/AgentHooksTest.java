@@ -1106,6 +1106,11 @@ class AgentHooksTest {
     private final ModelResult refuses = ModelResult.newBuilder().setContent("无法判断时长。").build();
 
     private void background(double distance, double lead) {
+        background(new Hit("chunk", "doc", "a", "Historical context unrelated to the topic",
+                distance, "Archive", "txt"), lead);
+    }
+
+    private void background(Hit hit, double lead) {
         when(jev.canEvaluateAgent()).thenReturn(true);
         var scores = (com.fasterxml.jackson.databind.node.ObjectNode) selection("research", .03);
         scores.putObject("lead").put("type", "noul").put("noul", lead);
@@ -1117,8 +1122,7 @@ class AgentHooksTest {
         for (String key : JevRouter.answerReviewQuestions().keySet())
             review.putObject(key).put("type", "noul").put("noul", .05);
         when(jev.evaluate(anyMap(), anyMap(), anyLong())).thenReturn(scores, review);
-        var bg = new RagEvidence.Vector(new Hit("chunk", "doc", "a", "Historical context unrelated to the topic",
-                distance, "Archive", "txt"));
+        var bg = new RagEvidence.Vector(hit);
         when(pipeline.searchFresh(anyList(), anyList(), any(), any(), anyInt(), anyBoolean(), anyList()))
                 .thenReturn(Optional.of(List.of(bg))).thenReturn(Optional.of(List.of()));
         start();
@@ -1191,6 +1195,18 @@ class AgentHooksTest {
         verify(jev, times(2)).evaluate(anyMap(), anyMap(), anyLong());
     }
 
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.CsvSource({"keyword, 12.6", "keyword, .80", "entity, .94"})
+    void rawLexicalScoreDoesNotVetoAConfirmedMiss(String sourceType, double score) throws Exception {
+        background(new Hit("chunk", "doc", "a", "Historical background", null, "Archive", "txt",
+                List.of(), sourceType, score, List.of("chunk"), List.of("chunk")), .02);
+        runLookup();
+        hooks.afterLlm(ctx, refuses);
+        assertEquals(missing(), hooks.finish(ctx, refuses.getContent()).getAnswer());
+        assertEquals(EvidenceState.NO_EVIDENCE, task.evidenceState);
+        verify(jev, times(2)).evaluate(anyMap(), anyMap(), anyLong());
+    }
+
     @Test void exhaustedReviewBudgetNeverGrantsFallback() throws Exception {
         background(.57, .02);
         var steer = hooks.afterLlm(longCtx, refuses);
@@ -1231,6 +1247,88 @@ class AgentHooksTest {
         var reply = hooks.finish(ctx, refuses.getContent());
         assertEquals(EvidenceState.INSUFFICIENT, task.evidenceState);
         assertEquals("The material found does not establish the requested facts.", reply.getAnswer());
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.CsvSource({".05, false", ".35, false", ".05, true"})
+    void verifiedRefusalWithAnUncitedAttachmentStaysInsufficient(double kbHasAnswer, boolean forced) throws Exception {
+        var files = new ChatAttachmentService.Context("""
+                [{"file":"notes.txt","content":"private background"}]
+                """, List.of());
+        task.turn = new AgentChat.Turn("task", "conv", "user", "latency", List.of("a"), files, turn().deadline());
+        when(jev.canEvaluateAgent()).thenReturn(true);
+        var scores = json.createObjectNode();
+        for (String key : JevRouter.answerReviewQuestions().keySet())
+            scores.putObject(key).put("type", "noul").put("noul", key.equals("kb_has_answer") ? kbHasAnswer : .05);
+        when(jev.evaluate(anyMap(), anyMap(), anyLong())).thenReturn(scores);
+        when(pipeline.searchFresh(anyList(), anyList(), any(), any(), anyInt(), anyBoolean(), anyList()))
+                .thenReturn(Optional.of(List.of(hit("a", "Unrelated background"))));
+        start();
+        hooks.context(longCtx, question());
+        hooks.tool("search").execute(ctx, search("manual", "kb lookup"));
+        hooks.context(ctx, question());
+        if (forced) {
+            var steer = hooks.afterLlm(ctx, refuses).getModel().getToolCalls(0);
+            assertEquals("assess", steer.getName());
+            hooks.tool("assess").execute(ctx, steer);
+        }
+        runLookup();
+        assertEquals(Action.CONTINUE, hooks.afterLlm(ctx, refuses).getAction());
+        assertEquals(kbHasAnswer < .2 ? EvidenceState.NO_EVIDENCE : EvidenceState.INSUFFICIENT, task.verifiedState);
+        var reply = hooks.finish(ctx, refuses.getContent());
+        assertEquals(EvidenceState.INSUFFICIENT, task.evidenceState);
+        assertEquals(GroundingService.notice(EvidenceState.INSUFFICIENT, "latency", ""), reply.getAnswer());
+        assertTrue(task.sources.isEmpty());
+        verify(jev, times(forced ? 2 : 1)).evaluate(argThat(state -> !state.containsKey("attachments")), anyMap(), anyLong());
+        verify(jev, never()).canVerifyAnswer();
+        assertEquals(unverified(), hooks.finish(ctx, "Unverified answer").getAnswer());
+    }
+
+    @Test void successfulEmptyLookupsWithFilesCanOnlyReturnAFixedRefusal() throws Exception {
+        var files = new ChatAttachmentService.Context("""
+                [{"file":"notes.txt","content":"private background"}]
+                """, List.of());
+        task.turn = new AgentChat.Turn("task", "conv", "user", "latency", List.of("a"), files, turn().deadline());
+        when(pipeline.searchFresh(anyList(), anyList(), any(), any(), anyInt(), anyBoolean(), anyList()))
+                .thenReturn(Optional.of(List.of()));
+        start();
+        hooks.context(longCtx, question());
+        hooks.tool("search").execute(ctx, search("first", "latency"));
+        hooks.context(ctx, question());
+        assertEquals(unverified(), hooks.finish(ctx, refuses.getContent()).getAnswer());
+        hooks.tool("search").execute(ctx, search("second", "response time"));
+        hooks.context(ctx, question());
+        assertEquals(2, task.searchRounds);
+        assertEquals(Action.CONTINUE, hooks.afterLlm(ctx, refuses).getAction());
+        assertEquals(GroundingService.notice(EvidenceState.INSUFFICIENT, "latency", ""),
+                hooks.finish(ctx, refuses.getContent()).getAnswer());
+        assertEquals(EvidenceState.INSUFFICIENT, task.evidenceState);
+        assertTrue(task.sources.isEmpty());
+        assertEquals(unverified(), hooks.finish(ctx, "Made up: 100 ms").getAnswer());
+        task.retrievalFailed = true;
+        assertEquals(unverified(), hooks.finish(ctx, refuses.getContent()).getAnswer());
+        verify(jev, never()).evaluate(anyMap(), anyMap(), anyLong());
+        verify(jev, never()).verifyAnswer(anyMap(), anyMap(), anyLong());
+    }
+
+    @Test void singleImageAliasIsVerifiedAgainstThatImageAlone() {
+        var files = new ChatAttachmentService.Context("""
+                [{"file":"notes.txt","content":"unrelated"},{"kind":"image","file":"graph.png","content":"12 ms"}]
+                """, List.of());
+        task.turn = new AgentChat.Turn("task", "conv", "user", "latency", List.of("a"), files, turn().deadline());
+        start();
+        hooks.context(longCtx, question());
+        verifyNewDraft();
+        String answer = "The attached image shows 12 ms.";
+        assertEquals(Action.CONTINUE, hooks.afterLlm(ctx, ModelResult.newBuilder().setContent(answer).build()).getAction());
+        assertEquals(answer, hooks.finish(ctx, answer).getAnswer());
+        assertEquals(EvidenceState.GROUNDED, task.evidenceState);
+        assertTrue(task.sources.isEmpty());
+        verify(jev).verifyAnswer(argThat(state -> {
+            String evidence = state.get("passages").toString();
+            return evidence.contains("graph.png") && evidence.contains("attached image") && !evidence.contains("notes.txt");
+        }), anyMap(), anyLong());
+        verify(jev, never()).evaluate(anyMap(), anyMap(), anyLong());
     }
 
     @Test void namedAttachmentIsReviewedWithoutUnrelatedKnowledgeBasePassages() throws Exception {

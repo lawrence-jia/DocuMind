@@ -277,7 +277,7 @@ record AgentHooks(AgentStore store, AgentEvidence evidence, JevRouter router, Ob
             // A completed lookup may add no passages. Review only a previously unverified
             // refusal, never issue another steer, retry a failed review or verify a mere assess.
             if (isAbstention && !snapshot.passages().isEmpty() && task.searchRounds >= 2
-                    && !task.turn.attachments().present() && !task.retrievalFailed && !task.reviewFailed) {
+                    && !task.retrievalFailed && !task.reviewFailed) {
                 var verdict = router.reviewDraftAnswer(task, normalized, snapshot, true, List.of(), ctx, false, false);
                 saveReview(task, normalized, snapshot, true, verdict);
             }
@@ -759,19 +759,19 @@ record AgentHooks(AgentStore store, AgentEvidence evidence, JevRouter router, Ob
         } else if (count == 0) {
             // Neither an empty snapshot nor an abstention string is permission to generate.
             reason = "INSUFFICIENT_EVIDENCE";
-            if (task.turn.attachments().present() && !task.reviewFailed) {
-                state = router.verifyAnswer(task, answer, snapshot, ctx.getStep(), effectiveRemainingMs(task, ctx));
-            } else if (confirmedEmpty(task, snapshot, verified)) {
-                state = EvidenceState.NO_EVIDENCE;
-            } else if (verified && !task.retrievalFailed && !task.reviewFailed
-                    && (task.verifiedState == EvidenceState.NO_EVIDENCE || task.verifiedState == EvidenceState.INSUFFICIENT)) {
-                state = EvidenceState.INSUFFICIENT;
-            } else if (!snapshot.passages().isEmpty() && !verified) reason = "INVALID_CITATION";
+            var files = AttachmentEvidence.citedAttachments(answer, task.turn.attachments().text());
+            if (!files.isEmpty() && !task.reviewFailed) {
+                state = router.verifyAnswer(task, answer, snapshot, files, ctx.getStep(), effectiveRemainingMs(task, ctx));
+            } else {
+                state = uncitedState(task, snapshot, answer, verified);
+                if (!snapshot.passages().isEmpty() && !verified) reason = "INVALID_CITATION";
+            }
         } else if (verified && task.verifiedState.supported()) {
             state = task.verifiedState;
         } else if (!task.reviewFailed) {
             // A correction or a previously unseen answer must pass its own final review.
-            state = router.verifyAnswer(task, answer, snapshot, ctx.getStep(), effectiveRemainingMs(task, ctx));
+            var files = AttachmentEvidence.citedAttachments(answer, task.turn.attachments().text());
+            state = router.verifyAnswer(task, answer, snapshot, files, ctx.getStep(), effectiveRemainingMs(task, ctx));
             if (state.supported() && !snapshot.id().equals(evidence.snapshot(task).id())) {
                 state = EvidenceState.UNVERIFIED;
                 reason = "SNAPSHOT_CHANGED";
@@ -793,17 +793,26 @@ record AgentHooks(AgentStore store, AgentEvidence evidence, JevRouter router, Ob
         return HookReply.newBuilder().setAction(Action.MODIFY).setAnswer(approved).build();
     }
 
-    private static boolean confirmedEmpty(AgentTask task, EvidenceSnapshot snapshot, boolean verified) {
-        if (task.retrievalFailed || task.reviewFailed || task.turn.attachments().present()
-                || task.searchRounds < 2 || task.jev == null || snapshot.truncated()) return false;
-        if (snapshot.passages().isEmpty())
-            return "EMPTY".equals(task.jev.route()) && task.selection.hits().isEmpty();
-        if (!verified || task.verifiedState != EvidenceState.NO_EVIDENCE || EvidenceGap.strongHit(snapshot)
-                || !("RESEARCH".equals(task.jev.route()) || "EMPTY".equals(task.jev.route()))) return false;
+    /** Never publish an uncited draft. With attachments even a confirmed miss is a fixed refusal. */
+    private static EvidenceState uncitedState(AgentTask task, EvidenceSnapshot snapshot, String answer, boolean verified) {
+        if (task.retrievalFailed || task.reviewFailed) return EvidenceState.UNVERIFIED;
+        boolean searched = task.searchRounds >= 2 && task.jev != null && !snapshot.truncated();
+        boolean hasFiles = task.turn.attachments().present();
+        if (snapshot.passages().isEmpty()) {
+            if (!searched || !task.selection.hits().isEmpty()) return EvidenceState.UNVERIFIED;
+            if (hasFiles) return EvidenceGap.looksLikeAbstention(answer)
+                    ? EvidenceState.INSUFFICIENT : EvidenceState.UNVERIFIED;
+            return "EMPTY".equals(task.jev.route()) ? EvidenceState.NO_EVIDENCE : EvidenceState.UNVERIFIED;
+        }
+        if (!verified || (task.verifiedState != EvidenceState.NO_EVIDENCE
+                && task.verifiedState != EvidenceState.INSUFFICIENT)) return EvidenceState.UNVERIFIED;
+        if (hasFiles || !searched || task.verifiedState == EvidenceState.INSUFFICIENT || EvidenceGap.strongHit(snapshot)
+                || !("RESEARCH".equals(task.jev.route()) || "EMPTY".equals(task.jev.route()))) return EvidenceState.INSUFFICIENT;
         // A matching entity may be present even though the requested attribute is not.
         // Require two further fruitless searches and a strong negative review in that case.
-        return task.noInitialLead || (task.searchRounds >= 3 && task.noProgressRounds >= 2
+        boolean missing = task.noInitialLead || (task.searchRounds >= 3 && task.noProgressRounds >= 2
                 && task.verifiedKbHasAnswer <= .10);
+        return missing ? EvidenceState.NO_EVIDENCE : EvidenceState.INSUFFICIENT;
     }
 
     static int citationCount(String answer, EvidenceSnapshot snapshot) {

@@ -145,7 +145,7 @@ public record GroundingService(KnowledgeBaseCatalog catalog, JevDecisionClient j
                 "supported", check("Is EVERY material claim and intermediate relation supported by its cited passage(s)? "
                         + "Reject outside facts, extrapolation, and confusing proposed, default and approved behavior."),
                 "citations", check("Is each factual claim cited and supported by those exact references? "
-                        + "An attachment MUST be cited by its file name instead of a numbered reference. "
+                        + "Cite attachments by file name or the provided image cited_as phrase, never by number. "
                         + "Reject a citation used to cover an additional unsupported claim."),
                 "complete", check("Does the answer correctly resolve all requested conditions and subquestions?"),
                 "partial", check("Is at least one requested part answered correctly, with all remaining gaps "

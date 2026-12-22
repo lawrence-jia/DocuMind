@@ -53,9 +53,12 @@ import com.documind.kb.service.KnowledgeVectorSearchService;
 import com.documind.kb.service.RetrievalPatchService;
 import com.documind.kb.service.RetrievalPatchService.*;
 import com.documind.rag.config.RagChatProperties;
+import com.documind.rag.prompt.EvidenceSnapshot;
 import com.documind.rag.prompt.RagPromptBuilder;
+import com.documind.rag.retrieval.RagEvidence;
 import com.documind.rag.retrieval.RagRetrievalService;
 import com.documind.rag.retrieval.RetrievalDiagnostics;
+import com.documind.rag.service.EvidenceGap;
 import com.documind.repository.embedding.EmbeddingService;
 import com.documind.repository.rerank.ConfiguredReranker;
 import java.time.Duration;
@@ -1011,6 +1014,7 @@ VALUES ('doc','kb','doc','current','txt','u')
             assertNull(attachmentMapper.find(image.id()).getExpiresAt());
             var multimodal = service.context("u", "chat", "q1");
             assertEquals(List.of(image.url()), multimodal.imageRefs());
+            assertEquals(List.of("粘贴.png"), multimodal.imageNames());
             var outbound =
                     service.withImages(
                             List.of(
@@ -1281,6 +1285,26 @@ VALUES ('doc','kb','doc','current','txt','u')
         assertTrue(chunks.eligibleChunks("adaptive", List.of("governed"), from).isEmpty());
         assertTrue(chunks.searchKeywords("adaptive", "governance", 10, from).isEmpty());
         assertTrue(patches.validIds("adaptive-kb", List.of("governance-patch"), null, from).isEmpty());
+    }
+
+    @Test void rawParadeDbRanksAreNotVectorConfidence() {
+        // This fixture migrates a private schema. Only the production index probe is public-qualified.
+        org.junit.jupiter.api.Assumptions.assumeTrue(
+                jdbc.queryForObject("SELECT to_regclass('idx_chunk_bm25') IS NOT NULL", Boolean.class));
+        adaptiveFixture();
+        adaptiveChunk("history", "text", "Redis background", null, 0);
+        for (int i = 1; i <= 8; i++)
+            adaptiveChunk("other-" + i, "text", "Unrelated material " + i, null, i);
+        var chunks = spy(mapper(KnowledgeChunkMapper.class));
+        doReturn(true).when(chunks).hasBm25Index();
+        var search = new com.documind.kb.service.impl.PgKnowledgeVectorSearchService(
+                chunks, new com.documind.repository.vector.config.RagVectorProperties());
+        var hit = search.searchKeywords("adaptive", "Redis", 10).get(0);
+        assertEquals("history", hit.chunkId());
+        assertNull(hit.distance());
+        assertTrue(hit.score() > 1, "Expected a raw BM25 rank, got " + hit.score());
+        var passage = new EvidenceSnapshot.Passage(new RagEvidence.Vector(hit), null, hit.content());
+        assertFalse(EvidenceGap.strongHit(new EvidenceSnapshot(List.of(passage), false)));
     }
 
     @Test void adaptiveIndexesEnforceAncestorsAndResolveImagesWithoutLosingRecognizedText() {

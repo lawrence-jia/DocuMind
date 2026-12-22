@@ -248,15 +248,32 @@ public class ChatAttachmentService {
         return result;
     }
 
-    public record Context(String text, List<String> imageRefs) {
+    public record Context(String text, List<String> imageRefs, List<String> imageNames) {
+        public Context(String text, List<String> imageRefs) {
+            this(text, imageRefs, List.of());
+        }
+
+        public Context {
+            imageRefs = List.copyOf(imageRefs);
+            imageNames = imageNames == null ? List.of() : List.copyOf(imageNames);
+            if (!imageNames.isEmpty() && imageNames.size() != imageRefs.size())
+                throw new IllegalArgumentException("图片与文件名数量不一致");
+        }
+
         public boolean present() {
             return !text.isBlank() || !imageRefs.isEmpty();
         }
     }
 
+    private static String promptName(String name) {
+        if (name == null) return "";
+        return name.substring(0, name.offsetByCodePoints(0, Math.min(80, name.codePointCount(0, name.length()))));
+    }
+
     public Context context(String user, String conversation, String message) {
         var parts = new ArrayList<Map<String, String>>();
         var imageRefs = new ArrayList<String>();
+        var imageNames = new ArrayList<String>();
         int remaining = 12_000;
         long imageBytes = 0;
         for (var row : attachments.forContext(user, conversation, message)) {
@@ -268,6 +285,7 @@ public class ChatAttachmentService {
                         && imageBytes + row.getSize() <= 20 * 1024 * 1024L
                         && !imageRefs.contains(row.getResourceRef())) {
                     imageRefs.add(row.getResourceRef());
+                    imageNames.add(promptName(row.getName()));
                     imageBytes += row.getSize();
                 }
                 continue;
@@ -277,20 +295,7 @@ public class ChatAttachmentService {
                     String text =
                             json.readValue(row.getExtractionJson(), DocumentExtraction.class)
                                     .markdown();
-                    String promptName =
-                            row.getName()
-                                    .substring(
-                                            0,
-                                            row.getName()
-                                                    .offsetByCodePoints(
-                                                            0,
-                                                            Math.min(
-                                                                    80,
-                                                                    row.getName()
-                                                                            .codePointCount(
-                                                                                    0,
-                                                                                    row.getName()
-                                                                                            .length()))));
+                    String promptName = promptName(row.getName());
                     int count = Math.min(remaining, text.codePointCount(0, text.length()));
                     int low = 0,
                             high = count,
@@ -337,7 +342,7 @@ public class ChatAttachmentService {
         }
         try {
             return new Context(
-                    parts.isEmpty() ? "" : json.writeValueAsString(parts), List.copyOf(imageRefs));
+                    parts.isEmpty() ? "" : json.writeValueAsString(parts), imageRefs, imageNames);
         } catch (IOException e) {
             throw new IllegalStateException(e);
         }

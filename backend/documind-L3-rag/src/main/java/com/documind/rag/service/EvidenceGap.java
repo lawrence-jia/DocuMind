@@ -12,9 +12,9 @@ public final class EvidenceGap {
     public static boolean strongHit(EvidenceSnapshot snapshot) {
         return snapshot.passages().stream().anyMatch(p -> {
             if (!(p.source() instanceof RagEvidence.Vector vector)) return true;
-            var hit = vector.hit();
-            return (hit.distance() != null && hit.distance() <= .35)
-                    || (hit.score() != null && hit.score() >= .80);
+            // Hit.score is the retriever's raw rank (e.g. unbounded BM25), not reranker confidence.
+            Double distance = vector.hit().distance();
+            return distance != null && distance <= .35;
         });
     }
 

@@ -210,13 +210,18 @@ class RagIntentRoutingAndFallbackTest {
     }
 
     @org.junit.jupiter.params.ParameterizedTest
-    @org.junit.jupiter.params.provider.ValueSource(strings = {"kb", "attachment", "image", "refusal"})
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"kb", "attachment", "image", "imageEn", "imageZh", "imageName", "refusal"})
     void unifiedChatChecksOnlyTheEvidenceUsedByTheAnswer(String scenario) {
-        var req = new RagChatRequest("Redis 的持久化方式？", List.of("kb1"), "conv", "adaptive");
+        boolean image = scenario.startsWith("image");
+        var req = new RagChatRequest(scenario.equals("imageEn") ? "Which persistence mode does Redis use?"
+                : "Redis 的持久化方式？", List.of("kb1"), "conv", "adaptive");
         String files = scenario.equals("attachment") ? "[{\"file\":\"notes.txt\",\"content\":\"使用 RDB\"}]" : "";
         String answer = switch (scenario) {
             case "attachment" -> "附件 notes.txt 说明使用 RDB。";
             case "image" -> "图片附件显示使用 RDB。";
+            case "imageEn" -> "The image attachment shows RDB.";
+            case "imageZh" -> "图中显示使用 RDB。";
+            case "imageName" -> "redis-config.png 显示使用 RDB。";
             case "refusal" -> "资料中未提及，无法回答。";
             default -> "AOF 日志 [来源1]";
         };
@@ -236,9 +241,9 @@ class RagIntentRoutingAndFallbackTest {
                     {"supported":{"type":"noul","noul":0.97},"complete":{"type":"noul","noul":0.95},
                     "citations":{"type":"noul","noul":0.97},"partial":{"type":"noul","noul":0.02}}
                     """));
-            if (scenario.equals("image")) {
+            if (image) {
                 when(h.attachments().context("user1", "conv", "qmsg")).thenReturn(
-                        new ChatAttachmentService.Context("", List.of("private-image")));
+                        new ChatAttachmentService.Context("", List.of("private-image"), List.of("redis-config.png")));
                 when(h.attachments().visionModel()).thenReturn("test-vision");
                 when(h.client().newCall(any())).thenReturn(response("使用 RDB"), response(answer));
             } else {
@@ -263,7 +268,7 @@ class RagIntentRoutingAndFallbackTest {
             when(h.tasks().complete(anyString(),anyString(),anyString(),anyList())).thenReturn(true);
             withRetrieval(h, catalog, search, embeddings, jev).start("user1", req);
             verify(embeddings).embed(req.question(),"model");
-            verify(h.client(), times(scenario.equals("image") ? 2 : 1)).newCall(any());
+            verify(h.client(), times(image ? 2 : 1)).newCall(any());
             org.junit.jupiter.api.Assertions.assertEquals(scenario.equals("refusal") ? 1 : 0, responses.size());
             if (scenario.equals("kb")) {
                 verify(h.tasks()).complete(eq("user1"), eq("task"), eq(answer),
@@ -458,14 +463,20 @@ class RagIntentRoutingAndFallbackTest {
             when(catalog.requireReady("kb1")).thenReturn(new KnowledgeBaseCatalog.Scope("kb1", "kb", "col", "model"));
             when(embeddings.embed(anyString(), eq("model"))).thenReturn(List.of(1f));
             var hit = new KnowledgeVectorSearchService.Hit("1", "doc", "kb1", "RDB 快照", .48, "Redis", "txt");
+            var keyword = new KnowledgeVectorSearchService.Hit("2", "other", "kb1", "Redis 背景介绍", null,
+                    "History", "txt", List.of(), "keyword", 12.6, List.of("2"), List.of("2"));
             when(search.search(eq("col"), any(), anyInt(), any())).thenReturn(List.of(hit));
-            when(search.searchKeywords(eq("col"), anyString(), anyInt(), any())).thenReturn(List.of(hit));
+            when(search.searchKeywords(eq("col"), anyString(), anyInt(), any())).thenReturn(List.of(keyword));
             when(search.retainCurrent(eq("col"), anyList(), any())).thenAnswer(c -> c.getArgument(1));
             when(search.expand(eq("col"), anyList(), any())).thenAnswer(c -> c.getArgument(1));
             when(h.client().newCall(any())).thenReturn(response("{\"action\":\"finish\"}"),
                     response("知识库中未找到依据。"), response("general result"));
             withRetrieval(h, catalog, search, embeddings, judge).start("user1", request);
             verify(judge, times(allow ? 1 : 0)).verifyAnswer(anyMap(), anyMap(), anyLong());
+            if (allow) verify(judge).verifyAnswer(argThat(state -> {
+                String evidence = state.get("passages").toString();
+                return evidence.contains("Redis 背景介绍") && evidence.contains("RDB 快照") && !state.containsKey("answer");
+            }), anyMap(), anyLong());
             verify(h.client(), times(allow ? 3 : 2)).newCall(any());
             verify(h.tasks()).complete(eq("user1"), eq("task"), argThat(body -> allow
                     ? body.contains("基于通用知识") && body.endsWith("general result")

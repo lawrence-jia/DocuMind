@@ -82,7 +82,7 @@ record JevRouter(JevDecisionClient client) {
         questions.put("missing_evidence", noul("Is a required fact or link missing which needs NEW retrieval? No if "
                 + "rereading, correcting a reversal or dropping an unsupported extra claim suffices."));
         questions.put("bad_citation", noul("Is any factual claim uncited, or a [来源N] missing or attached to "
-                + "a claim its passage does not support? A named attachment may support a claim by file name. "
+                + "a claim its passage does not support? Attachments use file names or a supplied image cited_as phrase. "
                 + "Check each clause independently."));
         questions.put("qualified_partial", noul("Is at least one requested part answered correctly AND every remaining "
                 + "gap explicitly identified as unverified without guessing? No for a complete answer or a refusal."));
@@ -332,13 +332,14 @@ record JevRouter(JevDecisionClient client) {
     }
 
     /** Only a changed or not yet verified answer needs a final call. It shares the turn budget. */
-    EvidenceState verifyAnswer(AgentTask task, String answer, EvidenceSnapshot snapshot, int step, long remainingMs) {
+    EvidenceState verifyAnswer(AgentTask task, String answer, EvidenceSnapshot snapshot, List<String> citedFiles,
+                               int step, long remainingMs) {
         if (remainingMs < 1_500 || client == null || !client.canVerifyAnswer()) return EvidenceState.UNVERIFIED;
         String question = task.turn.question();
         var passages = new ArrayList<String>();
         if (!citedIndices(answer, snapshot.passages().size()).isEmpty())
             passages.addAll(boundedPassagesForAnswer(snapshot, answer, question));
-        passages.addAll(AttachmentEvidence.citedAttachments(answer, task.turn.attachments().text()));
+        passages.addAll(citedFiles);
         if (passages.isEmpty() || !task.tryReserveJevBudget()) return EvidenceState.UNVERIFIED;
         long started = System.nanoTime();
         var status = GroundingService.verify(client, question, answer, passages, remainingMs - 500);
