@@ -100,6 +100,7 @@ def preflight():
 
 def start():
     preflight()
+    RUN.mkdir(exist_ok=True, mode=0o700)
     subprocess.run(COMPOSE + ['start', '--wait', '--wait-timeout', '100'], check=True)
     for name, (port, _, _, cmd) in APPS.items():
         log = RUN / (name + '.log')
@@ -117,12 +118,12 @@ def start():
             (RUN / (name + '.pid')).write_text(str(child.pid))
         for _ in range(120):
             if not pid(name):
-                break
+                raise SystemExit(f'{name} exited during startup. Check {log}.')
             if ready(name):
                 print(f'{name} ready on 127.0.0.1:{port}', flush=True)
                 break
             time.sleep(0.5)
-        if not ready(name):
+        else:
             raise SystemExit(f'{name} failed to start. Check {log}.')
 
 
@@ -142,7 +143,6 @@ def stop_apps():
 
 if __name__ == '__main__':
     os.umask(0o077)
-    RUN.mkdir(exist_ok=True, mode=0o700)
     if sys.argv[1:] == ['supervise']:
         from supervisor import supervise
         supervise(DEPLOY / 'private', APPS['backend'][3], lambda: ready('backend'))
