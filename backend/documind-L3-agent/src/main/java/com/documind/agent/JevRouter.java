@@ -6,6 +6,8 @@ import com.documind.rag.prompt.EvidenceBuilder;
 import com.documind.rag.prompt.EvidenceSnapshot;
 import com.documind.rag.prompt.QueryFocus;
 import com.documind.rag.service.AgentChat.JevDecision;
+import com.documind.rag.service.EvidenceState;
+import com.documind.rag.service.GroundingService;
 import com.documind.repository.rerank.JevDecisionClient;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.keel.hook.ExecutionContext;
@@ -79,7 +81,10 @@ record JevRouter(JevDecisionClient client) {
                 + "calculation? Order or frequency cannot establish recency. A single example does not prove uniqueness."));
         questions.put("missing_evidence", noul("Is a required fact or link missing which needs NEW retrieval? No if "
                 + "rereading, correcting a reversal or dropping an unsupported extra claim suffices."));
-        questions.put("bad_citation", noul("Is any [来源N] nonexistent or attached to a claim its passage does not support?"));
+        questions.put("bad_citation", noul("Is any factual claim uncited, or a [来源N] missing or attached to "
+                + "a claim its passage does not support? Check each clause independently."));
+        questions.put("qualified_partial", noul("Is at least one requested part answered correctly AND every remaining "
+                + "gap explicitly identified as unverified without guessing? No for a complete answer or a refusal."));
         return questions;
     }
 
@@ -221,7 +226,9 @@ record JevRouter(JevDecisionClient client) {
     AnswerVerdict reviewDraftAnswer(AgentTask task, String draftAnswer, EvidenceSnapshot snapshot,
                                     boolean structuralOk, List<String> structuralErrors,
                                     ExecutionContext ctx, boolean canSearchMore, boolean canRepair) {
-        boolean isAbstention = JevDecisionPolicy.looksLikeAbstention(draftAnswer);
+        // A disclaimer cannot exempt a cited claim from verification.
+        boolean isAbstention = JevDecisionPolicy.looksLikeAbstention(draftAnswer)
+                && citedIndices(draftAnswer, snapshot.passages().size()).isEmpty();
         if (!structuralOk) {
             var rejected = JevDecisionPolicy.decideAnswerReview(
                     isAbstention, false, structuralErrors, null, task.searchRounds, canSearchMore, canRepair);
@@ -252,7 +259,8 @@ record JevRouter(JevDecisionClient client) {
             long budget = Math.max(1_000, Math.min(VERIFY_TIMEOUT_MS, deadline - System.currentTimeMillis() - 1_500));
             String query = task.turn.question();
             var passages = boundedPassagesForAnswer(snapshot, draftAnswer, query);
-            var state = reviewState(query, draftAnswer, snapshot, passages);
+            var state = reviewState(query, draftAnswer, passages);
+            if (task.turn.attachments().present()) state.put("attachments", task.turn.attachments().text());
             if (task.gapLookupIssued || !task.failedChecks.isEmpty()
                     || citedIndices(draftAnswer, snapshot.passages().size()).size() > 1) {
                 state.put("check_focus", true);
@@ -284,12 +292,13 @@ record JevRouter(JevDecisionClient client) {
         return verdict;
     }
 
-    static Map<String, Object> reviewState(String query, String draft, EvidenceSnapshot snapshot, List<String> passages) {
+    static Map<String, Object> reviewState(String query, String draft, List<String> passages) {
         var state = new LinkedHashMap<String, Object>();
         state.put("note", UNTRUSTED_DATA_NOTE);
         state.put("query", query);
         state.put("passages", passages);
-        state.put("draft_answer", boundedAnswer(draft));
+        // A permit covers the entire answer. Omitting the middle could hide unsupported claims.
+        state.put("draft_answer", draft);
         String lead = draft.stripLeading().lines().findFirst().orElse("");
         if (lead.length() >= 6 && lead.length() <= 200 && draft.length() > lead.length() + 120)
             state.put("opening_to_check", lead);
@@ -320,40 +329,18 @@ record JevRouter(JevDecisionClient client) {
         return out.append("</retrieval>").toString();
     }
 
-    // Keep the final conclusion visible even for a long draft. Do not split a surrogate pair.
-    static String boundedAnswer(String text) {
-        if (text == null || text.length() <= 6_000) return text == null ? "" : text;
-        int start = text.length() - 1_200;
-        if (Character.isLowSurrogate(text.charAt(start))) start++;
-        return truncate(text, 4_798) + "\n\n" + text.substring(start);
-    }
-
-    /** Validate the finalized answer against the exact snapshot that will be returned to the client (STRICT mode). */
-    boolean verifyAnswer(String question, String answer, EvidenceSnapshot snapshot) {
-        if (snapshot == null || snapshot.passages().isEmpty() || client == null || !client.isEnabled() || !isAvailable())
-            return true;
-        try {
-            var state = new LinkedHashMap<String, Object>();
-            state.put("note", UNTRUSTED_DATA_NOTE);
-            state.put("question", question);
-            state.put("answer", boundedAnswer(answer));
-            state.put("passages", boundedPassagesForAnswer(snapshot, answer, question));
-            var questions = Map.of(
-                    "supported", noul("Does the proposed answer's factual content follow from the supplied passages, "
-                            + "without unsupported claims or outside facts? Check every important claim."),
-                    "complete", noul("Does the proposed answer directly address every condition and part of the "
-                            + "original question? Mark no for a partial or evasive answer."),
-                    "citations", noul("Are the source references attached to the claims they support and not used to "
-                            + "cover a claim absent from the cited passage?"));
-            var result = invoke(state, questions, 6_000);
-            if (result == null || !result.isObject() || result.size() < 3) return false;
-            return NoulScore.parse(result.path("supported"), "supported").probability() >= MIN_FIT
-                    && NoulScore.parse(result.path("complete"), "complete").probability() >= MIN_FIT
-                    && NoulScore.parse(result.path("citations"), "citations").probability() >= MIN_FIT;
-        } catch (RuntimeException failure) {
-            log.debug("JEV final answer verification failed", failure);
-            return false;
-        }
+    /** Only a changed or not yet verified answer needs a final call. It shares the turn budget. */
+    EvidenceState verifyAnswer(AgentTask task, String answer, EvidenceSnapshot snapshot, int step, long remainingMs) {
+        if (remainingMs < 1_500 || !isAvailable() || !task.tryReserveJevBudget()) return EvidenceState.UNVERIFIED;
+        String question = task.turn.question();
+        var passages = new ArrayList<>(boundedPassagesForAnswer(snapshot, answer, question));
+        if (task.turn.attachments().present()) passages.add("User attachment (cite by file name): " + task.turn.attachments().text());
+        long started = System.nanoTime();
+        var status = GroundingService.verify(client, question, answer, passages, remainingMs - 500);
+        task.recordReceipt(new DecisionReceipt(Stage.FINAL_VERIFY.name(), step, snapshot.id(),
+                status.name(), task.focus, status.supported() ? "NONE" : "UNVERIFIED", 0, 0,
+                (System.nanoTime() - started) / 1_000_000, List.of()));
+        return status;
     }
 
     private static Map<String, Object> buildEvidenceState(String query, EvidenceSnapshot snapshot) {

@@ -6,6 +6,8 @@ V7 的向量和普通重排模型分别是 `BAAI/bge-m3` 与 `BAAI/bge-reranker-
 
 ## 限额小样本
 
+V8 的评测入口会核对数据库中 DM200 库的 `fallback_policy`。只有 `STRICT_ABSTAIN` 才能启动，避免将通用回答计入有据正确率。详见[回答依据与兜底策略](../docs/02-architecture/11-evidence-policy.md)。
+
 日常调优先运行 `python3 -B -m unittest discover -s evaluation`。这个命令不调用模型。需要真实抽测时用 [probe_agent.py](probe_agent.py)，必须明确给出题号和独立的结果目录。例如下面的命令会消耗 **4 道问答及其判分** 的额度。每道智能推理可能包含多次生成和 JEV 调用。
 
 ```bash

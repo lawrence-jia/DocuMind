@@ -146,6 +146,13 @@ class MapperMigrationPostgresTest {
                 .embeddingModel("embedding").createdBy("admin").build();
         bases.insert(kb);
         assertEquals("default", bases.selectById(kb.getId()).getStorageScopeId());
+        assertEquals("STRICT_ABSTAIN", bases.selectById(kb.getId()).getFallbackPolicy());
+        var changed = bases.selectById(kb.getId());
+        changed.setFallbackPolicy("GENERAL_FALLBACK");
+        bases.updateById(changed);
+        assertEquals("GENERAL_FALLBACK", bases.selectById(kb.getId()).getFallbackPolicy());
+        assertThrows(org.springframework.dao.DataIntegrityViolationException.class,
+                () -> jdbc.update("UPDATE t_knowledge_base SET fallback_policy='OPEN' WHERE id=?", kb.getId()));
 
         var docs = mapper(KnowledgeDocumentMapper.class);
         var doc = KnowledgeDocumentDO.builder().kbId(kb.getId()).docName("guide.txt")

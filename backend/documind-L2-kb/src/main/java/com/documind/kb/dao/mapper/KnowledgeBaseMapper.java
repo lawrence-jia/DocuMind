@@ -153,6 +153,7 @@ public class KnowledgeBaseMapper {
                 .set(T_KNOWLEDGE_BASE.EMBEDDING_MODEL, kb.getEmbeddingModel())
                 .set(T_KNOWLEDGE_BASE.VECTOR_ENABLED, kb.getVectorEnabled())
                 .set(T_KNOWLEDGE_BASE.KEYWORD_ENABLED, kb.getKeywordEnabled())
+                .set(T_KNOWLEDGE_BASE.FALLBACK_POLICY, kb.getFallbackPolicy())
                 .set(T_KNOWLEDGE_BASE.STORAGE_SCOPE_ID,
                         JooqPgSupport.insertValueOrDefault(T_KNOWLEDGE_BASE.STORAGE_SCOPE_ID, kb.getStorageScopeId()))
                 .set(T_KNOWLEDGE_BASE.ENRICHMENT_CONFIG, JooqPgSupport.jsonb(kb.getEnrichmentConfig()))
@@ -177,6 +178,7 @@ public class KnowledgeBaseMapper {
                 .set(T_KNOWLEDGE_BASE.EMBEDDING_MODEL, kb.getEmbeddingModel())
                 .set(T_KNOWLEDGE_BASE.VECTOR_ENABLED, kb.getVectorEnabled())
                 .set(T_KNOWLEDGE_BASE.KEYWORD_ENABLED, kb.getKeywordEnabled())
+                .set(T_KNOWLEDGE_BASE.FALLBACK_POLICY, kb.getFallbackPolicy())
                 .set(T_KNOWLEDGE_BASE.STORAGE_SCOPE_ID, kb.getStorageScopeId())
                 .set(T_KNOWLEDGE_BASE.ENRICHMENT_CONFIG, JooqPgSupport.jsonb(kb.getEnrichmentConfig()))
                 .set(T_KNOWLEDGE_BASE.INIT_STATUS, kb.getInitStatus())
@@ -274,6 +276,7 @@ public class KnowledgeBaseMapper {
                 .embeddingModel(r.getEmbeddingModel())
                 .vectorEnabled(r.getVectorEnabled())
                 .keywordEnabled(r.getKeywordEnabled())
+                .fallbackPolicy(r.getFallbackPolicy())
                 .storageScopeId(r.getStorageScopeId())
                 .enrichmentConfig(JooqPgSupport.jsonbString(r.getEnrichmentConfig()))
                 .collectionName(r.getCollectionName())

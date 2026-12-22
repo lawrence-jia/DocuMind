@@ -69,8 +69,9 @@ export default function Knowledge({ size }: { size: number }) {
       await api(base + (editing ? '/' + enc(editing.id) : ''), editing ? 'PUT' : 'POST', {
         name: String(f.get('name')).trim(),
         collectionName: f.get('collection') || undefined,
-        keywordEnabled: f.has('keyword'),
-        vectorEnabled: f.has('vector'),
+        keywordEnabled: f.has('keyword') === editing?.keywordEnabled ? undefined : f.has('keyword'),
+        vectorEnabled: f.has('vector') === editing?.vectorEnabled ? undefined : f.has('vector'),
+        fallbackPolicy: f.get('fallbackPolicy'),
       })
       if (!editing) change(1, '')
       set(undefined)
@@ -120,7 +121,11 @@ export default function Knowledge({ size }: { size: number }) {
                 </small>
                 <ErrorText value={k.initError} />
                 <p>
-                  {[k.keywordEnabled && '关键词检索', k.vectorEnabled && '向量检索']
+                  {[
+                    k.keywordEnabled && '关键词检索',
+                    k.vectorEnabled && '向量检索',
+                    k.fallbackPolicy === 'GENERAL_FALLBACK' ? '允许通用知识补充' : '仅依据知识库',
+                  ]
                     .filter(Boolean)
                     .join(' · ')}
                 </p>
@@ -187,6 +192,14 @@ export default function Knowledge({ size }: { size: number }) {
             <label className="check">
               <input type="checkbox" name="vector" defaultChecked={editing?.vectorEnabled ?? true} />
               向量检索
+            </label>
+            <label>
+              未找到依据时
+              <select name="fallbackPolicy" defaultValue={editing?.fallbackPolicy ?? 'STRICT_ABSTAIN'}>
+                <option value="STRICT_ABSTAIN">仅说明未找到依据（默认）</option>
+                <option value="GENERAL_FALLBACK">允许单独生成通用知识回答</option>
+              </select>
+              <small>通用回答会单独标明，不带知识库引用。选择多个库时，所有库都允许才生效。</small>
             </label>
             <ErrorText value={error} />
             <button className="primary" disabled={busy}>

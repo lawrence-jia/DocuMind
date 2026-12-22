@@ -263,6 +263,21 @@ public class TKnowledgeBaseRecord extends UpdatableRecordImpl<TKnowledgeBaseReco
         return (JSONB) get(15);
     }
 
+    /**
+     * Setter for <code>public.t_knowledge_base.fallback_policy</code>.
+     */
+    public TKnowledgeBaseRecord setFallbackPolicy(String value) {
+        set(16, value);
+        return this;
+    }
+
+    /**
+     * Getter for <code>public.t_knowledge_base.fallback_policy</code>.
+     */
+    public String getFallbackPolicy() {
+        return (String) get(16);
+    }
+
     // -------------------------------------------------------------------------
     // Primary key information
     // -------------------------------------------------------------------------
@@ -286,7 +301,7 @@ public class TKnowledgeBaseRecord extends UpdatableRecordImpl<TKnowledgeBaseReco
     /**
      * Create a detached, initialised TKnowledgeBaseRecord
      */
-    public TKnowledgeBaseRecord(String initStatus, String initError, LocalDateTime nextInitTime, String id, String name, String embeddingModel, String collectionName, String createdBy, String updatedBy, LocalDateTime createTime, LocalDateTime updateTime, Short deleted, Boolean vectorEnabled, Boolean keywordEnabled, String storageScopeId, JSONB enrichmentConfig) {
+    public TKnowledgeBaseRecord(String initStatus, String initError, LocalDateTime nextInitTime, String id, String name, String embeddingModel, String collectionName, String createdBy, String updatedBy, LocalDateTime createTime, LocalDateTime updateTime, Short deleted, Boolean vectorEnabled, Boolean keywordEnabled, String storageScopeId, JSONB enrichmentConfig, String fallbackPolicy) {
         super(TKnowledgeBase.T_KNOWLEDGE_BASE);
 
         setInitStatus(initStatus);
@@ -305,6 +320,7 @@ public class TKnowledgeBaseRecord extends UpdatableRecordImpl<TKnowledgeBaseReco
         setKeywordEnabled(keywordEnabled);
         setStorageScopeId(storageScopeId);
         setEnrichmentConfig(enrichmentConfig);
+        setFallbackPolicy(fallbackPolicy);
         resetChangedOnNotNull();
     }
 }

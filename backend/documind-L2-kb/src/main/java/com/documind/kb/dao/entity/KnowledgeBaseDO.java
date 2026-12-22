@@ -19,6 +19,7 @@ public class KnowledgeBaseDO {
     @Builder.Default private Boolean keywordEnabled = true;
     private String storageScopeId;
     private String enrichmentConfig;
+    @Builder.Default private String fallbackPolicy = "STRICT_ABSTAIN";
     private String collectionName;
     @Builder.Default private String initStatus = "ready";
     private String initError;

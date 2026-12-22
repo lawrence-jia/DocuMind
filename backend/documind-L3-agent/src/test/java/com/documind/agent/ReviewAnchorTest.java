@@ -80,12 +80,9 @@ class ReviewAnchorTest {
         assertNull(ReviewAnchor.from(score.deepCopy().put("noul", Double.NaN), snapshot.contexts(), snapshot));
     }
 
-    @Test void preserveBothEndsOfALongAnswerWithinOriginalBudget() {
-        String answer = "lead " + "a".repeat(4790) + "🚀" + "z".repeat(1000) + "🚀" + "b".repeat(1195) + "tail";
-        var clipped = JevRouter.boundedAnswer(answer);
-        assertTrue(clipped.startsWith("lead ") && clipped.endsWith("tail"));
-        assertTrue(clipped.length() <= 6000);
-        assertTrue(clipped.codePoints().noneMatch(c -> c >= 0xd800 && c <= 0xdfff));
-        assertEquals("answer", JevRouter.boundedAnswer("answer"));
+    @Test void aPermitCannotSkipTheMiddleOfALongDraft() {
+        String answer = "lead " + "a".repeat(4790) + "unsupported central claim 🚀" + "b".repeat(2500) + "tail";
+        var state = JevRouter.reviewState("what happened?", answer, snapshot.contexts());
+        assertEquals(answer, state.get("draft_answer"));
     }
 }

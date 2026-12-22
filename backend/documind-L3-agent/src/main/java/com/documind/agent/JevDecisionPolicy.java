@@ -21,7 +21,6 @@ final class JevDecisionPolicy {
     static final double STEP0_RESEARCH_REPAIR_THRESHOLD = 0.72;
     static final double ANSWER_MISSING_SEARCH_THRESHOLD = 0.72;
     static final double STEP0_RESEARCH_MISSING_THRESHOLD = 0.55;
-    static final double ANSWER_BAD_CITE_THRESHOLD = 0.55;
     static final double MISREAD_THRESHOLD = 0.85;
     static final double ABSTAIN_OVERLOOKED_KB_THRESHOLD = 0.50;
     static final double MIN_MARGIN = 0.05;
@@ -41,7 +40,7 @@ final class JevDecisionPolicy {
 
     private JevDecisionPolicy() {}
 
-    enum Stage { INTAKE, GAP_LOOKUP, NEXT_SEARCH, ANSWER_VERIFY }
+    enum Stage { INTAKE, GAP_LOOKUP, NEXT_SEARCH, ANSWER_VERIFY, FINAL_VERIFY }
 
     enum Focus { RESEARCH, DEEP_READ, ANSWER }
 
@@ -364,6 +363,9 @@ final class JevDecisionPolicy {
 
             // Case A: Draft is an honest abstention / missing-evidence report.
             if (isAbstention) {
+                if (!answers.has("kb_has_answer"))
+                    return new AnswerVerdict(VerifyVerdict.INVALID, FallbackReason.INVALID_RESPONSE, 0,
+                            List.of("missing_kb_verdict"), "");
                 if (kbHasAnswer.probability() >= ABSTAIN_OVERLOOKED_KB_THRESHOLD && canRepair) {
                     return new AnswerVerdict(VerifyVerdict.NEEDS_REPAIR, FallbackReason.NONE,
                             kbHasAnswer.probability(), List.of("overlooked_evidence"),
@@ -390,9 +392,18 @@ final class JevDecisionPolicy {
             double missingThreshold = intakeRequiredResearch ? STEP0_RESEARCH_MISSING_THRESHOLD : ANSWER_MISSING_SEARCH_THRESHOLD;
             List<String> failed = new ArrayList<>();
             if (addresses.probability() < repairThreshold) failed.add("addresses_task=" + fmt(addresses.probability()));
-            if (supports.probability() < repairThreshold) failed.add("evidence_supports=" + fmt(supports.probability()));
+            boolean partial = answers.has("qualified_partial")
+                    && NoulScore.parse(answers.path("qualified_partial"), "qualified_partial").probability() >= MIN_FIT;
+            boolean supported = supports.probability() >= MIN_FIT && badCitation.probability() <= LOW_GAIN
+                    && misread < MISREAD_THRESHOLD;
+            if (partial && supported && (!canSearchMore || missing.probability() < missingThreshold)) {
+                return new AnswerVerdict(VerifyVerdict.PERMIT, FallbackReason.NONE,
+                        kbHasAnswer.probability(), List.of("qualified_partial"), "");
+            }
+            if (supports.probability() < MIN_FIT || misread >= MISREAD_THRESHOLD)
+                failed.add("evidence_supports=" + fmt(supports.probability()));
             if (missing.probability() >= missingThreshold) failed.add("missing_evidence=" + fmt(missing.probability()));
-            if (badCitation.probability() >= ANSWER_BAD_CITE_THRESHOLD) failed.add("bad_citation=" + fmt(badCitation.probability()));
+            if (badCitation.probability() > LOW_GAIN) failed.add("bad_citation=" + fmt(badCitation.probability()));
 
             if (failed.isEmpty()) {
                 return new AnswerVerdict(VerifyVerdict.PERMIT, FallbackReason.NONE,
@@ -418,17 +429,17 @@ final class JevDecisionPolicy {
                 var fix = new StringBuilder("根据已取回的材料直接修正答案。");
                 if (addresses.probability() < repairThreshold)
                     fix.append("首句直接回答所问对象、动作或数值，逐项补齐遗漏条件，核对首尾一致。");
-                if (supports.probability() < repairThreshold)
+                if (supports.probability() < MIN_FIT || misread >= MISREAD_THRESHOLD)
                     fix.append("核实每一步的实体、关系方向、时间范围和计算。删除无依据的引申，保留有据事实。");
-                if (badCitation.probability() >= ANSWER_BAD_CITE_THRESHOLD)
+                if (badCitation.probability() > LOW_GAIN)
                     fix.append("逐句核对引用，改用能证明该句的来源，删去没有依据的说法。");
                 return new AnswerVerdict(VerifyVerdict.NEEDS_REPAIR, FallbackReason.LOW_FIT,
                         kbHasAnswer.probability(), List.copyOf(failed),
                         fix.append("逐项标注[来源N]，用提问语言只输出最终答案。").toString());
             }
 
-            return new AnswerVerdict(VerifyVerdict.PERMIT, FallbackReason.LOW_FIT,
-                    kbHasAnswer.probability(), List.of(), "");
+            return new AnswerVerdict(VerifyVerdict.INVALID, FallbackReason.LOW_FIT,
+                    kbHasAnswer.probability(), List.copyOf(failed), "");
         } catch (IllegalArgumentException invalid) {
             return new AnswerVerdict(VerifyVerdict.INVALID, FallbackReason.INVALID_RESPONSE, 0.0,
                     List.of("invalid_response"), "");

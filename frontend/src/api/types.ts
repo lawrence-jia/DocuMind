@@ -46,6 +46,7 @@ export interface Scope {
   name: string
 }
 export interface Library extends Scope {
+  fallbackPolicy?: 'STRICT_ABSTAIN' | 'GENERAL_FALLBACK'
   documentCount: number
   collectionName: string
   initStatus: string

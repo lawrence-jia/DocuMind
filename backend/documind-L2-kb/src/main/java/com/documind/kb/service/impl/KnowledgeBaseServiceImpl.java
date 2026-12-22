@@ -21,6 +21,7 @@ import com.documind.kb.dao.mapper.KnowledgeBaseMapper;
 import com.documind.kb.dao.mapper.KnowledgeDocumentMapper;
 import com.documind.kb.mq.event.KnowledgeBaseCleanupEvent;
 import com.documind.kb.service.KnowledgeBaseService;
+import com.documind.kb.service.FallbackPolicy;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
@@ -70,6 +71,7 @@ public class KnowledgeBaseServiceImpl implements KnowledgeBaseService {
             throw new ClientException("Collection 已使用，删除后也不可复用，请使用新名称");
         }
         KnowledgeBaseDO kb = KnowledgeBaseDO.builder().name(name).collectionName(collection)
+                .fallbackPolicy(FallbackPolicy.parse(requestParam.getFallbackPolicy()).name())
                 .vectorEnabled(!Boolean.FALSE.equals(requestParam.getVectorEnabled())).keywordEnabled(!Boolean.FALSE.equals(requestParam.getKeywordEnabled())).enrichmentConfig(requestParam.getEnrichmentConfig()==null?null:ingestionPolicy.normalize(requestParam.getEnrichmentConfig())).embeddingModel(model==null?null:model.candidate().getId()).createdBy(UserContext.getUsername())
                 .updatedBy(UserContext.getUsername()).deleted(0).initStatus("initializing").nextInitTime(new java.util.Date()).build();
         try {
@@ -92,9 +94,12 @@ public class KnowledgeBaseServiceImpl implements KnowledgeBaseService {
         KnowledgeBaseDO kb = lockKnowledgeBase(kbId);
         var auditBefore = BeanUtil.copyProperties(kb, KnowledgeBaseDO.class);
         if ("initializing".equals(kb.getInitStatus())) throw new ClientException("知识库正在初始化，请稍后重试");
-        if (requestParam.getName() == null && requestParam.getEmbeddingModel() == null && requestParam.getVectorEnabled()==null && requestParam.getKeywordEnabled()==null && requestParam.getEnrichmentConfig()==null) {
-            throw new ClientException("请提供需要修改的名称或 Embedding 模型");
+        if (requestParam.getName() == null && requestParam.getEmbeddingModel() == null && requestParam.getVectorEnabled()==null
+                && requestParam.getKeywordEnabled()==null && requestParam.getEnrichmentConfig()==null && requestParam.getFallbackPolicy()==null) {
+            throw new ClientException("请提供需要修改的知识库配置");
         }
+        if (requestParam.getFallbackPolicy() != null)
+            kb.setFallbackPolicy(FallbackPolicy.parse(requestParam.getFallbackPolicy()).name());
         String name = requestParam.getName() == null ? kb.getName() : normalizeName(requestParam.getName());
         requireUniqueName(name, kbId);
         if (requestParam.getEmbeddingModel() != null) {

@@ -182,6 +182,7 @@ public class RetrievalPipeline {
         var targets = scope.stream().map(id -> new RagRetrievalService.Target(id, normalized, topK)).toList();
         try {
             var hits = session.search(targets, false, null, List.of());
+            if (hits.isEmpty() && diagnostics.isDegraded()) return Optional.empty();
             return Optional.of(hits.stream()
                     .filter(RagEvidence.Vector.class::isInstance)
                     .map(RagEvidence.Vector.class::cast)
@@ -402,9 +403,16 @@ public class RetrievalPipeline {
         return usable(result) ? result.snapshot().citations() : List.of();
     }
 
+    /** Re-check the exact sources after generation, before any citation is released to the client. */
+    public boolean sourcesCurrent(List<String> ids, EvidenceSnapshot snapshot, Control control) {
+        control.check();
+        var selected = snapshot.passages().stream().map(EvidenceSnapshot.Passage::source).toList();
+        return !selected.isEmpty() && selected.equals(retrieval.revalidate(ids, selected,
+                OffsetDateTime.now(ZoneOffset.UTC), control.cancelled()));
+    }
+
     public boolean usable(Result result) {
-        return !result.snapshot().passages().isEmpty() && (result.quality() != Quality.PARTIAL
-                || config.getGroundingMode() != RagChatProperties.GroundingMode.STRICT);
+        return !result.snapshot().passages().isEmpty() && result.quality() != Quality.PARTIAL;
     }
 
     public Quality judgeEvidence(String question, EvidenceSnapshot snapshot) {

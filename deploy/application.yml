@@ -58,7 +58,6 @@ rag:
   cluster:
     enabled: true
   chat:
-    grounding-mode: HYBRID_LABELED
     intent-routing-enabled: false
     multihop-expansion-enabled: false
     retrieval-diagnostics-enabled: true
@@ -69,8 +68,6 @@ rag:
     max-output-tokens: 16384
     max-concurrent-tasks: 8
     sse-writer-threads: 8
-  agent:
-    grounding-mode: OPEN
   jev:
     enabled: true
     protocol: openai-chat

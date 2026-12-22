@@ -74,6 +74,16 @@ class RetrievalPipelineTest {
         when(search.retainCurrent(eq("collection"), anyList(), eq(time))).thenAnswer(c -> c.getArgument(1));
     }
 
+    @Test void finalPublicationRechecksVisibilityAtTheTimeOfDelivery() {
+        when(judge.decide(eq(JevTaskType.EVIDENCE_SUFFICIENCY), anyString(), anyList())).thenReturn(true);
+        var snapshot = pipeline.search(plan, List.of("kb"), options, diagnostics, Control.replay()).snapshot();
+        assertFalse(snapshot.passages().isEmpty());
+        when(search.retainCurrent(eq("collection"), anyList(), any())).thenAnswer(c -> c.getArgument(1));
+        assertTrue(pipeline.sourcesCurrent(List.of("kb"), snapshot, Control.replay()));
+        when(search.retainCurrent(eq("collection"), anyList(), any())).thenReturn(List.of());
+        assertFalse(pipeline.sourcesCurrent(List.of("kb"), snapshot, Control.replay()));
+    }
+
     private void actions(String... responses) {
         when(client.newCall(any())).thenAnswer(c -> {
             var response = responses[calls.size()];
@@ -211,7 +221,7 @@ class RetrievalPipelineTest {
         assertEquals(Quality.PARTIAL, result.quality());
         assertTrue(pipeline.citations(result).isEmpty());
         properties.setGroundingMode(RagChatProperties.GroundingMode.HYBRID_LABELED);
-        assertEquals("a", pipeline.citations(result).get(0).chunkId());
+        assertTrue(pipeline.citations(result).isEmpty());
         verify(judge).decide(any(), anyString(), anyList());
     }
 
@@ -377,7 +387,8 @@ class RetrievalPipelineTest {
         var user = prepared.messages().get(1).content();
         assertTrue(user.contains("<contexts>\n" + context + "</contexts>"));
         assertTrue(user.endsWith(attachment));
-        assertEquals(pipeline.citations(result), prepared.citations());
+        assertEquals(snapshot.citations(), prepared.citations());
+        assertTrue(pipeline.citations(result).isEmpty());
         assertEquals(snapshot.id(), diagnostics.rounds().get(0).snapshotId());
         assertEquals("CACHED", diagnostics.rounds().get(1).assessment());
         assertTrue(prepared.messages().stream().mapToInt(m ->

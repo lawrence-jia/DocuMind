@@ -5,6 +5,7 @@ import com.documind.rag.retrieval.RagRetrievalService.Selection;
 import com.documind.rag.retrieval.RetrievalPipeline.Quality;
 import com.documind.rag.service.AgentChat.JevDecision;
 import com.documind.rag.service.AgentChat.Turn;
+import com.documind.rag.service.EvidenceState;
 import com.fasterxml.jackson.annotation.JsonIgnore;
 
 import java.time.OffsetDateTime;
@@ -54,6 +55,10 @@ final class AgentTask {
     public int continuationChecks;
     public boolean searchSteered;
     public String verifiedDraft;
+    public EvidenceState verifiedState = EvidenceState.UNVERIFIED;
+    public EvidenceState evidenceState = EvidenceState.UNVERIFIED;
+    public volatile boolean retrievalFailed;
+    public boolean reviewFailed;
     public int jevCallsUsed;
     public int jevBudget = JevDecisionPolicy.DEFAULT_DECISION_BUDGET;
     public String focus = JevDecisionPolicy.Focus.RESEARCH.name();

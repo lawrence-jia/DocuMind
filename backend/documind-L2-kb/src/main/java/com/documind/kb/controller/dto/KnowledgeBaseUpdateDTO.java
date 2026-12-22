@@ -31,6 +31,7 @@ public class KnowledgeBaseUpdateDTO {
     private Boolean vectorEnabled;
     private Boolean keywordEnabled;
     private String enrichmentConfig;
+    private String fallbackPolicy;
 
     /**
      * 嵌入模型（已有分块/向量或任务运行时禁止修改；省略表示保留）

@@ -6,9 +6,11 @@ DocuMind 是独立的知识库检索与问答系统。Java 后端负责文档入
 
 ## 问答架构
 
+V8 在快速问答与智能推理中统一使用[知识库回答策略](docs/02-architecture/11-evidence-policy.md)。默认只返回可核实的内容。管理员可以为指定知识库开启独立通用回答，部分命中、核验失败或检索故障都不会触发这一分支。
+
 快速问答、管理端回放和反馈补丁预览共用 [RetrievalPipeline](backend/documind-L3-rag/src/main/java/com/documind/rag/retrieval/RetrievalPipeline.java)。首轮向量与关键词召回的证据够用时，直接进入回答。证据不足时扩大召回，仍有缺口再由 [MinimalAgent](backend/documind-L3-rag/src/main/java/com/documind/rag/retrieval/MinimalAgent.java) 规划检索词、查找和精读片段。工具只能在当前请求的知识库范围内操作。每一轮都沿用相同的检索实现和原文校验规则。
 
-只有[智能推理](docs/02-architecture/06-keel-agent.md)调用 Keel，由 Keel 管理会话、记忆和工具循环。V7 通过 `RetrievalPipeline.searchFresh` 检索，保留跨轮来源编号。JEV 在首轮判断证据是否齐全，模型准备继续搜索时按需评估新增收益，回答前核验具体事实和引用。详见 [JEV 判断条件与性能记录](docs/02-architecture/07-jev-agent.md)。
+只有[智能推理](docs/02-architecture/06-keel-agent.md)调用 Keel，由 Keel 管理会话、记忆和工具循环。V8 通过 `RetrievalPipeline.searchFresh` 检索，保留跨轮来源编号。JEV 在首轮判断证据是否齐全，模型准备继续搜索时按需评估新增收益，回答前核验具体事实和引用。详见 [JEV 判断条件与性能记录](docs/02-architecture/07-jev-agent.md)。
 
 管理端「检索回放」按当前配置重跑单轮问题。「链路追踪」可按任务 ID 查看历史任务实际执行的步骤、证据变化和停止原因。开启检索诊断后还能逐项核对最终送入模型的引用。
 

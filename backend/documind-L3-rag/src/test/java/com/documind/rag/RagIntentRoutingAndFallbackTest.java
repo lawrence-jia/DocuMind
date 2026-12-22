@@ -12,6 +12,10 @@ import com.documind.rag.history.RagHistoryStore;
 import com.documind.rag.prompt.RagPromptBuilder;
 import com.documind.rag.retrieval.RagRetrievalService;
 import com.documind.rag.service.AgentChat;
+import com.documind.rag.service.EvidenceState;
+import com.documind.rag.service.GroundingService;
+import com.documind.kb.service.FallbackPolicy;
+import com.documind.rag.prompt.RagCitation;
 import com.documind.rag.service.ChatTaskService;
 import com.documind.rag.service.ConversationSummaryDispatcher;
 import com.documind.rag.service.QueryRewriteService;
@@ -33,6 +37,21 @@ import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
 
 class RagIntentRoutingAndFallbackTest {
+    private final KnowledgeBaseCatalog policies = mock(KnowledgeBaseCatalog.class);
+
+    private void allowGeneral(String id) {
+        when(policies.requireReady(id)).thenReturn(new KnowledgeBaseCatalog.Scope(
+                id, "kb", "coll", "emb", true, true, FallbackPolicy.GENERAL_FALLBACK));
+    }
+
+    private static ChatClient.Call response(String... parts) {
+        return new ChatClient.Call() {
+            public void execute(ChatClient.DeltaListener listener) {
+                for (var part : parts) listener.onDelta(part);
+            }
+            public void cancel() {}
+        };
+    }
 
     private record Harness(
             RagChatService service,
@@ -104,7 +123,7 @@ class RagIntentRoutingAndFallbackTest {
         var pipeline = new RetrievalPipeline(retrieval, terms, rewrite, prompts, judge, limits, client, models, properties);
         return new RagChatService(tasks, pipeline, prompts, history, client, models, properties, Runnable::run, Runnable::run,
                 scheduler, attachments, new RagTraceRecorder(traceMapper, new ObjectMapper(), TestIds.create()),
-                summaries, limits, Optional.empty(), Optional.ofNullable(agent));
+                summaries, limits, Optional.empty(), Optional.ofNullable(agent), null, new GroundingService(policies, judge));
     }
 
     private RagChatService withRetrieval(Harness h, KnowledgeBaseCatalog catalog, KnowledgeVectorSearchService search,
@@ -118,6 +137,49 @@ class RagIntentRoutingAndFallbackTest {
                 mock(ConversationSummaryDispatcher.class), null);
     }
 
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
+    void generalAnswersAreIndependentLabeledAndContainOnlyTheCurrentQuestion(boolean agentMode) {
+        var request = new RagChatRequest("什么是快照？", List.of("kb1"), "conv", "question", List.of(), null,
+                agentMode ? RagChatRequest.Mode.AGENT : null);
+        allowGeneral("kb1");
+        try (var h = newHarness(request, "", List.of(new RagHistoryStore.Turn("t1", "private history", "secret [来源1]")))) {
+            var agent = mock(AgentChat.class);
+            var call = mock(AgentChat.Call.class);
+            when(agent.open(any())).thenReturn(call);
+            when(call.execute(any())).thenReturn(new AgentChat.Reply("private draft", List.of(), "snapshot",
+                    "run", List.of("search"), null, List.of(), EvidenceState.NO_EVIDENCE));
+            when(h.rewrite().understand(anyString(), anyList(), eq(false), anyString(), any()))
+                    .thenReturn(new QueryRewriteService.RewriteResult(QueryRewriteService.QueryIntent.KB_SEARCH, List.of("private query")));
+            when(h.retrieval().retrieveRouted(anyList(), any(), anyList(), isNull(), any(), any())).thenReturn(List.of());
+            var models = new AiModelProperties();
+            models.getChat().setDefaultModel("test-model");
+            var service = chat(h.tasks(), h.retrieval(), new RagPromptBuilder(h.properties(), new ObjectMapper()),
+                    h.history(), h.terms(), h.rewrite(), h.client(), models, h.properties(), h.scheduler(),
+                    h.attachments(), h.traceMapper(), mock(JevDecisionClient.class), mock(ConversationSummaryDispatcher.class), agent);
+            service.start("user1", request);
+            verify(h.client(), times(1)).newCall(argThat(c -> c.messages().size() == 2
+                    && c.messages().get(1).content().equals(request.question())
+                    && c.messages().get(0).content().contains("通用知识")
+                    && !c.messages().get(0).content().contains("private")));
+            verify(h.tasks()).complete("user1", "task", "本轮未在知识库中找到相关依据。以下内容基于通用知识。\n\nmodel-reply", List.of());
+        }
+    }
+
+    @Test void aSplitInventedReferenceNeverReachesTheStoredAnswer() {
+        allowGeneral("kb1");
+        var req = new RagChatRequest("概念", List.of("kb1"), "conv", "fake-cite");
+        try (var h = newHarness(req, "", List.of())) {
+            when(h.rewrite().understand(anyString(), anyList(), anyBoolean(), anyString(), any()))
+                    .thenReturn(new QueryRewriteService.RewriteResult(QueryRewriteService.QueryIntent.KB_SEARCH, List.of("概念")));
+            when(h.retrieval().retrieveRouted(anyList(), any(), anyList(), isNull(), any(), any())).thenReturn(List.of());
+            when(h.client().newCall(any())).thenReturn(response("unsafe [来", "源1]"));
+            h.service().start("user1", req);
+            verify(h.client()).newCall(any());
+            verify(h.tasks()).complete("user1", "task", h.properties().getFallbackFixedMessage(), List.of());
+        }
+    }
+
     @Test void agentSkipsBothLocalHistoryAndSummaryDispatches() {
         var request = new RagChatRequest("查手册", List.of("kb"), null, "k", List.of(), null, RagChatRequest.Mode.AGENT);
         try (var h = newHarness(request, "", List.of())) {
@@ -125,12 +187,14 @@ class RagIntentRoutingAndFallbackTest {
             var agent = mock(AgentChat.class);
             var call = mock(AgentChat.Call.class);
             when(agent.open(any())).thenReturn(call);
-            when(call.execute(any())).thenReturn(new AgentChat.Reply("answer", List.of(), "snapshot", "run", List.of(), null));
+            var refs = List.of(new RagCitation(1, "kb", "doc", "chunk", "text", .1, "title", "txt"));
+            when(call.execute(any())).thenReturn(new AgentChat.Reply("answer [来源1]", refs, "snapshot", "run",
+                    List.of(), null, List.of(), EvidenceState.GROUNDED));
             var service = chat(h.tasks(), h.retrieval(), new RagPromptBuilder(h.properties(), new ObjectMapper()),
                     h.history(), h.terms(), h.rewrite(), h.client(), new AiModelProperties(), h.properties(),
                     h.scheduler(), h.attachments(), h.traceMapper(), mock(JevDecisionClient.class), summaries, agent);
             service.start("user1", request);
-            verify(h.tasks()).complete("user1", "task", "answer", List.of());
+            verify(h.tasks()).complete("user1", "task", "answer [来源1]", refs);
             verifyNoInteractions(h.history(), summaries, h.retrieval(), h.rewrite(), h.client());
         }
     }
@@ -158,11 +222,16 @@ class RagIntentRoutingAndFallbackTest {
             var responses = new java.util.ArrayDeque<>(List.of(
                     "{\"decision\":{\"noul\":0.10}}",
                     "{\"candidate_0\":{\"noul\":0.85},\"candidate_1\":{\"noul\":0.98}}",
-                    "{\"decision\":{\"noul\":0.99}}"));
+                    "{\"decision\":{\"noul\":0.99}}",
+                    """
+                    {"supported":{"type":"noul","noul":0.97},"complete":{"type":"noul","noul":0.95},
+                    "citations":{"type":"noul","noul":0.97},"partial":{"type":"noul","noul":0.02}}
+                    """));
+            when(h.client().newCall(any())).thenReturn(response("AOF 日志", " [来源1]"));
             var http = new okhttp3.OkHttpClient.Builder().addInterceptor(chain ->
                     new okhttp3.Response.Builder().request(chain.request()).protocol(okhttp3.Protocol.HTTP_1_1)
                             .code(200).message("OK").body(okhttp3.ResponseBody.create(
-                                    "{\"answers\":" + responses.remove() + "}", okhttp3.MediaType.get("application/json")))
+                                    "{\"model\":\"typesafe/jev-1.13\",\"answers\":" + responses.remove() + "}", okhttp3.MediaType.get("application/json")))
                             .build()).build();
             var limits = new ResourceLimiter(3, 2, 2, 2, 2, 100, false);
             var rdb = new KnowledgeVectorSearchService.Hit("1","doc","kb1","RDB 快照",.1,"Redis","txt");
@@ -179,14 +248,14 @@ class RagIntentRoutingAndFallbackTest {
             withRetrieval(h, catalog, search, embeddings, jev).start("user1", req);
             verify(embeddings).embed(req.question(),"model");
             org.junit.jupiter.api.Assertions.assertTrue(responses.isEmpty());
-            verify(h.tasks()).complete(eq("user1"),eq("task"),eq("model-reply"),
+            verify(h.tasks()).complete(eq("user1"),eq("task"),eq("AOF 日志 [来源1]"),
                     argThat(c -> c.size() == 2 && c.get(0).snippet().contains("AOF")));
         }
     }
 
     @org.junit.jupiter.params.ParameterizedTest
     @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
-    void adaptiveFallbackGeneratesWithoutInventingSources(boolean partial) {
+    void legacyHybridCannotAuthorizeGeneralAnswers(boolean partial) {
         var req = new RagChatRequest("什么是快照？", List.of("kb1"), "conv", "adaptive-fallback");
         try (var h = newHarness(req, "", List.of())) {
             var limits = new ResourceLimiter(2, 2, 2, 2, 2, 100, false);
@@ -203,10 +272,10 @@ class RagIntentRoutingAndFallbackTest {
             h.properties().setGroundingMode(RagChatProperties.GroundingMode.HYBRID_LABELED);
             when(h.tasks().complete(anyString(),anyString(),anyString(),anyList())).thenReturn(true);
             withRetrieval(h, catalog, search, null, jev).start("user1", req);
-            verify(h.client()).newCall(argThat(call -> call.messages().get(0).content()
-                    .contains(partial ? "模型补充" : "通用知识")));
-            verify(h.tasks()).complete(eq("user1"),eq("task"),eq("model-reply"),
-                    argThat(sources -> sources.size() == (partial ? 1 : 0)));
+            verify(h.client(), never()).newCall(argThat(call -> call.messages().get(0).content().contains("通用知识")));
+            verify(h.tasks()).complete(eq("user1"), eq("task"), argThat(text ->
+                    text.equals(h.properties().getFallbackFixedMessage()) || text.equals(GroundingService.UNVERIFIED_MESSAGE)),
+                    eq(List.of()));
         }
     }
 
@@ -294,7 +363,7 @@ class RagIntentRoutingAndFallbackTest {
     }
 
     @Test
-    void emptyRetrievalRespectsFixedAndModelFallbackStrategies() {
+    void strictLibraryRejectsWithoutLettingLegacyModelSettingsOverrideIt() {
         var reqFixed = new RagChatRequest("冷门问题", List.of("kb1"), "conv", "req-fixed");
         try (var h = newHarness(reqFixed, "", List.of())) {
             h.properties().setFallbackFixedMessage("自定义无依据提示");
@@ -315,9 +384,8 @@ class RagIntentRoutingAndFallbackTest {
             when(h.retrieval().retrieveRouted(anyList(), any(), anyList(), isNull(), any(), any())).thenReturn(List.of());
             h.service().start("user1", reqModel);
 
-            verify(h.client()).newCall(argThat((ChatRequest call) ->
-                    call.messages().get(0).content().contains("当前知识库未检索到与用户问题直接相关的证据")));
-            verify(h.tasks()).complete("user1", "task", "model-reply", List.of());
+            verifyNoInteractions(h.client());
+            verify(h.tasks()).complete("user1", "task", h.properties().getFallbackFixedMessage(), List.of());
         }
     }
 }

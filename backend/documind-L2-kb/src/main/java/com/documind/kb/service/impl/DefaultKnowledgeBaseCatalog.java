@@ -6,6 +6,7 @@ import com.documind.kb.dao.entity.KnowledgeDocumentDO;
 import com.documind.kb.dao.mapper.KnowledgeBaseMapper;
 import com.documind.kb.dao.mapper.KnowledgeDocumentMapper;
 import com.documind.kb.service.KnowledgeBaseCatalog;
+import com.documind.kb.service.FallbackPolicy;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import java.util.List;
@@ -47,6 +48,8 @@ public class DefaultKnowledgeBaseCatalog implements KnowledgeBaseCatalog {
     }
 
     private Scope scope(KnowledgeBaseDO kb) {
-        return new Scope(kb.getId(), kb.getName(), kb.getCollectionName(), kb.getEmbeddingModel(),!Boolean.FALSE.equals(kb.getVectorEnabled()),!Boolean.FALSE.equals(kb.getKeywordEnabled()));
+        return new Scope(kb.getId(), kb.getName(), kb.getCollectionName(), kb.getEmbeddingModel(),
+                !Boolean.FALSE.equals(kb.getVectorEnabled()), !Boolean.FALSE.equals(kb.getKeywordEnabled()),
+                FallbackPolicy.parse(kb.getFallbackPolicy()));
     }
 }

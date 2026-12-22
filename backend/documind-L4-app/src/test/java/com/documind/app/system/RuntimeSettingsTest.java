@@ -106,23 +106,23 @@ class RuntimeSettingsTest {
     }
 
     @Test
-    void migratesRetiredRetrievalOverridesWithoutOverridingExplicitGrounding() throws Exception {
+    void retiredGlobalOverridesCannotOptLibrariesIntoGeneralAnswers() throws Exception {
         Files.writeString(dir.resolve("active.json"), """
                 {"revision":"v1","overrides":{"rag.chat.minimalAgentEnabled":false,
                 "rag.chat.minimalAgentMaxSteps":3,"rag.chat.minimalAgentModel":"retired",
                 "rag.chat.agenticMaxFollowUpRounds":2,"rag.chat.adaptiveEnabled":true,
-                "rag.chat.adaptiveAllowKnowledge":false,"rag.chat.groundingMode":"OPEN",
+                "rag.chat.adaptiveAllowKnowledge":true,"rag.chat.groundingMode":"OPEN","rag.chat.fallbackStrategy":"MODEL",
                 "rag.chat.topK":13}}
                 """);
         var env = environment();
         var view = start(env).view();
         var config = Binder.get(env).bindOrCreate("rag.chat", RagChatProperties.class);
         assertThat(config.getTopK()).isEqualTo(13);
-        assertThat(config.getGroundingMode()).isEqualTo(RagChatProperties.GroundingMode.OPEN);
+        assertThat(config.getGroundingMode()).isEqualTo(RagChatProperties.GroundingMode.STRICT);
         assertThat(config.isMinimalAgentEnabled()).isFalse();
         assertThat(config.getMinimalAgentMaxSteps()).isEqualTo(3);
         assertThat(view.items()).anyMatch(item -> item.key().equals("rag.chat.minimalAgentEnabled"));
-        assertThat(view.items()).noneMatch(item -> item.key().matches("rag[.]chat[.](minimalAgentModel|agentic|adaptive).*"));
+        assertThat(view.items()).noneMatch(item -> item.key().matches("rag[.]chat[.](minimalAgentModel|agentic|adaptive|groundingMode|fallbackStrategy).*"));
     }
 
     @Test

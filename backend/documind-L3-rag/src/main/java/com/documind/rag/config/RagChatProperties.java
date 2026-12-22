@@ -69,7 +69,7 @@ public class RagChatProperties {
     /** 最终回答生成温度（对齐 WeKnora 默认 0.7）。 */
     @DecimalMin("0.0") @DecimalMax("2.0") private Double temperature = 0.7;
 
-    /** 知识依据策略：STRICT 严格溯源拒答；HYBRID_LABELED 缺失时用通用知识补全并轻量标注；OPEN 优先知识库、缺失时由 LLM 直接补全作答（对齐 WeKnora）。 */
+    /** Legacy configuration keys are accepted during upgrades. Library policy now controls isolation. */
     @NotNull private GroundingMode groundingMode = GroundingMode.STRICT;
     public enum GroundingMode { STRICT, HYBRID_LABELED, OPEN }
 

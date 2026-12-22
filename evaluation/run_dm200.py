@@ -108,6 +108,7 @@ def verify_runtime_environment() -> Tuple[str, str, Dict[str, Any], Dict[str, An
         f"""
         SET paradedb.planner_warnings=off;
         SELECT json_build_object(
+            'fallback_policy', (SELECT fallback_policy FROM t_knowledge_base WHERE id='{kb_id}' AND deleted=0),
             'doc_count', (SELECT count(*) FROM t_knowledge_document WHERE kb_id='{kb_id}' AND deleted=0 AND status='completed'),
             'chunk_count', (SELECT count(*) FROM t_knowledge_chunk WHERE kb_id='{kb_id}' AND deleted=0 AND published AND enabled=1 AND chunk_type='text'),
             'vector_count', (SELECT count(*) FROM t_knowledge_vector WHERE collection_name='{COLLECTION}')
@@ -115,6 +116,7 @@ def verify_runtime_environment() -> Tuple[str, str, Dict[str, Any], Dict[str, An
         """
     )
     kb_stats = json.loads(counts_raw)
+    require(kb_stats.get("fallback_policy") == "STRICT_ABSTAIN", "DM200 requires STRICT_ABSTAIN on the selected knowledge base")
     require(
         kb_stats["doc_count"] == LOCK["parts"]
         and kb_stats["chunk_count"] == kb_stats["vector_count"]
@@ -131,7 +133,6 @@ def verify_runtime_environment() -> Tuple[str, str, Dict[str, Any], Dict[str, An
     expected = {
         "rag.chat.retrievalDiagnosticsEnabled": True,
         "rag.chat.followUpEnabled": True,
-        "rag.chat.groundingMode": "HYBRID_LABELED",
         "rag.chat.maxOutputTokens": 16384,
         "rag.chat.feedbackKinds.question": False,
         "rag.chat.feedbackKinds.interval": False,
@@ -866,6 +867,7 @@ def main() -> None:
             "doc_count": kb_stats["doc_count"],
             "chunk_count": kb_stats["chunk_count"],
             "vector_count": kb_stats["vector_count"],
+            "fallback_policy": kb_stats["fallback_policy"],
         },
         "execution": {
             "endpoint": f"{BASE_URL}/rag/v3/chat",
@@ -880,7 +882,7 @@ def main() -> None:
             "follow_up_enabled": True,
             "jev_enabled": True,
             "hybrid_retrieval_enabled": True,
-            "grounding_mode": "HYBRID_LABELED",
+            "grounding_mode": "STRICT",
             "retrieval_diagnostics_enabled": True,
             "feedback_write_enabled": False,
             "request_timeout_s": args.request_timeout,

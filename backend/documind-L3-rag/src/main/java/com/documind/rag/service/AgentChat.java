@@ -21,10 +21,10 @@ public interface AgentChat {
     record DecisionTiming(String stage, int step, String verdict, String fallback, long elapsedMs) {}
 
     record Reply(String answer, List<RagCitation> sources, String snapshotId,
-                 String runId, List<String> tools, JevDecision jev, List<DecisionTiming> decisions) {
+                 String runId, List<String> tools, JevDecision jev, List<DecisionTiming> decisions, EvidenceState evidenceState) {
         public Reply(String answer, List<RagCitation> sources, String snapshotId,
                      String runId, List<String> tools, JevDecision jev) {
-            this(answer, sources, snapshotId, runId, tools, jev, List.of());
+            this(answer, sources, snapshotId, runId, tools, jev, List.of(), EvidenceState.UNVERIFIED);
         }
     }
 

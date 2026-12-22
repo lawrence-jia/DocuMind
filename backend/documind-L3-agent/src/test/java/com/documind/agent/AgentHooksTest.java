@@ -2,6 +2,7 @@ package com.documind.agent;
 
 import com.documind.kb.service.KnowledgeVectorSearchService.Hit;
 import com.documind.rag.attachment.ChatAttachmentService;
+import com.documind.rag.service.GroundingService;
 import com.documind.rag.config.RagChatProperties;
 import com.documind.rag.prompt.RagPromptBuilder;
 import com.documind.rag.retrieval.RagEvidence;
@@ -254,33 +255,23 @@ class AgentHooksTest {
         verify(sources).graphSearchHits(task, "Ada Lovelace", 10);
     }
 
-    @Test void openModeAllowsAPlainAnswerWhenAContextWasFoundButCitationWasOmitted() {
-        var openHooks = new AgentHooks(store, evidence, new JevRouter(jev), json,
-                RagChatProperties.GroundingMode.OPEN);
+    @Test void legacyOpenCannotPublishUncitedOrFabricatedClaims() {
+        config.setGroundingMode(RagChatProperties.GroundingMode.OPEN);
         task.selection = Selection.unranked(List.of(hit("a", "latency 200 ms")));
-        openHooks.context(ctx, question());
-        assertEquals("The model answer", openHooks.finish(ctx, "The model answer").getAnswer());
-        assertTrue(task.sources.isEmpty());
-        assertEquals("ACCEPTED", task.finishReason);
+        hooks.context(ctx, question());
+        for (var draft : List.of("The model answer", "The answer [来源99]", "The answer [source 8]")) {
+            assertEquals(GroundingService.UNVERIFIED_MESSAGE, hooks.finish(ctx, draft).getAnswer());
+            assertTrue(task.sources.isEmpty());
+            assertEquals("INVALID_CITATION", task.finishReason);
+        }
     }
 
-    @Test void openModeCleansOutOfRangeCitationsInsteadOfDroppingTheAnswer() {
-        var openHooks = new AgentHooks(store, evidence, new JevRouter(jev), json,
-                RagChatProperties.GroundingMode.OPEN);
-        task.selection = Selection.unranked(List.of(hit("a", "latency 200 ms")));
-        openHooks.context(ctx, question());
-        assertEquals("The answer", openHooks.finish(ctx, "The answer [来源99]").getAnswer());
-        assertTrue(task.sources.isEmpty());
-        assertEquals("ACCEPTED", task.finishReason);
-    }
-
-    @Test void openModeGuidesHonestDisclosureAfterExhaustedEmptySearch() {
-        var openHooks = new AgentHooks(store, evidence, new JevRouter(jev), json,
-                RagChatProperties.GroundingMode.OPEN);
+    @Test void modelIsNeverOfferedGeneralKnowledgeInTheEvidenceStage() {
         task.searchRounds = 2;
-        var result = openHooks.context(ctx, question());
+        var result = hooks.context(ctx, question());
         assertEquals(Action.MODIFY, result.getAction());
         assertTrue(result.getMessages().getItems(0).getContent().contains("明确说明知识库中未找到相关依据"));
+        assertFalse(result.getMessages().getItems(0).getContent().contains("通用知识"));
     }
 
     @Test void partialStateUsesKeywordAndDocumentReadFallbackWithoutRoundLimit() {
@@ -358,7 +349,12 @@ class AgentHooksTest {
         return result;
     }
 
-    @Test void oneDecisionEnablesAnAnswerWithoutConsumingTheFallbackTools() {
+    private void verifyNewDraft() {
+        when(jev.canEvaluateAgent()).thenReturn(true);
+        when(jev.evaluate(anyMap(), anyMap(), anyLong())).thenReturn(answerReview(.97));
+    }
+
+    @Test void intakeDoesNotSubstituteForReviewingTheFinalAnswer() {
         preview(hit("a", "latency 200 ms"));
         var candidate = evidence.preview(task);
         when(jev.select(anyMap(), anyMap(), anyLong()))
@@ -369,6 +365,7 @@ class AgentHooksTest {
         assertTrue(task.queries.isEmpty() && task.tools.isEmpty());
         hooks.context(startCtx, question());
         assertEquals(candidate.id(), task.snapshot);
+        verifyNewDraft();
         assertEquals("200 ms [来源1]", hooks.finish(startCtx, "200 ms [来源1]").getAnswer());
         verify(jev).select(anyMap(), anyMap(), anyLong());
         verify(pipeline).searchFresh(anyList(), anyList(), any(), any(), anyInt(), eq(false), anyList());
@@ -403,7 +400,7 @@ class AgentHooksTest {
         assertTrue(text.contains("999 ms"));
         assertEquals(2, task.selection.hits().size());
         when(pipeline.judgeEvidence(anyString(), any())).thenReturn(RetrievalPipeline.Quality.PARTIAL);
-        assertEquals(config.getFallbackFixedMessage(), hooks.finish(startCtx, "200 ms [来源1]").getAnswer());
+        assertEquals(GroundingService.UNVERIFIED_MESSAGE, hooks.finish(startCtx, "200 ms [来源1]").getAnswer());
     }
 
     @Test void partialPreviewExpandsTheWholeQuestionThenSearchesOnlyTheGap() throws Exception {
@@ -429,14 +426,12 @@ class AgentHooksTest {
         assertEquals(List.of("latency", "target"), task.queries);
     }
 
-    @Test void openModeEncouragesTargetedSearchInsteadOfPrematureRefusalOnPartialEvidence() {
-        var openHooks = new AgentHooks(store, evidence, new JevRouter(jev), json,
-                RagChatProperties.GroundingMode.OPEN);
+    @Test void encouragesTargetedSearchInsteadOfPrematureRefusalOnPartialEvidence() {
         task.selection = Selection.unranked(List.of(hit("a", "latency 200 ms")));
         task.queries.add("latency");
         when(pipeline.judgeEvidence(anyString(), any())).thenReturn(Quality.PARTIAL);
 
-        String content = openHooks.context(ctx, question()).getMessages().getItems(0).getContent();
+        String content = hooks.context(ctx, question()).getMessages().getItems(0).getContent();
 
         assertTrue(content.contains("证据检查发现缺口"));
     }
@@ -491,8 +486,9 @@ class AgentHooksTest {
         when(jev.select(anyMap(), anyMap(), anyLong())).thenReturn(selection("research", .1, .9));
         start();
         hooks.context(startCtx, question());
-        assertEquals("latency [来源1]", hooks.finish(startCtx, "latency [来源1]").getAnswer());
-        assertEquals(1, task.sources.size());
+        assertEquals(GroundingService.UNVERIFIED_MESSAGE, hooks.finish(startCtx, "latency [来源1]").getAnswer());
+        assertEquals("UNVERIFIED", task.evidenceState.name());
+        assertTrue(task.sources.isEmpty());
     }
 
     @Test void optionalFailureKeepsTheShownEvidenceAndAllowsARetry() throws Exception {
@@ -521,6 +517,7 @@ class AgentHooksTest {
         assertEquals(List.of(kept), task.selection.hits());
         assertEquals(List.of("a:chunk:null"), task.shown);
         assertNull(task.assessed);
+        verifyNewDraft();
         assertEquals("125 ms [来源1]", hooks.finish(startCtx, "125 ms [来源1]").getAnswer());
     }
 
@@ -582,7 +579,7 @@ class AgentHooksTest {
         var builtin = start.getToolsList().stream().filter(t -> t.getName().equals("propose_memory")).findFirst().orElseThrow();
         assertTrue(builtin.getSchemaJson().isEmpty());
         assertEquals(Action.CONTINUE, hooks.context(ctx, question()).getAction());
-        assertEquals(config.getFallbackFixedMessage(), hooks.finish(ctx, "guess [来源1]").getAnswer());
+        assertEquals(GroundingService.UNVERIFIED_MESSAGE, hooks.finish(ctx, "guess [来源1]").getAnswer());
     }
 
     @Test void aFollowUpWithoutEvidenceRequestsFreshLookupWithoutCopyingHistory() {
@@ -601,6 +598,7 @@ class AgentHooksTest {
         assertTrue(current.startsWith("latency") && current.contains("来源1"));
         assertFalse(current.contains("200 ms"));
         assertEquals(Action.MODIFY, hooks.context(ctx, history).getAction());
+        verifyNewDraft();
         assertEquals("210 ms [来源1]", hooks.finish(startCtx, "210 ms [来源1]").getAnswer());
     }
 
@@ -629,9 +627,10 @@ class AgentHooksTest {
     @Test void englishLabelsKeepTheirExplicitIndexAndStillPassTheSameValidation() {
         task.selection = Selection.unranked(List.of(hit("a", "latency 200 ms")));
         hooks.context(ctx, question());
+        verifyNewDraft();
         assertEquals("200 ms [来源1]", hooks.finish(ctx, "200 ms [Source 1]").getAnswer());
-        assertEquals(config.getFallbackFixedMessage(), hooks.finish(ctx, "200 ms [来源1] [source 2]").getAnswer());
-        assertEquals(config.getFallbackFixedMessage(), hooks.finish(ctx, "200 ms").getAnswer());
+        assertEquals(GroundingService.UNVERIFIED_MESSAGE, hooks.finish(ctx, "200 ms [来源1] [source 2]").getAnswer());
+        assertEquals(GroundingService.UNVERIFIED_MESSAGE, hooks.finish(ctx, "200 ms").getAnswer());
     }
 
     @Test void onlyThePresentedSnapshotCanBeCited() {
@@ -644,32 +643,68 @@ class AgentHooksTest {
         for (var answer : List.of("[来源1]", "200", "200 [来源0]", "200 [来源1][来源2]", "200 [来源1]【来源72】"))
             assertTrue(AgentHooks.citationCount(answer, snapshot) <= 0, answer);
         task.selection = Selection.unranked(List.of(hit("b", "new evidence")));
-        assertEquals(config.getFallbackFixedMessage(), hooks.finish(ctx, "stale [来源1]").getAnswer());
+        assertEquals(GroundingService.UNVERIFIED_MESSAGE, hooks.finish(ctx, "stale [来源1]").getAnswer());
         assertTrue(task.sources.isEmpty());
     }
 
-    @Test void openAllowsGeneralKnowledgeButNeverForwardsInvalidOrExpiredCitations() {
-        var openHooks = new AgentHooks(store, evidence, new JevRouter(jev), json, RagChatProperties.GroundingMode.OPEN);
-        evidence.present(task);
-        assertEquals("General knowledge", openHooks.finish(ctx, "General knowledge").getAnswer());
-        assertTrue(task.sources.isEmpty());
-        assertEquals(config.getFallbackFixedMessage(), openHooks.finish(ctx, " ").getAnswer());
-        for (var invalid : List.of("answer [来源1]", "answer [来源X]", "answer [Source ?]", "answer 【来源0】"))
-            assertEquals("answer", openHooks.finish(ctx, invalid).getAnswer());
-        task.selection = Selection.unranked(List.of(hit("a", "200 ms")));
-        evidence.present(task);
-        assertEquals("200 ms [来源1]", openHooks.finish(ctx, "200 ms [source 1]").getAnswer());
-        assertEquals(1, task.sources.size());
-        task.selection = Selection.unranked(List.of());
-        assertEquals(config.getFallbackFixedMessage(), openHooks.finish(ctx, "200 ms [来源1]").getAnswer());
-    }
-
-    @Test void zeroCitationIsAllowedOnlyWhenTheCurrentSnapshotHasNoEvidence() {
+    @Test void onlyTwoSuccessfulEmptyLookupsCanAuthorizeAnIsolatedFallback() throws Exception {
+        when(pipeline.searchFresh(anyList(), anyList(), any(), any(), anyInt(), anyBoolean(), anyList()))
+                .thenReturn(Optional.of(List.of()));
+        start();
+        hooks.context(startCtx, question());
+        assertEquals("EMPTY", task.jev.route());
+        var reply = hooks.afterLlm(startCtx.toBuilder().setRemainingMs(48000).build(),
+                ModelResult.newBuilder().setContent("Invented answer").build());
+        var call = reply.getModel().getToolCalls(0);
+        assertEquals("semantic", json.readTree(call.getArgumentsJson()).path("mode").asText());
+        hooks.tool("search").execute(startCtx, call);
         hooks.context(ctx, question());
-        assertEquals("没有可用资料", hooks.finish(ctx, "没有可用资料").getAnswer());
+        assertEquals(config.getFallbackFixedMessage(), hooks.finish(ctx, "invented answer").getAnswer());
+        assertEquals("NO_EVIDENCE", task.evidenceState.name());
+        assertTrue(task.sources.isEmpty());
+        assertEquals(0, task.jevCallsUsed);
+        task.retrievalFailed = true;
+        hooks.finish(ctx, "No evidence");
+        assertEquals("UNVERIFIED", task.evidenceState.name());
+    }
+
+    @Test void aQualifiedPartialAnswerUsesOneReviewAndNeverAuthorizesFallback() {
+        task.selection = Selection.unranked(List.of(hit("a", "latency target 200 ms")));
+        task.searchRounds = 3;
+        task.searchSteered = true;
+        hooks.context(ctx, question());
+        var scores = json.createObjectNode();
+        for (String key : JevRouter.answerReviewQuestions().keySet()) {
+            double p = switch (key) {
+                case "qualified_partial", "missing_evidence", "kb_has_answer", "evidence_supports" -> .96;
+                default -> .05;
+            };
+            scores.putObject(key).put("type", "noul").put("noul", p);
+        }
+        when(jev.canEvaluateAgent()).thenReturn(true);
+        when(jev.evaluate(anyMap(), anyMap(), anyLong())).thenReturn(scores);
+        String draft = "延迟目标为 200 ms [来源1]。无法确认负责人。";
+        assertEquals(Action.CONTINUE, hooks.afterLlm(ctx, ModelResult.newBuilder().setContent(draft).build()).getAction());
+        assertEquals(draft, hooks.finish(ctx, draft).getAnswer());
+        assertEquals("PARTIAL", task.evidenceState.name());
+        assertEquals(1, task.sources.size());
+        verify(jev).evaluate(anyMap(), anyMap(), anyLong());
+    }
+
+    @Test void noModelDraftCanBePublishedWithAnEmptySnapshot() {
+        hooks.context(ctx, question());
+        assertEquals(GroundingService.UNVERIFIED_MESSAGE, hooks.finish(ctx, "General knowledge").getAnswer());
+        assertEquals("UNVERIFIED", task.evidenceState.name());
+        assertEquals(GroundingService.UNVERIFIED_MESSAGE, hooks.finish(ctx, " ").getAnswer());
+        assertEquals(GroundingService.UNVERIFIED_MESSAGE, hooks.finish(ctx, "Guess [来源1]").getAnswer());
+    }
+
+    @Test void zeroCitationDoesNotPublishTheRawDraftEvenForAnEmptySnapshot() {
+        hooks.context(ctx, question());
+        assertEquals(GroundingService.UNVERIFIED_MESSAGE, hooks.finish(ctx, "没有可用资料").getAnswer());
         task.selection = Selection.unranked(List.of(hit("a", "latency 200 ms")));
         evidence.present(task);
-        assertEquals(config.getFallbackFixedMessage(), hooks.finish(ctx, "没有可用资料").getAnswer());
+        assertEquals(GroundingService.UNVERIFIED_MESSAGE, hooks.finish(ctx, "没有可用资料").getAnswer());
     }
 
     @Test void finalAnswerReviewRejectsUnsupportedClaimsWhenJevIsAvailable() {
@@ -679,7 +714,7 @@ class AgentHooksTest {
         when(jev.canRouteAgent()).thenReturn(true);
         when(jev.select(anyMap(), anyMap(), anyLong())).thenReturn(answerReview(.95), answerReview(.4));
         assertEquals("200 ms [来源1]", hooks.finish(ctx, "200 ms [来源1]").getAnswer());
-        assertEquals(config.getFallbackFixedMessage(), hooks.finish(ctx, "201 ms [来源1]").getAnswer());
+        assertEquals(GroundingService.UNVERIFIED_MESSAGE, hooks.finish(ctx, "201 ms [来源1]").getAnswer());
     }
 
     @Test void deletedSourcesAreRejectedAtFinalization() throws Exception {
@@ -690,7 +725,7 @@ class AgentHooksTest {
         var after = hooks.afterLlm(ctx, ModelResult.newBuilder().setContent("old [来源1]").build());
         assertEquals(com.keel.client.KeelHooks.proceed().getAction(), after.getAction());
         var result = hooks.finish(ctx, "stale [来源1]");
-        assertEquals(config.getFallbackFixedMessage(), result.getAnswer());
+        assertEquals(GroundingService.UNVERIFIED_MESSAGE, result.getAnswer());
         assertTrue(task.sources.isEmpty());
         assertTrue(task.selection.hits().isEmpty());
     }
@@ -924,7 +959,7 @@ class AgentHooksTest {
         assertEquals(answer, hooks.finish(ctx,answer).getAnswer());
         verify(jev,times(3)).evaluate(anyMap(),anyMap(),anyLong());
         when(jev.evaluate(anyMap(),anyMap(),anyLong())).thenReturn(answerReview(.05));
-        assertEquals(config.getFallbackFixedMessage(), hooks.finish(ctx,"300 ms [来源2]").getAnswer());
+        assertEquals(GroundingService.UNVERIFIED_MESSAGE, hooks.finish(ctx,"300 ms [来源2]").getAnswer());
     }
 
     @Test void timeoutsAndLowBudgetPreserveRealToolsWithoutRepeatingCheck() throws Exception {

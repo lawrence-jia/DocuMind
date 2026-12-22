@@ -11,6 +11,7 @@ public class KnowledgeBaseCreateDTO {
     private Boolean vectorEnabled;
     private Boolean keywordEnabled;
     private String enrichmentConfig;
+    private String fallbackPolicy;
 
     /**
      * 嵌入模型，如 qwen3-embedding:8b-fp16

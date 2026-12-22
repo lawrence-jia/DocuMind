@@ -15,6 +15,7 @@ import java.util.Arrays;
 import java.util.Collection;
 import java.util.List;
 
+import org.jooq.Check;
 import org.jooq.Condition;
 import org.jooq.Field;
 import org.jooq.ForeignKey;
@@ -35,6 +36,7 @@ import org.jooq.TableField;
 import org.jooq.TableOptions;
 import org.jooq.UniqueKey;
 import org.jooq.impl.DSL;
+import org.jooq.impl.Internal;
 import org.jooq.impl.SQLDataType;
 import org.jooq.impl.TableImpl;
 
@@ -141,6 +143,11 @@ public class TKnowledgeBase extends TableImpl<TKnowledgeBaseRecord> {
      */
     public final TableField<TKnowledgeBaseRecord, JSONB> ENRICHMENT_CONFIG = createField(DSL.name("enrichment_config"), SQLDataType.JSONB, this, "");
 
+    /**
+     * The column <code>public.t_knowledge_base.fallback_policy</code>.
+     */
+    public final TableField<TKnowledgeBaseRecord, String> FALLBACK_POLICY = createField(DSL.name("fallback_policy"), SQLDataType.VARCHAR(24).nullable(false).defaultValue(DSL.field(DSL.raw("'STRICT_ABSTAIN'::character varying"), SQLDataType.VARCHAR)), this, "");
+
     private TKnowledgeBase(Name alias, Table<TKnowledgeBaseRecord> aliased) {
         this(alias, aliased, (Field<?>[]) null, null);
     }
@@ -234,6 +241,13 @@ public class TKnowledgeBase extends TableImpl<TKnowledgeBaseRecord> {
             _tKnowledgeDataSource = new TKnowledgeDataSourcePath(this, null, Keys.T_KNOWLEDGE_DATA_SOURCE__T_KNOWLEDGE_DATA_SOURCE_KB_ID_FKEY.getInverseKey());
 
         return _tKnowledgeDataSource;
+    }
+
+    @Override
+    public List<Check<TKnowledgeBaseRecord>> getChecks() {
+        return Arrays.asList(
+            Internal.createCheck(this, DSL.name("t_knowledge_base_fallback_policy_check"), "(((fallback_policy)::text = ANY ((ARRAY['STRICT_ABSTAIN'::character varying, 'GENERAL_FALLBACK'::character varying])::text[])))", true)
+        );
     }
 
     @Override

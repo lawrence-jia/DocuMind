@@ -59,7 +59,7 @@ JEV 会将相关查询、对话上下文或候选片段发给判定服务。批�
 - 有多个候选时，优先使用 JEV 判断证据必要性。JEV 不可用或没有返回排序时，使用 BGE 重排，再失败时保留 RRF 顺序。BGE 请求设置 `return_documents=true`，`top_n` 为当前批次的候选数。系统按返回的索引和分数排序，引用正文取自本地分块。
 - `rag.chat.jev-quick-answer-enabled=true` 时，简单且证据充分的快速问答会走 JEV choice 选择路径。`RAG_CHAT_JEV_QUICK_ANSWER_SIMPLE_ONLY=false` 才允许复杂问题尝试该路径，生产环境建议保持默认值。
 
-本地配置启用检索诊断和动态补查，使用 `HYBRID_LABELED`，允许标明来源的模型补充。问答并发上限为每个 JVM 8 个任务。双实例验证脚本单独限制为每个 JVM 4 个。
+本地配置启用检索诊断和动态补查。Flyway V26 将所有已有知识库默认设为 `STRICT_ABSTAIN`。管理员可在知识库编辑页单独开启[通用知识兜底](../docs/02-architecture/11-evidence-policy.md)。生成式知识库问答需要可用的 JEV 核验服务。问答并发上限为每个 JVM 8 个任务。双实例验证脚本单独限制为每个 JVM 4 个。
 
 ## 文档解析
 

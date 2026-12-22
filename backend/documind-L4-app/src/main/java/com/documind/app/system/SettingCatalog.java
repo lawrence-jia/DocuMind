@@ -160,8 +160,8 @@ final class SettingCatalog {
                 "followUpTopK=追问召回条数 mmrEnabled=启用MMR mmrLambda=MMR相关性权重 dppDiversityEnabled=启用DPP多样性");
         section = "回答与记忆";
         group("生成与兜底", "rag.chat", p,
-                "temperature=生成温度 groundingMode=知识依据策略 maxOutputTokens=输出Token上限 maxInputBytes=输入字节上限 " +
-                "maxAnswerChars=回答字符上限 fallbackStrategy=兜底策略 fallbackFixedMessage=固定兜底文案");
+                "temperature=生成温度 maxOutputTokens=输出Token上限 maxInputBytes=输入字节上限 " +
+                "maxAnswerChars=回答字符上限 fallbackFixedMessage=固定兜底文案");
         group("上下文与历史", "rag.chat", p,
                 "historyKeepTurns=保留历史轮数 maxHistoryChars=历史字符上限 summaryEnabled=会话摘要 summaryStartTurns=摘要起始轮数 " +
                 "maxSummaryChars=摘要字符上限 maxContextChars=上下文字符上限 evidenceTokens=证据Token预算 " +
@@ -264,8 +264,6 @@ final class SettingCatalog {
                     ids.add(0, "");
                     yield ids;
                 }
-                case "fallbackStrategy" -> List.of("FIXED", "MODEL");
-                case "groundingMode" -> List.of("STRICT", "HYBRID_LABELED", "OPEN");
                 default -> List.of();
             };
             String kind = item.length == 3 ? "readonly" : "apiKey".equals(name) ? "secret"

@@ -142,6 +142,7 @@ record AgentEvidence(RagRetrievalService retrieval, RetrievalPipeline pipeline,
             Thread.currentThread().interrupt();
             throw new CancellationException("批量检索被中断");
         } catch (RejectedExecutionException busy) {
+            task.retrievalFailed = true;
             return notAdmitted("批量检索繁忙，请优先利用已有证据或仅查一个关键缺口。");
         }
         if (cancelled(task).getAsBoolean()) throw new CancellationException("批量检索已取消");
@@ -154,12 +155,14 @@ record AgentEvidence(RagRetrievalService retrieval, RetrievalPipeline pipeline,
             var future = results.get(i);
             QueryFetch fetched;
             try {
+                if (future.isCancelled()) task.retrievalFailed = true;
                 fetched = future.isCancelled() ? QueryFetch.error("检索超时") : future.get();
             } catch (InterruptedException interrupted) {
                 Thread.currentThread().interrupt();
                 throw new CancellationException("批量检索被中断");
             } catch (ExecutionException ex) {
                 if (ex.getCause() instanceof CancellationException c) throw c;
+                task.retrievalFailed = true;
                 fetched = QueryFetch.error("检索暂不可用");
             }
             fetchedList.add(fetched);
@@ -299,7 +302,10 @@ record AgentEvidence(RagRetrievalService retrieval, RetrievalPipeline pipeline,
     private List<Vector> freshVectors(AgentTask task, List<String> queries, int limit, boolean semanticOnly) {
         var fresh = pipeline.searchFresh(task.turn.kbIds(), queries, task.asOf, cancelled(task), limit, semanticOnly,
                 task.selection.hits());
-        return fresh != null && fresh.isPresent() ? fresh.get() : null;
+        if (fresh != null && fresh.isPresent()) return fresh.get();
+        // Batch workers only set this flag. It is never cleared during a turn.
+        task.retrievalFailed = true;
+        return null;
     }
 
     String lookup(AgentTask task, List<String> queries) {

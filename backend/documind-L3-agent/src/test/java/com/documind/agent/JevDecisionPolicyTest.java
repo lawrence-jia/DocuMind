@@ -61,6 +61,21 @@ class JevDecisionPolicyTest {
     }
 
     @Test
+    void aPartialAnswerMustBeExplicitlyQualifiedAndSupportedEvenAfterTheLastRepair() {
+        var scores = reviewPayload(.2, .96, .94, .02, .86);
+        scores.putObject("qualified_partial").put("type", "noul").put("noul", .95);
+        var partial = decideAnswerReview(false, true, List.of(), scores, 3, false, true);
+        assertEquals(VerifyVerdict.PERMIT, partial.verdict());
+        assertEquals(List.of("qualified_partial"), partial.failedChecks());
+        assertEquals(VerifyVerdict.NEEDS_RESEARCH, decideAnswerReview(false, true, List.of(), scores, 1, true, true).verdict());
+        scores.withObject("/bad_citation").put("noul", .47);
+        assertEquals(VerifyVerdict.INVALID, decideAnswerReview(false, true, List.of(), scores, 3, false, false).verdict());
+        scores.withObject("/bad_citation").put("noul", .01);
+        scores.withObject("/evidence_supports").put("noul", .6);
+        assertEquals(VerifyVerdict.NEEDS_REPAIR, decideAnswerReview(false, true, List.of(), scores, 3, false, true).verdict());
+    }
+
+    @Test
     void aLookupNeedsAValidatedSubquestionAndAMatchingRoute() {
         String query = "How long is the refund window and how do I file a request?";
         var scores = intakePayload(ACTION_SEARCH_MORE, .95, .01, .96, .02, .01, .15, .2, .95, .1);
@@ -97,7 +112,7 @@ class JevDecisionPolicyTest {
         assertEquals(FallbackReason.MISREAD, verdict.fallback());
         var withoutAnswerCheck = scores.deepCopy();
         withoutAnswerCheck.remove("kb_has_answer");
-        assertEquals(VerifyVerdict.PERMIT,
+        assertEquals(VerifyVerdict.NEEDS_REPAIR,
                 decideAnswerReview(false, true, List.of(), withoutAnswerCheck, 1, true, true).verdict());
         scores.withObject("/missing_evidence").put("noul", .61);
         assertEquals(VerifyVerdict.NEEDS_REPAIR,
@@ -107,7 +122,7 @@ class JevDecisionPolicyTest {
                 decideAnswerReview(false, true, List.of(), scores, 1, true, true).verdict());
         scores.withObject("/missing_evidence").put("noul", .1);
         scores.withObject("/kb_has_answer").put("noul", .39);
-        assertEquals(VerifyVerdict.PERMIT, decideAnswerReview(false, true, List.of(), scores, 1, true, true).verdict());
+        assertEquals(VerifyVerdict.NEEDS_REPAIR, decideAnswerReview(false, true, List.of(), scores, 1, true, true).verdict());
         scores.withObject("/kb_has_answer").put("noul", .99);
         signal.put("noul", .70);
         assertEquals(VerifyVerdict.PERMIT, decideAnswerReview(false, true, List.of(), scores, 1, true, true).verdict());

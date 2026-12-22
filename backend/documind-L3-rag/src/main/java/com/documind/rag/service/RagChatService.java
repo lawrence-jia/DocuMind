@@ -51,6 +51,7 @@ public class RagChatService {
     private final RagTraceRecorder traceRecorder;
     private final ConversationSummaryDispatcher summaryDispatcher;
     private final JevQuickAnswerService quickAnswers;
+    private final GroundingService grounding;
 
     /** Spring entry point. Both the optional Keel Agent and JEV quick-answer path are injected here. */
     @Autowired
@@ -62,40 +63,7 @@ public class RagChatService {
                           ChatAttachmentService attachments, RagTraceRecorder traceRecorder,
                           ConversationSummaryDispatcher summaryDispatcher, ResourceLimiter limits,
                           Optional<ChatTaskCluster> cluster, Optional<AgentChat> agent,
-                          JevQuickAnswerService quickAnswers) {
-        this(tasks, pipeline, prompts, history, client, models, properties, executor, sseExecutor, deadlines,
-                attachments, traceRecorder, summaryDispatcher, limits, cluster, agent, quickAnswers, true);
-    }
-
-    /** Compatibility constructor for tests wiring an optional Agent without JevQuickAnswerService. */
-    public RagChatService(ChatTaskService tasks, RetrievalPipeline pipeline, RagPromptBuilder prompts,
-                          RagHistoryStore history, ChatClient client, AiModelProperties models, RagChatProperties properties,
-                          Executor executor, Executor sseExecutor, ScheduledExecutorService deadlines,
-                          ChatAttachmentService attachments, RagTraceRecorder traceRecorder,
-                          ConversationSummaryDispatcher summaryDispatcher, ResourceLimiter limits,
-                          Optional<ChatTaskCluster> cluster, Optional<AgentChat> agent) {
-        this(tasks, pipeline, prompts, history, client, models, properties, executor, sseExecutor, deadlines,
-                attachments, traceRecorder, summaryDispatcher, limits, cluster, agent, null, false);
-    }
-
-    /** Compatibility constructor for focused tests without Agent or JEV quick-answer path. */
-    public RagChatService(ChatTaskService tasks, RetrievalPipeline pipeline, RagPromptBuilder prompts,
-                          RagHistoryStore history, ChatClient client, AiModelProperties models, RagChatProperties properties,
-                          Executor executor, Executor sseExecutor, ScheduledExecutorService deadlines,
-                          ChatAttachmentService attachments, RagTraceRecorder traceRecorder,
-                          ConversationSummaryDispatcher summaryDispatcher, ResourceLimiter limits,
-                          Optional<ChatTaskCluster> cluster) {
-        this(tasks, pipeline, prompts, history, client, models, properties, executor, sseExecutor, deadlines,
-                attachments, traceRecorder, summaryDispatcher, limits, cluster, Optional.empty(), null, false);
-    }
-
-    private RagChatService(ChatTaskService tasks, RetrievalPipeline pipeline, RagPromptBuilder prompts,
-                           RagHistoryStore history, ChatClient client, AiModelProperties models, RagChatProperties properties,
-                           Executor executor, Executor sseExecutor, ScheduledExecutorService deadlines,
-                           ChatAttachmentService attachments, RagTraceRecorder traceRecorder,
-                           ConversationSummaryDispatcher summaryDispatcher, ResourceLimiter limits,
-                           Optional<ChatTaskCluster> cluster, Optional<AgentChat> agent,
-                           JevQuickAnswerService quickAnswers, boolean springManaged) {
+                          JevQuickAnswerService quickAnswers, GroundingService grounding) {
         this.agent = agent.orElse(null);
         this.cluster = cluster.orElse(null);
         this.tasks = tasks;
@@ -106,6 +74,7 @@ public class RagChatService {
         this.traceRecorder = traceRecorder;
         this.summaryDispatcher = summaryDispatcher;
         this.quickAnswers = quickAnswers;
+        this.grounding = grounding;
         this.history = history;
         this.client = client;
         this.models = models;
@@ -114,6 +83,28 @@ public class RagChatService {
         this.sseExecutor = sseExecutor == null ? Runnable::run : sseExecutor;
         this.deadlines = deadlines;
         slots = new Semaphore(properties.getMaxConcurrentTasks() + properties.getMaxQueuedTasks());
+    }
+
+    /** Compatibility constructor for tests wiring an optional Agent without JevQuickAnswerService. */
+    public RagChatService(ChatTaskService tasks, RetrievalPipeline pipeline, RagPromptBuilder prompts,
+                          RagHistoryStore history, ChatClient client, AiModelProperties models, RagChatProperties properties,
+                          Executor executor, Executor sseExecutor, ScheduledExecutorService deadlines,
+                          ChatAttachmentService attachments, RagTraceRecorder traceRecorder,
+                          ConversationSummaryDispatcher summaryDispatcher, ResourceLimiter limits,
+                          Optional<ChatTaskCluster> cluster, Optional<AgentChat> agent) {
+        this(tasks, pipeline, prompts, history, client, models, properties, executor, sseExecutor, deadlines,
+                attachments, traceRecorder, summaryDispatcher, limits, cluster, agent, null, null);
+    }
+
+    /** Compatibility constructor for focused tests without Agent or JEV quick-answer path. */
+    public RagChatService(ChatTaskService tasks, RetrievalPipeline pipeline, RagPromptBuilder prompts,
+                          RagHistoryStore history, ChatClient client, AiModelProperties models, RagChatProperties properties,
+                          Executor executor, Executor sseExecutor, ScheduledExecutorService deadlines,
+                          ChatAttachmentService attachments, RagTraceRecorder traceRecorder,
+                          ConversationSummaryDispatcher summaryDispatcher, ResourceLimiter limits,
+                          Optional<ChatTaskCluster> cluster) {
+        this(tasks, pipeline, prompts, history, client, models, properties, executor, sseExecutor, deadlines,
+                attachments, traceRecorder, summaryDispatcher, limits, cluster, Optional.empty(), null, null);
     }
 
     public boolean agentEnabled() { return agent != null; }
@@ -649,29 +640,17 @@ public class RagChatService {
                 trace.completeStage(Map.of("evidenceCount", result.snapshot().passages().size(), "evidenceStatus", result.quality().name(),
                         "followUp", result.followUp(), "stages", diagnostic.stages(), "positions", diagnostic.positions(),
                         "rounds", diagnostic.rounds(), "stopReason", diagnostic.stopReason()));
-                if (!pipeline.usable(result)) {
+                if (result.snapshot().passages().isEmpty()) {
                     if (attachmentContext.present()) {
                         answerAttachments(attachmentContext, summary, historyMessages);
                         return;
                     }
-                    var groundingMode = properties.getGroundingMode();
-                    if (groundingMode == RagChatProperties.GroundingMode.OPEN) {
-                        answerDirect("你是知识库问答助手。当前知识库未检索到相关资料，请直接运用你自身的知识清晰、准确地回答问题，使用与提问相同的语言作答，不得编造知识库来源编号。",
-                                summary, historyMessages);
-                        return;
-                    }
-                    if (groundingMode == RagChatProperties.GroundingMode.HYBRID_LABELED) {
-                        answerDirect("你是知识库问答助手。当前知识库未检索到直接原文，请先用一句话简短说明“知识库未命中相关原文，以下基于通用知识回答”，然后直接运用你自身的知识清晰、准确地回答问题，使用与提问相同的语言作答，不得编造知识库来源编号。",
-                                summary, historyMessages);
-                        return;
-                    }
-                    if (properties.getFallbackStrategy() == RagChatProperties.FallbackStrategy.MODEL) {
-                        answerDirect("你是 DocuMind 知识库问答助手。当前知识库未检索到与用户问题直接相关的证据。请明确告知用户知识库中暂无相关资料，严禁编造知识库内容或来源编号，并可简要给出补充资料或调整提问方向的建议。",
-                                summary, historyMessages);
-                        return;
-                    }
-                    delta(properties.getFallbackFixedMessage());
-                    succeed();
+                    finishWithoutEvidence(GroundingService.emptyResult(result, diagnostic), false);
+                    return;
+                }
+                if ("SOURCE_CHANGED".equals(diagnostic.stopReason()) || "JEV_UNAVAILABLE".equals(diagnostic.stopReason())
+                        || "RECALL_UNAVAILABLE".equals(diagnostic.stopReason())) {
+                    finishWithoutEvidence(EvidenceState.UNVERIFIED, attachmentContext.present());
                     return;
                 }
 
@@ -679,7 +658,6 @@ public class RagChatService {
                 trace.startStage("PROMPT", "上下文构建", "RagPromptBuilder",
                         "build", Map.of("evidenceCount", result.snapshot().passages().size()));
                 var prepared = prompts.build(plan.question(), result.snapshot(), summary, historyMessages, attachmentContext.text());
-                sources = prepared.citations();
                 Map<String, Object> promptExtra = new LinkedHashMap<>();
                 promptExtra.put("citationCount", prepared.citations().size());
                 if (properties.isRetrievalDiagnosticsEnabled()) {
@@ -700,22 +678,47 @@ public class RagChatService {
                         trace.completeStage(Map.of("selected", direct.selected(), "confidence", direct.confidence(),
                                 "citationIndex", direct.citation() == null ? 0 : direct.citation().index()));
                     }
-                    if (direct.selected()) {
+                    if (direct.selected() && GroundingService.citationCount(direct.text(), prepared.citations().size()) == 1) {
+                        if (!pipeline.sourcesCurrent(request.kbIds(), result.snapshot(), control)) {
+                            finishWithoutEvidence(EvidenceState.UNVERIFIED, attachmentContext.present());
+                            return;
+                        }
                         phase = "model";
                         progress("answer");
+                        sources = prepared.citations();
                         delta(direct.text());
                         succeed();
                         return;
                     }
                 }
 
-                // 【业务节点 6: 大模型流式推断与 SSE 实时输出】
-                // 调用 ChatClient 流式获取模型 Token 并通过 SseEmitter 实时推送前端打字机效果
+                if (grounding == null || !grounding.canReview()) {
+                    finishWithoutEvidence(EvidenceState.UNVERIFIED, attachmentContext.present());
+                    return;
+                }
+                // Keep model output private until the entire answer, including its last citation, is checked.
                 phase = "model";
                 progress("answer");
                 String modelId = attachmentContext.imageRefs().isEmpty()
                         ? models.getChat().getDefaultModel() : attachments.visionModel();
-                streamAnswer(modelId, attachments.withImages(prepared.messages(), attachmentContext), "retrieval");
+                String candidate = GroundingService.normalize(bufferedAnswer(modelId,
+                        attachments.withImages(prepared.messages(), attachmentContext), "retrieval"));
+                control.check();
+                trace.completeStage(Map.of("pendingReview", true));
+                trace.startStage("GROUNDING", "核验回答与引用", "GroundingService", "review", Map.of());
+                var status = grounding.review(plan.question(), candidate,
+                        result.snapshot(), attachmentContext.text(), deadlineMillis - System.currentTimeMillis() - 500);
+                control.check();
+                if (status.supported() && !pipeline.sourcesCurrent(request.kbIds(), result.snapshot(), control))
+                    status = EvidenceState.UNVERIFIED;
+                trace.completeStage(Map.of("evidenceState", status.name()));
+                if (status.supported()) {
+                    sources = prepared.citations();
+                    delta(candidate);
+                    succeed();
+                } else {
+                    finishWithoutEvidence(EvidenceState.UNVERIFIED, attachmentContext.present());
+                }
             } catch (RuntimeException failure) {
                 var ending = requested.get();
                 if (ending == null) {
@@ -744,7 +747,13 @@ public class RagChatService {
             }
             var reply = call.execute(this::progress);
             if (ended.get() || requested.get() != null) return;
-            sources = reply.sources();
+            var state = reply.evidenceState() == null ? EvidenceState.UNVERIFIED : reply.evidenceState();
+            int citations = GroundingService.citationCount(reply.answer(), reply.sources().size());
+            if ((state.supported() && (citations < 0 || (citations == 0 && !context.present())))
+                    || (state == EvidenceState.NO_EVIDENCE && !reply.sources().isEmpty())) {
+                state = EvidenceState.UNVERIFIED;
+            }
+            sources = state.supported() ? reply.sources() : List.of();
             var detail = new LinkedHashMap<String, Object>();
             detail.put("runs", List.of(reply.runId()));
             detail.put("tools", reply.tools());
@@ -752,11 +761,54 @@ public class RagChatService {
             if (!reply.decisions().isEmpty()) detail.put("jevDecisions", reply.decisions());
             detail.put("snapshotId", reply.snapshotId());
             detail.put("citationCount", sources.size());
+            detail.put("evidenceState", state.name());
             if (properties.isRetrievalDiagnosticsEnabled()) detail.put("sent", sources);
             trace.completeStage(detail);
             progress("answer");
+            if (!state.supported()) {
+                finishWithoutEvidence(state, context.present());
+                return;
+            }
             delta(reply.answer());
             succeed();
+        }
+
+        private void finishWithoutEvidence(EvidenceState state, boolean hasAttachments) {
+            sources = List.of();
+            progress("answer");
+            String refusal = state == EvidenceState.NO_EVIDENCE
+                    ? properties.getFallbackFixedMessage() : GroundingService.UNVERIFIED_MESSAGE;
+            boolean allow = !ended.get() && requested.get() == null && System.currentTimeMillis() < deadlineMillis
+                    && grounding != null && grounding.allowsGeneral(request.kbIds(), state, hasAttachments);
+            trace.startStage("GROUNDING", "回答依据与兜底策略", "GroundingService", "allowsGeneral",
+                    Map.of("evidenceState", state.name()));
+            trace.completeStage(Map.of("fallbackAllowed", allow));
+            if (!allow) {
+                delta(refusal);
+                succeed();
+                return;
+            }
+            // Never pass history, summary, rewritten queries, documents, attachments, tools or a Keel session.
+            var messages = prompts.systemMessages(request.question(), GroundingService.GENERAL_RULES, null, List.of());
+            String body = bufferedAnswer(models.getChat().getDefaultModel(), messages, "general-fallback");
+            if (ended.get() || requested.get() != null) return;
+            String labeled = grounding.allowsGeneral(request.kbIds(), state, hasAttachments)
+                    ? GroundingService.labelGeneral(body, refusal) : refusal;
+            trace.completeStage(Map.of("generalAnswer", !labeled.equals(refusal)));
+            delta(labeled);
+            succeed();
+        }
+
+        private String bufferedAnswer(String modelId, List<ChatMessage> messages, String mode) {
+            StringBuilder draft = new StringBuilder();
+            int[] length = {0};
+            generate(modelId, messages, mode, text -> {
+                if (ended.get() || requested.get() != null) throw new CancellationException("任务已结束");
+                length[0] += text.codePointCount(0, text.length());
+                if (length[0] > properties.getMaxAnswerChars()) throw new ClientException("回答超过长度上限");
+                draft.append(text);
+            });
+            return draft.toString();
         }
 
         private void answerDirect(String system, String summary, List<ChatMessage> historyMessages) {
@@ -778,6 +830,13 @@ public class RagChatService {
         }
 
         private void streamAnswer(String modelId, List<ChatMessage> messages, String mode) {
+            generate(modelId, messages, mode, this::delta);
+            if (ended.get() || requested.get() != null) return;
+            trace.completeStage(Map.of());
+            succeed();
+        }
+
+        private void generate(String modelId, List<ChatMessage> messages, String mode, ChatClient.DeltaListener listener) {
             if (ended.get() || requested.get() != null) return;
             phase = "model";
             trace.startStage("LLM_PROVIDER", "模型流式生成", "ChatClient", "newCall",
@@ -789,12 +848,9 @@ public class RagChatService {
                 return;
             }
             limits.chat.call(() -> {
-                if (!ended.get() && requested.get() == null) call.execute(this::delta);
+                if (!ended.get() && requested.get() == null) call.execute(listener);
                 return null;
             });
-            if (ended.get() || requested.get() != null) return;
-            trace.completeStage(Map.of());
-            succeed();
         }
 
         private List<ChatMessage> historyMessages(List<RagHistoryStore.Turn> turns) {

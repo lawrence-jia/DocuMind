@@ -4,7 +4,6 @@ import com.documind.kb.service.KnowledgeBaseCatalog;
 import com.documind.kb.service.KnowledgeVectorSearchService;
 import com.documind.rag.attachment.ChatAttachmentService;
 import com.documind.rag.config.RagChatProperties;
-import com.documind.rag.config.RagChatProperties.GroundingMode;
 import com.documind.rag.prompt.RagPromptBuilder;
 import com.documind.rag.retrieval.RagRetrievalService;
 import com.documind.rag.retrieval.RetrievalPipeline;
@@ -56,13 +55,12 @@ class KeelAgentConfiguration {
     @Bean
     AgentHooks docuMindHooks(AgentStore store, RagRetrievalService retrieval, RetrievalPipeline pipeline,
                             RagPromptBuilder prompts, RagChatProperties config, JevDecisionClient jev, ObjectMapper json,
-                            KnowledgeBaseCatalog catalog, KnowledgeVectorSearchService search, ResourceLimiter limits,
-                            @Value("${rag.agent.grounding-mode:OPEN}") String mode) {
+                            KnowledgeBaseCatalog catalog, KnowledgeVectorSearchService search, ResourceLimiter limits) {
         var sources = new AgentSources(catalog, search, limits);
         // Legacy per-step pipeline.judgeEvidence is skipped (skipJev=true) because JevRouter owns
         // all three bounded JEV decision boundaries (Intake, Pre-Step Focus, Turn-Stopping Answer Verify).
         return new AgentHooks(store, new AgentEvidence(retrieval, pipeline, prompts, config, sources), new JevRouter(jev),
-                json, GroundingMode.valueOf(mode.trim().toUpperCase()), true);
+                json, true);
     }
 
     @Bean OnRunStartHook agentStart(AgentHooks hooks) { return hooks::start; }

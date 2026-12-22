@@ -55,9 +55,10 @@ public final class RuntimeSettings implements BeanFactoryPostProcessor, Environm
         try {
             var snapshot = json.readValue(dir.resolve(name).toFile(), Snapshot.class);
             var overrides = new java.util.LinkedHashMap<>(snapshot.overrides());
-            var allow = overrides.remove("rag.chat.adaptiveAllowKnowledge");
-            if (allow != null) overrides.putIfAbsent("rag.chat.groundingMode",
-                    json.valueToTree(allow.asBoolean() ? "HYBRID_LABELED" : "STRICT"));
+            // A legacy global OPEN override must never opt any library into general answers.
+            overrides.remove("rag.chat.adaptiveAllowKnowledge");
+            overrides.remove("rag.chat.groundingMode");
+            overrides.remove("rag.chat.fallbackStrategy");
             overrides.keySet().removeIf(key -> !catalog.fields.containsKey(key) && (key.equals("rag.chat.adaptiveEnabled")
                     || key.startsWith("rag.chat.skipL1") || key.startsWith("rag.chat.minimalAgent")
                     || key.startsWith("rag.chat.agentic")));
