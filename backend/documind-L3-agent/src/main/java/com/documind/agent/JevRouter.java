@@ -69,7 +69,7 @@ record JevRouter(JevDecisionClient client) {
                 + "relation, including via paraphrases or linked entities? Matching names or background alone do not count."));
         questions.put("misread", noul("Does the draft materially misread a fact recoverable HERE? Check for a swapped actor, "
                 + "object or intermediate link (role), answering a related event instead of the requested attribute (target), "
-                + "denying a stated fact or category (omission), mixing versions, dates or conditions (scope), "
+                + "denying a stated fact or category (omission), mixing versions, dates, proposals and decisions (scope), "
                 + "or inferring contradiction or confirmation from silence (logic). Mere missing evidence, harmless wording "
                 + "and correctly qualified uncertainty are NOT misreadings."));
         questions.put("addresses_task", noul("Test the main answer separately. If the opening asserts an answer, would it "
@@ -135,6 +135,7 @@ record JevRouter(JevDecisionClient client) {
                     JsonNode raw = invoke(state, intakeQuestions(), budget);
                     verdict = JevDecisionPolicy.decideIntake(raw);
                     task.noInitialLead = noInitialLead(raw, verdict);
+                    task.intakeGap = intakeGap(query, initial.passages().size(), raw, verdict);
                 }
             }
         } catch (CancellationException stopped) {
@@ -164,7 +165,7 @@ record JevRouter(JevDecisionClient client) {
 
     /** Review only a pending retrieval that could actually be avoided. No call while the model is answering. */
     boolean shouldCheckSearch(AgentTask task, ExecutionContext ctx) {
-        if (task.searchSteered || task.lookupSteerVersion >= 0 || task.verifySteers > 0 || task.continuationChecks >= MAX_SEARCH_CHECKS
+        if (task.searchSteered || task.gapLookupIssued || task.lookupSteerVersion >= 0 || task.verifySteers > 0 || task.continuationChecks >= MAX_SEARCH_CHECKS
                 || task.jevCallsUsed + 1 >= task.jevBudget || task.jev == null || task.snapshot == null
                 || task.turn.attachments().present() || task.tools.isEmpty() || task.stalled
                 || task.evidenceVersion == task.lastJevEvidenceVersion || task.shown.isEmpty()
@@ -252,13 +253,17 @@ record JevRouter(JevDecisionClient client) {
             String query = task.turn.question();
             var passages = boundedPassagesForAnswer(snapshot, draftAnswer, query);
             var state = reviewState(query, draftAnswer, snapshot, passages);
+            if (task.gapLookupIssued || !task.failedChecks.isEmpty()
+                    || citedIndices(draftAnswer, snapshot.passages().size()).size() > 1) {
+                state.put("check_focus", true);
+            }
             JsonNode raw = invoke(state, answerReviewQuestions(), budget);
             boolean intakeRequiredResearch = task.tools.isEmpty()
                     && (task.jev == null || !"ANSWER_CANDIDATE".equals(task.jev.route()));
             verdict = JevDecisionPolicy.decideAnswerReview(
                     isAbstention, true, List.of(), raw, task.searchRounds, canSearchMore, canRepair, intakeRequiredResearch);
             if (verdict.fallback() == FallbackReason.MISREAD) {
-                var anchor = ReviewAnchor.from(raw.path("misread"), passages, snapshot);
+                var anchor = ReviewAnchor.from(raw.path("misread"), passages, snapshot, query);
                 if (anchor != null) verdict = verdict.withAnchor(anchor);
             }
         } catch (CancellationException stopped) {

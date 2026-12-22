@@ -135,7 +135,7 @@ record AgentHooks(AgentStore store, AgentEvidence evidence, JevRouter router, Ob
                 .anyMatch(message -> message.getRole() == TOOL);
 
         if (ctx.getStep() == 0 && !followUp && task.snapshot == null && task.jev != null
-                && task.queries.isEmpty()
+                && !task.hasVectorQueries()
                 && "RESEARCH".equals(task.jev.route())) {
             evidence.lookup(task, evidence.initialQueries(task.turn.question()));
         }
@@ -147,7 +147,7 @@ record AgentHooks(AgentStore store, AgentEvidence evidence, JevRouter router, Ob
         }
 
         log.debug("Agent task {} step={} queries={} passages={} focus={} quality={} stalled={}",
-                task.turn.taskId(), ctx.getStep(), task.queries.size() + task.keywords.size(),
+                task.turn.taskId(), ctx.getStep(), task.queries.size() + task.semanticQueries.size() + task.keywords.size(),
                 task.shown.size(), task.focus, task.quality, task.stalled);
 
         String attachments = task.turn.attachments().text();
@@ -232,6 +232,8 @@ record AgentHooks(AgentStore store, AgentEvidence evidence, JevRouter router, Ob
         var task = store.forHook(ctx, false);
         if (result.getToolCallsCount() > 0) {
             var sanitized = sanitizeToolCalls(task, result);
+            var batch = combineSearches(task, sanitized == null ? result : sanitized);
+            if (batch != null) sanitized = batch;
             var proposed = sanitized == null ? result : sanitized;
             boolean check = proposed.getToolCallsCount() <= 4 && router.shouldCheckSearch(task, ctx)
                     && proposed.getToolCallsList().stream().allMatch(call -> worthChecking(task, call));
@@ -265,7 +267,7 @@ record AgentHooks(AgentStore store, AgentEvidence evidence, JevRouter router, Ob
         }
 
         long remainingMs = effectiveRemainingMs(task, ctx);
-        boolean canSearchMore = !task.searchSteered && task.searchRounds < AgentEvidence.MAX_RESEARCH_STEPS
+        boolean canSearchMore = !task.searchSteered && !task.gapLookupIssued && task.searchRounds < AgentEvidence.MAX_RESEARCH_STEPS
                 && task.noProgressRounds < 3
                 && ctx.getStep() < 9
                 && remainingMs > 25_000;
@@ -295,6 +297,19 @@ record AgentHooks(AgentStore store, AgentEvidence evidence, JevRouter router, Ob
             var verdict = router.reviewDraftAnswer(task, normalized, snapshot, false, structuralErrors,
                     ctx, canSearchMore, true);
             return steerViaAssess(task, result, ctx.getStep(), verdict.verdict(), verdict.directive());
+        }
+
+        // Defer verification until after one specific lookup. A miss still gets a final review.
+        if (ctx.getStep() == 0 && canSearchMore && task.tools.isEmpty() && task.lookupSteerVersion < 0
+                && task.intakeGap != null && !task.noInitialLead && !task.turn.attachments().present()
+                && task.evidenceVersion == task.lastJevEvidenceVersion
+                && task.selection.hits().size() < AgentEvidence.MAX_LEDGER_PASSAGES
+                && !task.receipts.isEmpty() && snapshot.id().equals(task.receipts.get(0).snapshotId())) {
+            var gap = task.intakeGap;
+            if (gap.source() > 0 || (!task.alreadySearched(gap.mode(), gap.focus())
+                    && (!gap.semanticOnly() || task.alreadySearched("hybrid", gap.focus())))) {
+                return requestGapLookup(task, result, gap);
+            }
         }
 
         // A deterministic request for the first lookup is not a semantic review of a later, expanded ledger.
@@ -334,6 +349,62 @@ record AgentHooks(AgentStore store, AgentEvidence evidence, JevRouter router, Ob
         return KeelHooks.proceed();
     }
 
+    /** Fetch independent queries concurrently, then let search_batch assign all source IDs in one
+     * serial ledger update. Do not merge if doing so would lower a query's admission budget. */
+    private ModelResult combineSearches(AgentTask task, ModelResult proposed) {
+        int count = proposed.getToolCallsCount();
+        if (count < 2 || count > 4 || task.noInitialLead) return null;
+        var queries = new ArrayList<String>();
+        String mode = null;
+        int limit = 0;
+        try {
+            for (var call : proposed.getToolCallsList()) {
+                if (!"search".equals(call.getName())) return null;
+                var args = json.readTree(call.getArgumentsJson());
+                var query = args.path("query").asText("").strip();
+                var requestedMode = args.path("mode").asText("hybrid");
+                int requestedLimit = args.path("limit").asInt(AgentEvidence.DEFAULT_FOLLOWUP_LIMIT);
+                if (query.isEmpty() || query.length() > 2000 || query.split("\\R", 2).length != 1
+                        || !Set.of("hybrid", "semantic").contains(requestedMode)
+                        || requestedLimit < 1 || requestedLimit > 20
+                        || (mode != null && (!mode.equals(requestedMode) || limit != requestedLimit))) return null;
+                mode = requestedMode;
+                limit = requestedLimit;
+                queries.add(query);
+            }
+        } catch (com.fasterxml.jackson.core.JsonProcessingException invalid) {
+            return null;
+        }
+        int perQuery = Math.min(limit, AgentEvidence.SINGLE_SEARCH_ADMIT);
+        if (perQuery > AgentEvidence.batchAllowance(task, mode, count, limit)
+                || count * perQuery > AgentEvidence.INITIAL_TOP_K) return null;
+        var args = json.createObjectNode().put("queries", String.join("\n", queries))
+                .put("mode", mode).put("limit", limit);
+        var batch = proposed.getToolCalls(0).toBuilder().setName("search_batch").setArgumentsJson(args.toString());
+        return proposed.toBuilder().clearToolCalls().addToolCalls(batch).build();
+    }
+
+    private HookReply requestGapLookup(AgentTask task, ModelResult result, JevDecisionPolicy.IntakeGap gap) {
+        var args = json.createObjectNode();
+        String tool;
+        if (gap.source() > 0) {
+            tool = "read";
+            args.put("source", gap.source()).put("context", 2).put("focus", gap.focus());
+        } else {
+            tool = "search";
+            args.put("mode", gap.mode()).put("query", gap.focus()).put("limit", AgentEvidence.SINGLE_SEARCH_ADMIT);
+        }
+        task.gapLookupIssued = true;
+        task.intakeGap = null;
+        task.recordReceipt(new JevDecisionPolicy.DecisionReceipt(
+                JevDecisionPolicy.Stage.GAP_LOOKUP.name(), 0, task.snapshot, tool, task.focus,
+                JevDecisionPolicy.FallbackReason.NONE.name(), 0, 0, 0, List.of("coverage", "sufficient")));
+        store.save(task);
+        var call = Call.newBuilder().setId("gap-0").setName(tool).setArgumentsJson(args.toString());
+        return HookReply.newBuilder().setAction(Action.MODIFY)
+                .setModel(result.toBuilder().clearContent().addToolCalls(call)).build();
+    }
+
     // An exact keyword lookup is normally cheaper than asking the model whether to perform it.
     // Never replace an explicit read, a mixed tool batch or malformed arguments with a stop signal.
     private boolean worthChecking(AgentTask task, Call call) {
@@ -349,9 +420,9 @@ record AgentHooks(AgentStore store, AgentEvidence evidence, JevRouter router, Ob
                     : List.of(raw.strip());
             if (queries.isEmpty() || queries.size() > 4) return false;
             // A new entity, qualifier or number is an actual lead. One new subquery protects the whole batch.
-            var earlier = task.queries.stream().map(QueryFocus::new).toList();
+            var earlier = task.vectorQueries(mode).stream().map(QueryFocus::new).toList();
             for (String query : queries) {
-                if (task.queries.stream().anyMatch(query::equalsIgnoreCase)) return false;
+                if (task.alreadySearched(mode, query)) return false;
                 var focus = new QueryFocus(query);
                 if (earlier.stream().noneMatch(focus::repeats)) return false;
             }
@@ -549,12 +620,12 @@ record AgentHooks(AgentStore store, AgentEvidence evidence, JevRouter router, Ob
     }
 
     private static String initialFocusNote(AgentTask task, int passages) {
-        if (task.queries.isEmpty() && task.keywords.isEmpty() && task.jev == null) return "";
+        if (!task.hasVectorQueries() && task.keywords.isEmpty() && task.jev == null) return "";
         if (task.stalled) return "\n没有新增原文。仅在有新的明确线索时换方式补查，否则作答。";
         if (task.quality == Quality.PARTIAL && task.jev == null) {
             return "\n证据检查发现缺口。逐项核对问题，有具体缺项先用 search 的 keyword 查实体或字段，或用 read 在原文中定位。原文能推出结论时直接回答。";
         }
-        if (task.quality == Quality.SUFFICIENT && task.jev == null && !task.queries.isEmpty()) {
+        if (task.quality == Quality.SUFFICIENT && task.jev == null && task.hasVectorQueries()) {
             return "\n证据检查已通过。核对全部条件后作答，除非发现具体矛盾或缺项。";
         }
         Focus focus = parseFocus(task.focus);
@@ -574,6 +645,9 @@ record AgentHooks(AgentStore store, AgentEvidence evidence, JevRouter router, Ob
     }
 
     private static String stepFocusNote(AgentTask task, int passages) {
+        if (task.gapLookupIssued && task.tools.size() == 1) {
+            return "\n请核对本轮补查结果，逐项回答有依据的部分并标注来源。若没有新增依据，请准确说明缺口，避免重复检索。";
+        }
         Focus focus = parseFocus(task.focus);
         if (task.noProgressRounds >= 2 || (task.noInitialLead && task.noProgressRounds > 0
                 && task.evidenceVersion == task.lastJevEvidenceVersion && task.continuationChecks == 0)) {

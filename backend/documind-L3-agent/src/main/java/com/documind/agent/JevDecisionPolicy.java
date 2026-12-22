@@ -41,7 +41,7 @@ final class JevDecisionPolicy {
 
     private JevDecisionPolicy() {}
 
-    enum Stage { INTAKE, NEXT_SEARCH, ANSWER_VERIFY }
+    enum Stage { INTAKE, GAP_LOOKUP, NEXT_SEARCH, ANSWER_VERIFY }
 
     enum Focus { RESEARCH, DEEP_READ, ANSWER }
 
@@ -230,6 +230,47 @@ final class JevDecisionPolicy {
             return new IntakeVerdict(IntakeRoute.INVALID, Focus.RESEARCH, FallbackReason.INVALID_RESPONSE,
                     0, 0, List.of("invalid_response"));
         }
+    }
+
+    record IntakeGap(String focus, int source, boolean semanticOnly) {
+        String mode() { return semanticOnly ? "semantic" : "hybrid"; }
+    }
+
+    /** Use a literal subquestion, or switch channels on the original question only for a clear
+     * evidence gap. Never turn a free-form model suggestion into a tool call. */
+    static IntakeGap intakeGap(String question, int sourceCount, JsonNode answers, IntakeVerdict verdict) {
+        if ((verdict.route() != IntakeRoute.RESEARCH && verdict.route() != IntakeRoute.DEEP_READ)
+                || verdict.fallback() != FallbackReason.NONE || verdict.confidence() < MIN_FIT
+                || !verdict.failedChecks().containsAll(List.of("coverage", "sufficient"))
+                || sourceCount == 0 || answers == null) return null;
+        var select = answers.path("select");
+        if (select.path("probabilities").path(select.path("choice").asText()).asDouble(0) < MIN_FIT) return null;
+        try {
+            double lead = NoulScore.parse(answers.path("lead"), "lead").probability();
+            if (lead < MIN_FIT) return null;
+            // Some gateways only emit the required choice fields. A malformed pointer must
+            // never activate the fallback, and an uncertain score must not cause extra work.
+            if (!select.has("gap") && verdict.route() == IntakeRoute.RESEARCH && lead >= STOP_MIN_FIT
+                    && verdict.confidence() >= STOP_MIN_FIT && question.length() <= 256 && !question.isBlank()
+                    && NoulScore.parse(answers.path("sufficient"), "sufficient").probability() <= LOW_GAIN
+                    && NoulScore.parse(answers.path("coverage"), "coverage").probability() <= LOW_GAIN) {
+                return new IntakeGap(question.strip(), 0, true);
+            }
+        } catch (IllegalArgumentException invalid) {
+            return null;
+        }
+        if (!select.path("gap").isTextual()) return null;
+        String gap = select.get("gap").textValue().strip();
+        if (gap.length() < 4 || gap.length() > 96 || !question.contains(gap)
+                || question.strip().equals(gap) || gap.codePoints().anyMatch(Character::isISOControl)
+                || gap.codePoints().filter(Character::isLetterOrDigit).limit(3).count() < 3) return null;
+        if (verdict.route() == IntakeRoute.DEEP_READ) {
+            var source = select.path("source");
+            if (!source.isIntegralNumber() || !source.canConvertToInt()
+                    || source.intValue() <= 0 || source.intValue() > sourceCount) return null;
+            return new IntakeGap(gap, source.intValue(), false);
+        }
+        return new IntakeGap(gap, 0, false);
     }
 
     static boolean noInitialLead(JsonNode answers, IntakeVerdict verdict) {

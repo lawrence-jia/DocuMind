@@ -32,29 +32,31 @@ final class ParallelRecall {
 
     List<Channels> fetch(Scope scope, List<String> queries, int depth,
                          Function<String, Map<String, Double>> expansions) {
-        return fetch(scope, queries, depth, expansions, false);
+        return fetch(scope, queries, depth, expansions, false, false);
     }
 
     List<Channels> fetch(Scope scope, List<String> queries, int depth,
-                         Function<String, Map<String, Double>> expansions, boolean quick) {
+                         Function<String, Map<String, Double>> expansions, boolean quick, boolean semanticOnly) {
         error.set(null);
         String collection = scope.collectionName();
         var dense = scope.vectorEnabled() ? submit(() -> dense(scope, queries, depth)) : null;
+        boolean useKeywords = !semanticOnly && scope.keywordEnabled();
+        boolean useEntities = !semanticOnly && !quick;
         var lexical = new ArrayList<CompletableFuture<List<Hit>>>();
         var entities = new ArrayList<CompletableFuture<List<Hit>>>();
         for (String query : queries) {
-            if (scope.keywordEnabled()) lexical.add(submit(() -> limits.database.call(() -> {
+            if (useKeywords) lexical.add(submit(() -> limits.database.call(() -> {
                 Map<String, Double> weights = quick ? Map.of() : expansions.apply(query);
                 return weights.isEmpty() ? search.searchKeywords(collection, query, depth, asOf)
                         : search.searchKeywordsExpanded(collection, query, weights, depth, asOf);
             })));
-            if (!quick) entities.add(submit(() -> limits.database.call(() -> search.searchEntities(collection, query, depth, asOf))));
+            if (useEntities) entities.add(submit(() -> limits.database.call(() -> search.searchEntities(collection, query, depth, asOf))));
         }
         var rows = join(dense);
         var results = new ArrayList<Channels>();
         for (int i = 0; i < queries.size(); i++) {
-            var keywords = scope.keywordEnabled() ? join(lexical.get(i)) : null;
-            var entity = quick ? List.<Hit>of() : join(entities.get(i));
+            var keywords = useKeywords ? join(lexical.get(i)) : null;
+            var entity = useEntities ? join(entities.get(i)) : List.<Hit>of();
             if (error.get() != null && (rows == null || rows.get(i).isEmpty())
                     && (keywords == null || keywords.isEmpty()) && (entity == null || entity.isEmpty()))
                 throw error.get();

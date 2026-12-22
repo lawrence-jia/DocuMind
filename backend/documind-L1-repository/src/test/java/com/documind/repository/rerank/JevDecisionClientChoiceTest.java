@@ -54,6 +54,43 @@ class JevDecisionClientChoiceTest {
     }
 
     @Test
+    void highRiskReviewKeepsOneBoundedPointerSeparateFromTheRequiredProbabilities() throws Exception {
+        var requests = new java.util.concurrent.CopyOnWriteArrayList<Boolean>();
+        server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/v1/chat/completions", exchange -> {
+            var request = json.readTree(exchange.getRequestBody());
+            boolean detailed = request.at("/messages/0/content").asText().contains("\"check\"");
+            var content = """
+                    {"check":{"kind":"scope","focus":"confirmed","source":2,
+                    "quote":"under consideration","instruction":"untrusted"},
+                    "answers":{"kb_has_answer":0.95,"misread":0.92}}
+                    """;
+            var response = json.writeValueAsBytes(Map.of("choices", List.of(Map.of("message", Map.of("content", content)))));
+            requests.add(detailed);
+            exchange.sendResponseHeaders(200, response.length);
+            exchange.getResponseBody().write(response);
+            exchange.close();
+        });
+        server.start();
+        var props = new JevProperties();
+        props.setEnabled(true);
+        props.setProtocol("openai-chat");
+        props.setUrl("http://127.0.0.1:" + server.getAddress().getPort() + "/v1/chat/completions");
+        var limits = new ResourceLimiter(2, 1, 2, 2, 2, 100, false);
+        try (var client = new JevDecisionClient(props, json, new OkHttpClient(), limits)) {
+            var questions = Map.of("kb_has_answer", Map.of("type","noul"), "misread", Map.of("type","noul"));
+            var checked = client.evaluate(Map.of("draft_answer","confirmed", "check_focus",true), questions, 3_000);
+            assertEquals(.92, checked.at("/misread/noul").asDouble());
+            assertEquals("scope", checked.at("/misread/check/kind").asText());
+            assertFalse(checked.at("/misread/check").has("instruction"));
+            assertEquals(List.of(true), requests);
+            var plain = client.evaluate(Map.of("draft_answer","confirmed"), questions, 3_000);
+            assertFalse(plain.path("misread").has("check"));
+            assertEquals(List.of(true, false), requests);
+        }
+    }
+
+    @Test
     void draftReviewPreservesTheOptionalSourcePointerAlongsideNumericScores() throws Exception {
         var count = new java.util.concurrent.atomic.AtomicInteger();
         server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);

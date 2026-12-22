@@ -19,6 +19,47 @@ import java.util.List;
 
 class RagWeKnoraParityTest {
     @Test
+    void onlyAnEmptySemanticAgentHopCanRetainOneVeryCloseVector() {
+        var catalog = mock(KnowledgeBaseCatalog.class);
+        var embeddings = mock(EmbeddingService.class);
+        var search = mock(KnowledgeVectorSearchService.class);
+        var reranker = mock(ConfiguredReranker.class);
+        var props = new RagChatProperties();
+        props.setQueryExpansionEnabled(false);
+        var service = new RagRetrievalService(catalog, embeddings, search, props, reranker);
+        var query = "refund turnaround";
+        var targets = List.of(new RagRetrievalService.Target("kb", List.of(query), 8));
+        when(catalog.requireReady("kb")).thenReturn(new KnowledgeBaseCatalog.Scope("kb", "Library", "col", "emb", true, true));
+        when(embeddings.embed("emb", query)).thenReturn(List.of(.1f, .2f));
+        var shown = vecHit("a", "already visible", .05);
+        var hits = List.of(shown, vecHit("b", "repayment within ten days", .25),
+                vecHit("c", "unrelated policy", .34), vecHit("d", "unrelated note", .76));
+        when(search.search(eq("col"), any(float[].class), anyInt(), any())).thenReturn(hits);
+        when(search.expand(anyString(), anyList(), any())).thenAnswer(inv -> inv.getArgument(1));
+        when(search.retainCurrent(anyString(), anyList(), any())).thenAnswer(inv -> inv.getArgument(1));
+        when(reranker.rankForAgent(eq(query), anyList(), anyLong())).thenReturn(List.of(
+                new ConfiguredReranker.Rank(2, .01), new ConfiguredReranker.Rank(1, .009),
+                new ConfiguredReranker.Rank(0, .001)));
+        java.util.function.Function<Boolean, List<RagEvidence>> lookup = semantic -> {
+            var session = service.open(() -> false, List.of(), null, null, OffsetDateTime.now(), true, semantic);
+            session.excludeShown(List.of(new RagEvidence.Vector(shown)));
+            return session.search(targets, false, null, List.of());
+        };
+        assertEquals(List.of("repayment within ten days"), lookup.apply(true).stream().map(RagEvidence::content).toList());
+        props.setAgentSemanticFallbackMaxDistance(.20);
+        assertTrue(lookup.apply(true).isEmpty());
+        props.setAgentSemanticFallbackMaxDistance(0);
+        assertTrue(lookup.apply(true).isEmpty());
+        verify(search, never()).searchKeywords(anyString(), anyString(), anyInt(), any());
+        verify(search, never()).searchEntities(anyString(), anyString(), anyInt(), any());
+        props.setAgentSemanticFallbackMaxDistance(.35);
+        assertTrue(lookup.apply(false).isEmpty());
+        when(reranker.rankForAgent(eq(query), anyList(), anyLong())).thenReturn(List.of(
+                new ConfiguredReranker.Rank(1, .95), new ConfiguredReranker.Rank(0, .001)));
+        assertEquals(List.of("unrelated policy"), lookup.apply(true).stream().map(RagEvidence::content).toList());
+    }
+
+    @Test
     void agentRerankExcludesShownHitsAndProtectsALateBridgeEvenOnRateLimit() {
         var catalog = mock(KnowledgeBaseCatalog.class);
         var embeddings = mock(EmbeddingService.class);

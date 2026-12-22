@@ -93,6 +93,16 @@ record AgentEvidence(RagRetrievalService retrieval, RetrievalPipeline pipeline,
                 + (task.failedChecks.isEmpty() ? "" : "，未通过项=" + String.join(",", task.failedChecks)) + "）";
     }
 
+    /** Keep room for later hops. Do not widen exploratory searches without a concrete lead. */
+    static int batchAllowance(AgentTask task, String mode, int count, int limit) {
+        int base = count >= 3 ? BATCH_WIDE_PER_QUERY_ADMIT : BATCH_PER_QUERY_ADMIT;
+        int free = MAX_LEDGER_PASSAGES - task.selection.hits().size();
+        boolean widen = !task.noInitialLead && task.hasVectorQueries() && free >= INITIAL_TOP_K + SINGLE_SEARCH_ADMIT
+                && ("semantic".equals(mode) || task.failedChecks.contains("coverage")
+                    || task.failedChecks.contains("sufficient"));
+        return Math.min(limit, widen ? base + 1 : base);
+    }
+
     private String searchBatch(AgentTask task, JsonNode args) {
         if (isSearchBudgetExceeded(task)) {
             return notAdmitted("已达检索或证据上限，请根据已有依据作答并说明缺口。");
@@ -112,7 +122,7 @@ record AgentEvidence(RagRetrievalService retrieval, RetrievalPipeline pipeline,
             if (q.codePointCount(0, q.length()) > 2000) return "请提供简短检索词";
             boolean literal = "keyword".equals(mode);
             if (literal && (q.lines().count() != 1 || q.length() > 256)) return "keyword 仅接受一条简短原文术语";
-            String key = literal ? q : q.replaceAll("\\s+", " ").toLowerCase(Locale.ROOT);
+            String key = literal ? q : AgentTask.vectorKey(q);
             distinct.putIfAbsent(key, q);
         }
         var queries = List.copyOf(distinct.values());
@@ -138,8 +148,8 @@ record AgentEvidence(RagRetrievalService retrieval, RetrievalPipeline pipeline,
         var fetchedList = new ArrayList<QueryFetch>(queries.size());
         var summaries = new ArrayList<String>();
         boolean executedAny = false;
-        int perQueryCap = queries.size() >= 3 ? BATCH_WIDE_PER_QUERY_ADMIT : BATCH_PER_QUERY_ADMIT;
-        int effectivePerQuery = Math.min(limit, perQueryCap);
+        int effectivePerQuery = batchAllowance(task, mode, queries.size(), limit);
+        int batchCap = Math.min(INITIAL_TOP_K, queries.size() * effectivePerQuery);
         for (int i = 0; i < results.size(); i++) {
             var future = results.get(i);
             QueryFetch fetched;
@@ -164,9 +174,10 @@ record AgentEvidence(RagRetrievalService retrieval, RetrievalPipeline pipeline,
         int[] addedPerQuery = new int[queries.size()];
         int[] cursors = new int[queries.size()];
         boolean progressed = true;
-        while (progressed && !isLedgerFull(task)) {
+        while (progressed && !isLedgerFull(task) && newlyAdded.size() < batchCap) {
             progressed = false;
             for (int i = 0; i < queries.size(); i++) {
+                if (newlyAdded.size() == batchCap || isLedgerFull(task)) break;
                 var fetched = fetchedList.get(i);
                 if (fetched.message() != null || addedPerQuery[i] >= effectivePerQuery) continue;
                 var hits = fetched.hits();
@@ -219,10 +230,6 @@ record AgentEvidence(RagRetrievalService retrieval, RetrievalPipeline pipeline,
             if (query.lines().count() != 1 || query.length() > 256) return "keyword 仅接受一条简短原文术语";
             String key = query.toLowerCase(Locale.ROOT);
             if (task.keywords.contains(key)) return "关键词已查，请改用其他实体词或切换 hybrid/semantic 模式";
-        } else {
-            if (task.queries.stream().anyMatch(query::equalsIgnoreCase)) {
-                return "已经检索过相同问题，请改查尚未核对的实体、关系或使用 keyword 模式查原文短语";
-            }
         }
         var fetched = fetchSingleQuery(task, query, mode, limit);
         if (fetched.message() != null) return fetched.message();
@@ -256,6 +263,7 @@ record AgentEvidence(RagRetrievalService retrieval, RetrievalPipeline pipeline,
             var hits = sources.keyword(task, query, limit);
             if (hits == null || hits.isEmpty()) {
                 // Keyword index unavailable: transparently fall back to hybrid (WeKnora mode_fallback).
+                if (task.alreadySearched("hybrid", query)) return QueryFetch.error("关键词索引不可用，相同问题已用 hybrid 检索");
                 var fallback = freshVectors(task, List.of(query), limit, false);
                 if (fallback == null) return QueryFetch.error("检索暂不可用");
                 return QueryFetch.ok(fallback, "hybrid", "当前库未启用关键词索引，已自动回退到 hybrid 检索");
@@ -266,8 +274,8 @@ record AgentEvidence(RagRetrievalService retrieval, RetrievalPipeline pipeline,
             return QueryFetch.ok(hits.get().stream().map(Vector::new).toList(), "keyword", null);
         }
         boolean semanticOnly = "semantic".equals(mode);
-        if (task.queries.stream().anyMatch(query::equalsIgnoreCase)) {
-            return QueryFetch.error("已检索过相同问题");
+        if (task.alreadySearched(mode, query)) {
+            return QueryFetch.error("已经检索过相同问题，请改查尚未核对的实体、关系或切换检索模式");
         }
         var vectors = freshVectors(task, List.of(query), limit, semanticOnly);
         if (vectors == null) return QueryFetch.error("检索暂不可用，请根据已核实证据作答");
@@ -283,7 +291,7 @@ record AgentEvidence(RagRetrievalService retrieval, RetrievalPipeline pipeline,
             task.keywordTried = true;
             task.keywords.add(query.toLowerCase(Locale.ROOT));
         } else {
-            task.queries.add(query.strip());
+            task.vectorQueries(effectiveMode).add(query.strip());
         }
     }
 
@@ -575,7 +583,8 @@ record AgentEvidence(RagRetrievalService retrieval, RetrievalPipeline pipeline,
 
     /** Try cheap deterministic fallbacks before asking the model to invent another tool call. */
     boolean fallback(AgentTask task) {
-        String seed = task.queries.isEmpty() ? task.turn.question()
+        String seed = !task.semanticQueries.isEmpty() ? task.semanticQueries.get(task.semanticQueries.size() - 1)
+                : task.queries.isEmpty() ? task.turn.question()
                 : task.queries.get(task.queries.size() - 1);
         if (!task.keywordTried) {
             for (String candidate : keywordCandidates(seed)) {
@@ -639,7 +648,7 @@ record AgentEvidence(RagRetrievalService retrieval, RetrievalPipeline pipeline,
             task.quality = null;
         }
         String key = snapshot.id();
-        if (!task.queries.isEmpty() || !task.selection.scores().isEmpty() || !task.excerpts.isEmpty()) {
+        if (task.hasVectorQueries() || !task.selection.scores().isEmpty() || !task.excerpts.isEmpty()) {
             assess(task, snapshot);
         }
         boolean progress = false;

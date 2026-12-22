@@ -42,6 +42,8 @@ public class RagChatProperties {
     @Min(1) @Max(200) private int embeddingTopK = 30;
     /** 余弦距离越小越相似；对齐 WeKnora vector_threshold=0.20（即 maxDistance=0.80）。 */
     @DecimalMin("0.0") @DecimalMax("2.0") private double maxDistance = 0.80;
+    /** Agent semantic-only fallback when reranking rejected every hit. Zero disables it. */
+    @DecimalMin("0.0") @DecimalMax("1.0") private double agentSemanticFallbackMaxDistance = 0.35;
     /** 证据正文按 Unicode 码点计预算，不能当成精确 Token 数。 */
     @Min(1) @Max(100_000) private int maxContextChars = 24_000;
     @Min(1) @Max(32_768) private int maxOutputTokens = 1024;

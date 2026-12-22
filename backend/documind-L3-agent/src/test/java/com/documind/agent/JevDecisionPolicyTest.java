@@ -43,6 +43,51 @@ class JevDecisionPolicyTest {
     }
 
     @Test
+    void aMissingPointerOnlyAllowsSwitchingChannelsForAnUnambiguousGap() {
+        String query = "How long is the refund window and how do I file a request?";
+        var scores = intakePayload(ACTION_SEARCH_MORE, .92, .04, .86, .06, .04, .15, .10, .98, .2);
+        scores.putObject("lead").put("type", "noul").put("noul", .94);
+        assertEquals(new IntakeGap(query, 0, true), intakeGap(query, 3, scores, decideIntake(scores)));
+        assertNull(intakeGap(query, 0, scores, decideIntake(scores)));
+        assertNull(intakeGap(query.repeat(5), 3, scores, decideIntake(scores)));
+        scores.withObject("/select").put("gap", "unrelated suggestion");
+        assertNull(intakeGap(query, 3, scores, decideIntake(scores)));
+        scores.withObject("/select").remove("gap");
+        scores.withObject("/coverage").put("noul", .4);
+        assertNull(intakeGap(query, 3, scores, decideIntake(scores)));
+        scores.withObject("/coverage").put("noul", .1);
+        scores.withObject("/select/probabilities").put(ACTION_SEARCH_MORE, .56).put(ACTION_ANSWER_NOW, .34);
+        assertNull(intakeGap(query, 3, scores, decideIntake(scores)));
+    }
+
+    @Test
+    void aLookupNeedsAValidatedSubquestionAndAMatchingRoute() {
+        String query = "How long is the refund window and how do I file a request?";
+        var scores = intakePayload(ACTION_SEARCH_MORE, .95, .01, .96, .02, .01, .15, .2, .95, .1);
+        scores.withObject("/select").put("gap", "refund window");
+        scores.putObject("lead").put("type", "noul").put("noul", .90);
+        assertEquals(new IntakeGap("refund window", 0, false), intakeGap(query, 3, scores, decideIntake(scores)));
+        for (String bad : List.of("invented policy", query, "I", "")) {
+            scores.withObject("/select").put("gap", bad);
+            assertNull(intakeGap(query, 3, scores, decideIntake(scores)));
+        }
+        scores.withObject("/select").put("gap", "refund window");
+        scores.withObject("/lead").put("noul", .05);
+        assertNull(intakeGap(query, 3, scores, decideIntake(scores)));
+        scores.withObject("/lead").put("noul", .95);
+        scores.withObject("/coverage").put("noul", .91);
+        assertNull(intakeGap(query, 3, scores, decideIntake(scores)));
+        var deep = intakePayload(ACTION_DEEP_READ, .92, .01, .02, .96, .01, .18, .2, .95, .12);
+        deep.putObject("lead").put("type", "noul").put("noul", .96);
+        deep.withObject("/select").put("gap", "refund window").put("source", 4);
+        assertNull(intakeGap(query, 3, deep, decideIntake(deep)));
+        deep.withObject("/select").put("source", 3);
+        assertEquals(new IntakeGap("refund window", 3, false), intakeGap(query, 3, deep, decideIntake(deep)));
+        deep.withObject("/select").put("confidence", .48);
+        assertNull(intakeGap(query, 3, deep, decideIntake(deep)));
+    }
+
+    @Test
     void aStrongMisreadingCanCorrectAnOtherwisePermittedDraftButCannotHideMissingEvidence() {
         var scores = reviewPayload(.96, .92, .12, .03, .98);
         var signal = scores.putObject("misread").put("type", "noul").put("noul", .96);

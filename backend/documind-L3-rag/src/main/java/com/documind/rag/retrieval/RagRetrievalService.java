@@ -118,7 +118,7 @@ public class RagRetrievalService {
             RetrievalDiagnostics diagnostics,
             OffsetDateTime asOf, boolean quick, boolean semanticOnly) {
         var channels = recall.fetch(scope, questions, recallTopK,
-                semanticOnly ? q -> Map.of() : q -> collectLexicalExpansions(scope, q), quick);
+                q -> collectLexicalExpansions(scope, q), quick, semanticOnly);
         if (diagnostics != null && recall.degraded()) diagnostics.degraded();
         var perQuery = new ArrayList<List<ScoredEvidence>>();
         for (int i = 0; i < questions.size(); i++) {
@@ -297,7 +297,7 @@ public class RagRetrievalService {
             List<ScoredEvidence> previousEvidence,
             int resultLimit,
             BooleanSupplier cancelled) {
-        return scoreAndRank(questions, candidates, previousEvidence, resultLimit, cancelled, false, false);
+        return scoreAndRank(questions, candidates, previousEvidence, resultLimit, cancelled, false, false, false);
     }
 
     private Ranking scoreAndRank(
@@ -306,7 +306,7 @@ public class RagRetrievalService {
             List<ScoredEvidence> previousEvidence,
             int resultLimit,
             BooleanSupplier cancelled,
-            boolean excludePrior, boolean skipJev) {
+            boolean excludePrior, boolean skipJev, boolean semanticOnly) {
         checkCancelled(cancelled);
         if (candidates.isEmpty()) return new Ranking(List.of(), false);
         boolean isFollowUp = previousEvidence != null && !previousEvidence.isEmpty();
@@ -339,7 +339,7 @@ public class RagRetrievalService {
         String combinedQuery = String.join("\n", questions);
         // Only searchFresh uses this path. Preserve the leading RRF hits, then reserve space for
         // identifiers and entity phrases that the vector channel may have ranked much lower.
-        var local = skipJev ? lexicalFallback(combinedQuery, pool) : pool;
+        var local = skipJev && !semanticOnly ? lexicalFallback(combinedQuery, pool) : pool;
         var remote = skipJev ? agentCandidates(combinedQuery, pool, local, resultLimit) : pool;
         List<ConfiguredReranker.Rank> order = List.of();
         boolean usedJev = false;
@@ -396,12 +396,15 @@ public class RagRetrievalService {
 
         var valid =
                 order.stream()
-                        .filter(r -> r.index() >= 0 && r.index() < remote.size())
+                        .filter(r -> r.index() >= 0 && r.index() < remote.size() && Double.isFinite(r.score()))
                         .toList();
         // JEV 判别式打分呈强两极分布，不能套用常规 Cross-Encoder 的 0.20 硬阈值过滤，否则会误杀二跳桥接句甚至导致 0 召回。
         var passing = usedJev ? valid : applyWeKnoraThreshold(valid, skipJev ? Math.min(resultLimit, 5) : 0);
         if (skipJev && passing.size() < Math.min(3, resultLimit)) {
             passing = retainExactBridge(combinedQuery, remote, valid, passing);
+        }
+        if (skipJev && semanticOnly && passing.isEmpty()) {
+            passing = nearestSemanticHit(remote, valid);
         }
         if (passing.isEmpty()) {
             return new Ranking(List.of(), true, usedJev);
@@ -437,6 +440,26 @@ public class RagRetrievalService {
         }
         int preCollapseCap = Math.min(blended.size(), Math.max(resultLimit * 4, 20));
         return new Ranking(blended.subList(0, preCollapseCap), true, usedJev);
+    }
+
+    /** Preserve one close paraphrase only on an empty agent semantic hop. Never promote a lexical
+     * or expanded hit, synthesize a score, or bypass the normal publication and visibility checks. */
+    private List<ConfiguredReranker.Rank> nearestSemanticHit(
+            List<ScoredEvidence> remote, List<ConfiguredReranker.Rank> ranked) {
+        double maxDistance = Math.min(properties.getMaxDistance(), properties.getAgentSemanticFallbackMaxDistance());
+        if (maxDistance <= 0) return List.of();
+        ConfiguredReranker.Rank nearest = null;
+        for (var row : ranked) {
+            if (!(remote.get(row.index()).evidence() instanceof RagEvidence.Vector v)
+                    || !"vector".equals(v.hit().sourceType())) continue;
+            Double distance = v.hit().distance();
+            if (distance == null || !Double.isFinite(distance) || distance < 0 || distance > maxDistance) continue;
+            if (nearest == null || distance < maxDistance) {
+                nearest = row;
+                maxDistance = distance;
+            }
+        }
+        return nearest == null ? List.of() : List.of(nearest);
     }
 
     /** Keep at most one exact entity hit that global relevance thresholding would discard on a sparse hop. */
@@ -908,7 +931,8 @@ public class RagRetrievalService {
             fused = fused.stream().filter(item -> !session.shownSlots.contains(identity(item.evidence()))).toList();
         }
         var initialRanking = quick ? new Ranking(fused.stream().limit(resultLimit).toList(), false)
-                : scoreAndRank(rankQuestions, fused, priorScored, resultLimit, cancelled, !priorScored.isEmpty(), session.skipJev);
+                : scoreAndRank(rankQuestions, fused, priorScored, resultLimit, cancelled, !priorScored.isEmpty(),
+                        session.skipJev, session.semanticOnly);
         // Agent hops are issued by Keel with a focused subquery and their own tool budget.
         boolean skipInternalMultihop = quick || session.skipJev || gapContext != null
                 || shouldSkipMultihop(questionList, initialRanking);
@@ -1162,7 +1186,7 @@ public class RagRetrievalService {
                             List.copyOf(poolMap.values()),
                             contextEvidence,
                             resultLimit,
-                            cancelled, false, false);
+                            cancelled, false, false, false);
             if (!nextRanking.items().isEmpty()) {
                 scored = nextRanking.items();
             }

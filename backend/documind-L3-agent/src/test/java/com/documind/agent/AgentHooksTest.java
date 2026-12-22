@@ -126,6 +126,88 @@ class AgentHooksTest {
         assertEquals(1, task.searchRounds);
     }
 
+    @Test void repeatedQueriesAreDeduplicatedWithinEachModeIncludingBatchAndRestoredState() throws Exception {
+        when(pipeline.searchFresh(anyList(), anyList(), any(), any(), anyInt(), anyBoolean(), anyList()))
+                .thenReturn(Optional.of(List.of()));
+        task.queries.add("charged amount");
+        var query = json.readTree("{\"query\":\"CHARGED  amount\",\"mode\":\"semantic\"}");
+        evidence.execute(task, "search", query);
+        assertEquals(List.of("CHARGED  amount"), task.semanticQueries);
+        var restored = json.readValue(json.writeValueAsString(task), AgentTask.class);
+        var batch = json.readTree("{\"queries\":\"charged amount\\nother terms\",\"mode\":\"semantic\"}");
+        evidence.execute(restored, "search_batch", batch);
+        assertEquals(2, restored.semanticQueries.size());
+        assertTrue(evidence.execute(restored, "search", query).contains("相同问题"));
+        assertTrue(evidence.execute(restored, "search", json.readTree("{\"query\":\"charged amount\"}")).contains("相同问题"));
+        evidence.execute(restored, "search", json.readTree("{\"query\":\"other terms\"}"));
+        verify(pipeline, times(2)).searchFresh(anyList(), anyList(), any(), any(), anyInt(), eq(true), anyList());
+        verify(pipeline).searchFresh(anyList(), eq(List.of("other terms")), any(), any(), anyInt(), eq(false), anyList());
+    }
+
+    @Test void extraBatchSlotsAreFairBoundedAndDisabledWithoutALead() throws Exception {
+        when(pipeline.searchFresh(anyList(), anyList(), any(), any(), anyInt(), anyBoolean(), anyList()))
+                .thenAnswer(inv -> {
+                    List<String> query = inv.getArgument(1);
+                    return Optional.of(java.util.stream.IntStream.range(0, 6)
+                            .mapToObj(i -> hit(query.get(0) + i, "evidence " + query.get(0) + i)).toList());
+                });
+        for (boolean noLead : List.of(false, true)) {
+            var fresh = new AgentTask(turn(), "session");
+            fresh.queries.add("original");
+            fresh.failedChecks.add("coverage");
+            fresh.noInitialLead = noLead;
+            evidence.execute(fresh, "search_batch", json.readTree("{\"queries\":\"alpha\\nbeta\\ngamma\"}"));
+            var entries = fresh.selection.hits().stream().map(RagEvidence.Vector::content).toList();
+            assertEquals(noLead ? 6 : 8, entries.size());
+            assertEquals(List.of("evidence alpha0", "evidence beta0", "evidence gamma0",
+                    "evidence alpha1", "evidence beta1", "evidence gamma1"), entries.subList(0, 6));
+            assertEquals(1, fresh.searchRounds);
+        }
+    }
+
+    @Test void independentSearchesShareOneParallelReadAndOneOrderedLedgerUpdate() throws Exception {
+        task.queries.add("original");
+        task.failedChecks.add("coverage");
+        var proposals = ModelResult.newBuilder().addToolCalls(search("a", "west region"))
+                .addToolCalls(search("b", "east region")).build();
+        var merged = hooks.afterLlm(ctx, proposals).getModel();
+        assertEquals(1, merged.getToolCallsCount());
+        var call = merged.getToolCalls(0);
+        assertEquals("a", call.getId());
+        assertEquals("search_batch", call.getName());
+        assertEquals("west region\neast region", json.readTree(call.getArgumentsJson()).path("queries").asText());
+        var started = new java.util.concurrent.CountDownLatch(2);
+        when(pipeline.searchFresh(anyList(), anyList(), any(), any(), anyInt(), anyBoolean(), anyList()))
+                .thenAnswer(inv -> {
+                    List<String> q = inv.getArgument(1);
+                    started.countDown();
+                    if (!started.await(3, java.util.concurrent.TimeUnit.SECONDS)) throw new IllegalStateException();
+                    return Optional.of(List.of(hit(q.get(0), q.get(0))));
+                });
+        hooks.tool("search_batch").execute(ctx, call);
+        assertEquals(List.of("west region", "east region"),
+                task.selection.hits().stream().map(RagEvidence.Vector::content).toList());
+        assertEquals(List.of("search_batch"), task.tools);
+        assertEquals(1, task.searchRounds);
+    }
+
+    @Test void neverMergeMixedToolsModesOrSearchesThatWouldLoseSlots() throws Exception {
+        var first = search("a", "west region");
+        var second = search("b", "east region");
+        var two = ModelResult.newBuilder().addToolCalls(first).addToolCalls(second).build();
+        assertEquals(Action.CONTINUE, hooks.afterLlm(ctx, two).getAction());
+        task.queries.add("original");
+        task.failedChecks.add("coverage");
+        for (var different : List.of(second.toBuilder().setName("read").setArgumentsJson("{\"source\":1}").build(),
+                second.toBuilder().setArgumentsJson("{\"query\":\"east region\",\"mode\":\"semantic\"}").build(),
+                second.toBuilder().setArgumentsJson("{\"query\":\"east region\",\"limit\":1}").build())) {
+            var reply = hooks.afterLlm(ctx, two.toBuilder().setToolCalls(1, different).build());
+            if (reply.getAction() == Action.MODIFY) assertEquals(2, reply.getModel().getToolCallsCount());
+        }
+        var three = two.toBuilder().addToolCalls(search("c","north region")).build();
+        assertEquals(Action.CONTINUE, hooks.afterLlm(ctx, three).getAction());
+    }
+
     @Test void batchSearchCanCoverIndependentGapsInOneToolTurn() throws Exception {
         var first = hit("a", "first entity");
         var second = hit("b", "second entity");
@@ -611,6 +693,92 @@ class AgentHooksTest {
         assertEquals(config.getFallbackFixedMessage(), result.getAnswer());
         assertTrue(task.sources.isEmpty());
         assertTrue(task.selection.hits().isEmpty());
+    }
+
+    private void preparePartialDraft(boolean deepRead) {
+        preparePartialDraft(deepRead, true);
+    }
+
+    private void preparePartialDraft(boolean deepRead, boolean includeGap) {
+        String question = "What are the latency target and the incident owner?";
+        task.turn = new AgentChat.Turn("task", "conversation", "user", question, List.of("a", "b"),
+                turn().attachments(), turn().deadline());
+        var raw = (com.fasterxml.jackson.databind.node.ObjectNode) selection("research", .20);
+        raw.putObject("lead").put("type", "noul").put("noul", .94);
+        var choice = raw.putObject("select").put("type", "choice").put("confidence", .95)
+                .put("choice", deepRead ? "deep_read" : "search_more");
+        if (includeGap) choice.put("gap", "incident owner");
+        if (deepRead) choice.put("source", 1);
+        choice.putObject("probabilities").put("answer_now", .01).put("escalate", .01)
+                .put("search_more", deepRead ? .02 : .96).put("deep_read", deepRead ? .96 : .02);
+        when(jev.canEvaluateAgent()).thenReturn(true);
+        when(jev.evaluate(anyMap(), anyMap(), anyLong())).thenReturn(raw);
+        when(pipeline.searchFresh(anyList(), anyList(), any(), any(), anyInt(), anyBoolean(), anyList()))
+                .thenReturn(Optional.of(List.of(hit("a", "latency target 200 ms"))));
+        start();
+        hooks.context(startCtx, question());
+        assertNotNull(task.intakeGap);
+    }
+
+    @Test void oneMissingPartForcesOneRealLookupThenVerifiesEvenOnEmptyResults() throws Exception {
+        preparePartialDraft(false);
+        var first = startCtx.toBuilder().setRemainingMs(48000).build();
+        var partial = ModelResult.newBuilder().setContent("200 ms [来源1]").build();
+        var response = hooks.afterLlm(first, partial);
+        var call = response.getModel().getToolCalls(0);
+        assertEquals("search", call.getName());
+        assertEquals("incident owner", json.readTree(call.getArgumentsJson()).path("query").textValue());
+        assertTrue(response.getModel().getContent().isEmpty());
+        assertEquals(0, task.verifySteers);
+        assertEquals(1, task.jevCallsUsed);
+        assertEquals("GAP_LOOKUP", task.receipts.get(1).stage());
+        assertTrue(json.readValue(json.writeValueAsString(task), AgentTask.class).gapLookupIssued);
+        when(pipeline.searchFresh(anyList(), anyList(), any(), any(), anyInt(), anyBoolean(), anyList()))
+                .thenReturn(Optional.of(List.of()));
+        hooks.tool("search").execute(first, call);
+        var review = json.createObjectNode();
+        for (var key : JevRouter.answerReviewQuestions().keySet())
+            review.putObject(key).put("type","noul").put("noul", key.equals("missing_evidence") ? .95 : .1);
+        when(jev.evaluate(anyMap(), anyMap(), anyLong())).thenReturn(review);
+        var next = hooks.afterLlm(ctx, partial);
+        assertEquals("assess", next.getModel().getToolCalls(0).getName());
+        assertEquals(1, task.verifySteers);
+        assertEquals(2, task.jevCallsUsed);
+        assertFalse(hooks.router().shouldCheckSearch(task, ctx));
+        verify(jev, times(2)).evaluate(anyMap(), anyMap(), anyLong());
+    }
+
+    @Test void deepReadUsesTheExactSourceFromTheOriginalSnapshot() throws Exception {
+        preparePartialDraft(true);
+        var response = hooks.afterLlm(startCtx.toBuilder().setRemainingMs(48000).build(),
+                ModelResult.newBuilder().setContent("200 ms [来源1]").build());
+        var call = response.getModel().getToolCalls(0);
+        assertEquals("read", call.getName());
+        var args = json.readTree(call.getArgumentsJson());
+        assertEquals(1, args.path("source").asInt());
+        assertEquals("incident owner", args.path("focus").asText());
+        verify(jev).evaluate(anyMap(), anyMap(), anyLong());
+    }
+
+    @Test void whenOnlyTheStrongSignalsArePresentTheFirstHybridLookupCanSwitchToSemantic() throws Exception {
+        preparePartialDraft(false, false);
+        var response = hooks.afterLlm(startCtx.toBuilder().setRemainingMs(48000).build(),
+                ModelResult.newBuilder().setContent("200 ms [来源1]").build());
+        var call = response.getModel().getToolCalls(0);
+        assertEquals("search", call.getName());
+        var args = json.readTree(call.getArgumentsJson());
+        assertEquals(task.turn.question(), args.path("query").textValue());
+        assertEquals("semantic", args.path("mode").textValue());
+        assertEquals(1, task.jevCallsUsed);
+    }
+
+    @Test void anExpiredTimeBudgetNeverForcesAnotherTool() {
+        preparePartialDraft(false);
+        var response = hooks.afterLlm(startCtx.toBuilder().setRemainingMs(12000).build(),
+                ModelResult.newBuilder().setContent("200 ms [来源1]").build());
+        assertEquals(Action.CONTINUE, response.getAction());
+        assertFalse(task.gapLookupIssued);
+        verify(jev).evaluate(anyMap(), anyMap(), anyLong());
     }
 
     @Test void stepZeroAbstentionFlipsFocusToResearchAndAssessIsNotContradicted() throws Exception {

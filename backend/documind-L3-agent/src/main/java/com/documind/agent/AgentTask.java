@@ -20,7 +20,9 @@ final class AgentTask {
     public Selection selection = Selection.unranked(List.of());
     public boolean skipJev;
     public Map<String, String> excerpts = new LinkedHashMap<>();
+    /** Initial and hybrid lookups. A semantic lookup has a different candidate pool. */
     public List<String> queries = new ArrayList<>();
+    public List<String> semanticQueries = new ArrayList<>();
     public Set<String> keywords = new HashSet<>();
     public Set<String> seen = new HashSet<>();
     public Set<String> contentSignatures = new HashSet<>();
@@ -47,6 +49,8 @@ final class AgentTask {
     public int lastJevEvidenceVersion = -1;
     public int lastJevPassages;
     public boolean noInitialLead;
+    public JevDecisionPolicy.IntakeGap intakeGap;
+    public boolean gapLookupIssued;
     public int continuationChecks;
     public boolean searchSteered;
     public String verifiedDraft;
@@ -63,6 +67,23 @@ final class AgentTask {
     @JsonIgnore String previous;
 
     AgentTask() {}
+
+    List<String> vectorQueries(String mode) {
+        return "semantic".equalsIgnoreCase(mode) ? semanticQueries : queries;
+    }
+
+    boolean hasVectorQueries() {
+        return !queries.isEmpty() || !semanticQueries.isEmpty();
+    }
+
+    static String vectorKey(String query) {
+        return query.strip().replaceAll("\\s+", " ").toLowerCase(Locale.ROOT);
+    }
+
+    boolean alreadySearched(String mode, String query) {
+        String key = vectorKey(query);
+        return vectorQueries(mode).stream().anyMatch(q -> key.equals(vectorKey(q)));
+    }
 
     AgentTask(Turn turn, String session) {
         this.turn = turn;
