@@ -110,4 +110,6 @@ python3 -I scripts/backup.py backup --full
 ./deploy/manage.py start
 ```
 
+在仓库根目录执行 `python3 -I scripts/backup.py schedule` 可预览每日备份计划。加上 `--install` 后才会写入当前用户的 crontab，每天按宿主机本地时间 03:23 备份数据库。
+
 恢复时优先选择隔离的数据库与对象卷。切换前的单独归档在 `.backups/switch-*/`，其中 `bench/` 保存原测评环境，`local/` 保存临时环境，两者分别附有 SHA256SUMS。切换归档包含私有配置，独立于定期备份的保留策略。

@@ -1,30 +1,12 @@
-# DocuMind RocketMQ 本地开发部署（基于 rocketmq 5.x 框架适配本机）
-#
-# 启动：docker compose -f docker/rocketmq/docker-compose.yml up -d
-# 停止：docker compose -f docker/rocketmq/docker-compose.yml down
-# 日志：docker compose -f docker/rocketmq/docker-compose.yml logs -f
-#
-# 组成：
-#   - namesrv（9876）：Topic 路由与 Broker 注册发现，后端先连它
-#   - broker --enable-proxy（10911/10909/10912 + 代理 8080/8081）：
-#     消息存储与分发，经 namesrv 发现后客户端直连
-#   - dashboard（8082）：Web 控制台，复用 broker 网络栈
-#
-# 后端 application.yml 中 rocketmq.name-server=127.0.0.1:9876，与本套部署对齐。
-#
-# 本机适配说明（相对 5.2.0 框架的差异）：
-#   - 镜像从 5.2.0 改为 5.3.2：5.2.0 只有 amd64 构建，本机为 arm64，
-#     5.3.2 官方提供 arm64 镜像，原生运行更快，路径同步换为 rocketmq-5.3.2。
-#   - 5.3.2 镜像 PATH 不含 bin 目录：namesrv 改用 entrypoint 关键字
-#     "nameserver" 启动；broker 在 heredoc 脚本内用 ./mqbroker（利用镜像
-#     默认工作目录就是 bin）。
-#   - JAVA_OPT_EXT 追加了 -Xmn：镜像脚本默认 -Xmn 大于我们设定的 -Xmx，
-#     不覆盖会导致 JVM 报 "Too small" 类错误；追加的 -Xms/-Xmx/-Xmn 后写生效。
+# 独立开发实例。首次启动前在仓库根目录用以下脚本准备缺失的外部卷。
+# python3 scripts/prepare-mq-storage.py
+# docker compose -f docker/rocketmq/docker-compose.yml up -d
+# 与 deploy/compose.yaml 共用宿主机端口，避免同时启动。
 
 services:
   # RocketMQ NameServer：注册中心，监听 9876 端口
   namesrv:
-    image: apache/rocketmq:5.3.2
+    image: &rocketmq-image apache/rocketmq:5.3.2@sha256:4a80ff5cd4b0a3d3ef6dc338ce2028a85bd995648cb3aa5c3e753746d2dbc587
     container_name: documind-rmq-namesrv
     working_dir: /home/rocketmq/rocketmq-5.3.2/bin
     ports:
@@ -50,7 +32,7 @@ services:
     volumes:
       - broker_store:/home/rocketmq/store
       - broker_logs:/home/rocketmq/logs
-    image: apache/rocketmq:5.3.2
+    image: *rocketmq-image
     container_name: documind-rmq-broker
     working_dir: /home/rocketmq/rocketmq-5.3.2/bin
     ports:

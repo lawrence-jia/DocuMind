@@ -9,6 +9,17 @@ def inspect(name,field):
     result=subprocess.run(['docker','inspect',name,'--format',field],capture_output=True,text=True)
     return result.stdout.strip() if result.returncode==0 else None
 
+def broker_image(broker):
+    image = inspect(broker, '{{.Image}}')
+    if image:
+        return image
+    compose = ROOT / 'docker/rocketmq/docker-compose.yml'
+    config = subprocess.check_output(
+        ['docker', 'compose', '-f', str(compose), 'config', '--format', 'json'], text=True
+    )
+    return json.loads(config)['services']['broker']['image']
+
+
 def main():
     os.umask(0o077)
     parser=argparse.ArgumentParser(description=__doc__)
@@ -18,7 +29,7 @@ def main():
     args=parser.parse_args()
     running=inspect(args.broker,'{{.State.Running}}')
     if running=='true': raise RuntimeError('Stop the backend and broker first; this tool never stops them')
-    lock=json.loads((ROOT/'docker/images.lock.json').read_text());image=inspect(args.broker,'{{.Image}}') or lock['rocketmq']
+    image = broker_image(args.broker)
     uid=subprocess.check_output(['docker','run','--rm','--network','none','--entrypoint','id',image,'-u'],text=True).strip()
     gid=subprocess.check_output(['docker','run','--rm','--network','none','--entrypoint','id',image,'-g'],text=True).strip()
     for volume in [args.store_volume,args.logs_volume]:

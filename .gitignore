@@ -1,8 +1,7 @@
 # Product operation artifacts (may contain database or object data)
 .backups/
 .tmp/
-docker/backend/releases/
-docker/backup/*.local.json
+/docker/**/*.local.json
 
 # Maven
 target/
