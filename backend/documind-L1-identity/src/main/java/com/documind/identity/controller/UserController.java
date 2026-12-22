@@ -1,6 +1,5 @@
 package com.documind.identity.controller;
 
-
 import cn.dev33.satoken.stp.StpUtil;
 import com.documind.foundation.database.PageResult;
 import com.documind.identity.controller.dto.ChangePasswordDTO;
@@ -10,7 +9,6 @@ import com.documind.identity.controller.dto.UserUpdateDTO;
 import com.documind.identity.controller.vo.CurrentUserVO;
 import com.documind.identity.controller.vo.UserVO;
 import com.documind.identity.service.UserService;
-import com.documind.foundation.context.LoginUser;
 import com.documind.foundation.context.UserContext;
 import com.documind.foundation.dto.Result;
 import com.documind.foundation.dto.Results;
@@ -78,8 +76,7 @@ public class UserController {
     /**
      * 分页查询用户列表（管理员）
      *
-     * <p>查询参数直接绑定到 {@link UserPageDTO}（继承 MyBatis-Plus {@code Page}），
-     * 前端通过 query string 传 {@code current} / {@code size} / {@code keyword}。
+     * <p>查询参数 {@code current}、{@code size} 和 {@code keyword} 绑定到 {@link UserPageDTO}。
      *
      * @param requestParam 分页与关键字参数
      * @return 用户分页结果

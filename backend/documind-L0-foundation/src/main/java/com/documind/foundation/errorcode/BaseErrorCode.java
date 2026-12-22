@@ -1,7 +1,5 @@
 package com.documind.foundation.errorcode;
 
-import org.springframework.http.HttpStatus;
-
 /**
  * 错误码规范（遵循阿里巴巴开发手册）
  * <p>

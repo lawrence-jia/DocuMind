@@ -7,7 +7,6 @@ import com.documind.rag.retrieval.RagRetrievalService;
 import com.documind.rag.retrieval.RagEvidence;
 import com.documind.repository.rerank.ConfiguredReranker;
 import java.util.Map;
-import java.util.Optional;
 import java.util.Set;
 import java.time.OffsetDateTime;
 import org.junit.jupiter.api.Test;

@@ -2,7 +2,6 @@ package com.documind.kb.service.impl;
 import com.mzt.logapi.starter.annotation.LogRecord;
 import com.documind.foundation.constants.BizChangeLogContext;
 
-
 import cn.hutool.core.bean.BeanUtil;
 import cn.hutool.core.lang.Assert;
 import cn.hutool.core.util.IdUtil;
@@ -10,7 +9,6 @@ import com.documind.doc.chunk.blockaware.DocumentChunkingService;
 import com.documind.doc.parser.DocumentExtractor;
 import com.documind.foundation.context.UserContext;
 import com.documind.foundation.database.PageResult;
-import com.documind.repository.vector.model.VectorChunk;
 import com.documind.foundation.exceptions.ClientException;
 import com.documind.foundation.exceptions.ServiceException;
 import com.documind.foundation.mq.producer.MessageQueueProducer;

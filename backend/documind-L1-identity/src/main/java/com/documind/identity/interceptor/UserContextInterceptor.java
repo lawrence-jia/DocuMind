@@ -7,7 +7,6 @@ import com.documind.identity.dao.mapper.UserMapper;
 import com.documind.foundation.constants.CommonConstants;
 import com.documind.foundation.context.LoginUser;
 import com.documind.foundation.context.UserContext;
-import com.documind.foundation.exceptions.ClientException;
 import jakarta.servlet.DispatcherType;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;

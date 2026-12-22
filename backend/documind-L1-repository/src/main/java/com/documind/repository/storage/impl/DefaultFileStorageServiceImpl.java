@@ -12,7 +12,6 @@ import lombok.extern.slf4j.Slf4j;
 import com.documind.foundation.file.FileFormats;
 import org.redisson.api.RLock;
 import org.redisson.api.RedissonClient;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.web.multipart.MultipartFile;
 

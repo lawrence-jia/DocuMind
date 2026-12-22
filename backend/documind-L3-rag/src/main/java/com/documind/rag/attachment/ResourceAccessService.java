@@ -3,7 +3,6 @@ package com.documind.rag.attachment;
 import com.documind.foundation.exceptions.ClientException;
 import com.documind.identity.dao.mapper.UserMapper;
 import com.documind.kb.dao.mapper.*;
-import com.documind.rag.dao.entity.ConversationDO;
 import com.documind.rag.dao.mapper.*;
 import com.documind.repository.resource.*;
 

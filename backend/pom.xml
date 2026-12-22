@@ -15,8 +15,8 @@
         <java.version>17</java.version>
         <documind.revision>unknown</documind.revision>
         <documind.sourceDirty>unknown</documind.sourceDirty>
-        <maven.compiler.source>17</maven.compiler.source>
-        <maven.compiler.target>17</maven.compiler.target>
+        <maven.compiler.source>${java.version}</maven.compiler.source>
+        <maven.compiler.target>${java.version}</maven.compiler.target>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
 
         <!-- Dependency Versions -->
@@ -24,9 +24,7 @@
         <protobuf.version>4.33.2</protobuf.version>
         <spring-boot.version>3.5.7</spring-boot.version>
         <postgresql.version>42.7.3</postgresql.version>
-        <redis.version>3.3.0</redis.version>
         <lombok.version>1.18.32</lombok.version>
-        <springdoc.version>2.5.0</springdoc.version>
         <hutool.version>5.8.33</hutool.version>
         <satoken.version>1.45.0</satoken.version>
         <transmittable-thread-local.version>2.14.5</transmittable-thread-local.version>
@@ -87,8 +85,6 @@
                 <version>${postgresql.version}</version>
             </dependency>
 
-            <!-- Spring Data Redis (managed by Spring Boot BOM) -->
-
             <!-- SaToken -->
             <dependency>
                 <groupId>cn.dev33</groupId>
@@ -114,13 +110,6 @@
                 <artifactId>lombok</artifactId>
                 <version>${lombok.version}</version>
                 <scope>provided</scope>
-            </dependency>
-
-            <!-- SpringDoc OpenAPI -->
-            <dependency>
-                <groupId>org.springdoc</groupId>
-                <artifactId>springdoc-openapi-starter-webmvc-ui</artifactId>
-                <version>${springdoc.version}</version>
             </dependency>
 
             <!-- Internal Modules -->
@@ -155,13 +144,12 @@
                 <version>${project.version}</version>
             </dependency>
 
-            <!-- 阿里巴巴 TTL  -->
+            <!-- 阿里巴巴 TTL -->
             <dependency>
                 <groupId>com.alibaba</groupId>
                 <artifactId>transmittable-thread-local</artifactId>
                 <version>${transmittable-thread-local.version}</version>
             </dependency>
-
 
             <!-- AWS S3 SDK (v2) -->
             <dependency>
@@ -191,7 +179,6 @@
                 <version>${gson.version}</version>
             </dependency>
         </dependencies>
-
     </dependencyManagement>
 
     <!-- 所有子模块共享的依赖（自动继承） -->
@@ -241,7 +228,5 @@
                 </plugin>
             </plugins>
         </pluginManagement>
-
-
     </build>
 </project>

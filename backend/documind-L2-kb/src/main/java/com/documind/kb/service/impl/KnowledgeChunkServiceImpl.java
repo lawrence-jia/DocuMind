@@ -2,7 +2,6 @@ package com.documind.kb.service.impl;
 import com.mzt.logapi.starter.annotation.LogRecord;
 import com.documind.foundation.constants.BizChangeLogContext;
 
-
 import cn.hutool.core.bean.BeanUtil;
 import cn.hutool.core.collection.CollUtil;
 import cn.hutool.core.lang.Assert;
@@ -23,7 +22,6 @@ import com.documind.kb.dao.entity.KnowledgeDocumentDO;
 import com.documind.kb.dao.mapper.KnowledgeBaseMapper;
 import com.documind.kb.dao.mapper.KnowledgeChunkMapper;
 import com.documind.kb.dao.mapper.KnowledgeDocumentMapper;
-import com.documind.kb.enums.DocumentStatus;
 import com.documind.kb.service.KnowledgeChunkService;
 import com.documind.repository.vector.VectorStoreService;
 import com.documind.repository.embedding.ChunkEmbeddingService;

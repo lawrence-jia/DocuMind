@@ -33,6 +33,23 @@
 
     <build>
         <extensions><extension><groupId>kr.motd.maven</groupId><artifactId>os-maven-plugin</artifactId><version>1.7.1</version></extension></extensions>
+        <resources>
+            <resource><directory>src/main/resources</directory></resource>
+            <!-- 同一份许可同时保留在 JAR 的两个既有路径下。 -->
+            <resource>
+                <directory>${project.basedir}/../licenses</directory>
+                <targetPath>META-INF/licenses</targetPath>
+                <includes>
+                    <include>NOTICE.WeKnora.md</include>
+                    <include>WEKNORA-LICENSE</include>
+                </includes>
+            </resource>
+            <resource>
+                <directory>${project.basedir}/../licenses</directory>
+                <targetPath>META-INF</targetPath>
+                <includes><include>WEKNORA-LICENSE</include></includes>
+            </resource>
+        </resources>
         <plugins>
             <plugin>
                 <groupId>org.xolstice.maven.plugins</groupId><artifactId>protobuf-maven-plugin</artifactId><version>0.6.1</version>

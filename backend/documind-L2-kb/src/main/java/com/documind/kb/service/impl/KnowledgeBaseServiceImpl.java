@@ -2,7 +2,6 @@ package com.documind.kb.service.impl;
 import com.mzt.logapi.starter.annotation.LogRecord;
 import com.documind.foundation.constants.BizChangeLogContext;
 
-
 import cn.hutool.core.bean.BeanUtil;
 import cn.hutool.core.collection.CollUtil;
 import com.documind.foundation.context.UserContext;
@@ -16,7 +15,6 @@ import com.documind.kb.controller.dto.KnowledgeBasePageDTO;
 import com.documind.kb.controller.dto.KnowledgeBaseUpdateDTO;
 import com.documind.kb.controller.vo.KnowledgeBaseVO;
 import com.documind.kb.dao.entity.KnowledgeBaseDO;
-import com.documind.kb.dao.entity.KnowledgeDocumentDO;
 import com.documind.kb.dao.mapper.KnowledgeBaseMapper;
 import com.documind.kb.dao.mapper.KnowledgeDocumentMapper;
 import com.documind.kb.mq.event.KnowledgeBaseCleanupEvent;

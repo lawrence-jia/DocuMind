@@ -16,7 +16,7 @@
     <description>L2 Knowledge Base - KnowledgeBase/Chunk/Document management</description>
 
     <dependencies>
-        <!-- 依赖 foundation：统一响应、异常、用户上下文、MyBatis 配置 -->
+        <!-- 依赖 foundation 提供统一响应、异常、用户上下文和 jOOQ 支持 -->
         <dependency>
             <groupId>com.documind</groupId>
             <artifactId>documind-L0-foundation</artifactId>
@@ -28,7 +28,7 @@
             <artifactId>documind-L1-repository</artifactId>
         </dependency>
 
-        <!-- 依赖 doc：分块算法（ChunkingMode/ChunkingService 等） -->
+        <!-- 依赖 doc 提供文档解析和分块 -->
         <dependency>
             <groupId>com.documind</groupId>
             <artifactId>documind-L1-doc</artifactId>

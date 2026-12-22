@@ -85,7 +85,12 @@ class ProductInfrastructureIT {
                         """);
             }
             DatabaseMigrations.migrate(flyway, false);
-            assertEquals("24", DatabaseMigrations.current(flyway));
+            assertEquals(0, flyway.info().pending().length);
+            try (var c = connect(target); var q = c.createStatement();
+                 var rows = q.executeQuery("SELECT fallback_policy FROM t_knowledge_base WHERE id='legacy-kb'")) {
+                assertTrue(rows.next());
+                assertEquals("STRICT_ABSTAIN", rows.getString(1));
+            }
             try (var c = connect(target); var q = c.createStatement(); var rows = q.executeQuery("""
                     SELECT d.chunk_strategy, d.chunk_config->>'chunkSize', d.chunk_config->>'overlapSize',
                            t.chunk_strategy, t.status, t.reprocess_stage

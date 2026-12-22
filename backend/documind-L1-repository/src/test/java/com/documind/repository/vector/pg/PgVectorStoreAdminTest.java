@@ -13,7 +13,6 @@ import com.documind.repository.vector.config.RagVectorProperties;
 import com.documind.repository.vector.model.VectorSpaceId;
 
 import org.jooq.DSLContext;
-import org.jooq.Record;
 import org.jooq.Result;
 import org.jooq.ResultQuery;
 import org.junit.jupiter.api.Test;

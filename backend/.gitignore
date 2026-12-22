@@ -7,4 +7,13 @@ log/
 kafka-logs/
 generated/
 temp/
-build/
+
+# Spring Initializr and IDE files local to the foundation module
+/documind-L0-foundation/HELP.md
+/documind-L0-foundation/nbproject/private/
+/documind-L0-foundation/nbbuild/
+/documind-L0-foundation/nbdist/
+/documind-L0-foundation/.nb-gradle/
+.apt_generated/
+!**/src/main/**/target/
+!**/src/test/**/target/

@@ -16,7 +16,6 @@ import org.junit.jupiter.api.Test;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.List;
-import java.util.Map;
 
 class KnowledgeRetrievalContextTest {
 

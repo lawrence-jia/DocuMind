@@ -1,8 +1,6 @@
 package com.documind.app.dashboard.dao.mapper;
 
-import com.documind.foundation.database.JooqPgSupport;
 import lombok.RequiredArgsConstructor;
-import org.jooq.Condition;
 import org.jooq.DSLContext;
 import org.jooq.Field;
 import org.jooq.impl.DSL;

@@ -6,8 +6,6 @@ package com.documind.jooq;
 
 import com.documind.jooq.tables.DocumindCurrentRetrievalPatchAt;
 import com.documind.jooq.tables.DocumindRetrievalPatchSourceAt;
-import com.documind.jooq.tables.PgStatStatements;
-import com.documind.jooq.tables.PgStatStatementsInfo;
 import com.documind.jooq.tables.TBizChangeLog;
 import com.documind.jooq.tables.TChatAttachment;
 import com.documind.jooq.tables.TChatTask;
@@ -63,7 +61,6 @@ import com.documind.jooq.tables.TWikiPageSource;
 import com.documind.jooq.tables.VRetrievalCurrentPatch;
 import com.documind.jooq.tables.VRetrievalPatchSource;
 import com.documind.jooq.tables.VRetrievalPatchSourceCandidate;
-import com.documind.jooq.tables.records.PgStatStatementsRecord;
 import com.documind.jooq.tables.records.TRetrievalPatchRecord;
 import com.documind.jooq.tables.records.VRetrievalPatchSourceCandidateRecord;
 
@@ -157,50 +154,6 @@ public class Tables {
             asOf
         );
     }
-
-    /**
-     * The table <code>public.pg_stat_statements</code>.
-     */
-    public static final PgStatStatements PG_STAT_STATEMENTS = PgStatStatements.PG_STAT_STATEMENTS;
-
-    /**
-     * Call <code>public.pg_stat_statements</code>.
-     */
-    public static Result<PgStatStatementsRecord> PG_STAT_STATEMENTS(
-          Configuration configuration
-        , Boolean showtext
-    ) {
-        return configuration.dsl().selectFrom(com.documind.jooq.tables.PgStatStatements.PG_STAT_STATEMENTS.call(
-              showtext
-        )).fetch();
-    }
-
-    /**
-     * Get <code>public.pg_stat_statements</code> as a table.
-     */
-    public static PgStatStatements PG_STAT_STATEMENTS(
-          Boolean showtext
-    ) {
-        return com.documind.jooq.tables.PgStatStatements.PG_STAT_STATEMENTS.call(
-            showtext
-        );
-    }
-
-    /**
-     * Get <code>public.pg_stat_statements</code> as a table.
-     */
-    public static PgStatStatements PG_STAT_STATEMENTS(
-          Field<Boolean> showtext
-    ) {
-        return com.documind.jooq.tables.PgStatStatements.PG_STAT_STATEMENTS.call(
-            showtext
-        );
-    }
-
-    /**
-     * The table <code>public.pg_stat_statements_info</code>.
-     */
-    public static final PgStatStatementsInfo PG_STAT_STATEMENTS_INFO = PgStatStatementsInfo.PG_STAT_STATEMENTS_INFO;
 
     /**
      * 业务数据变更审计日志表

@@ -13,7 +13,7 @@
 
     <artifactId>documind-L0-foundation</artifactId>
     <name>documind-L0-foundation</name>
-    <description>L0 Foundation - Result/exceptions/context/MyBatis config</description>
+    <description>L0 Foundation - Results, exceptions, request context and jOOQ support</description>
 
     <properties>
         <flyway.version>11.7.2</flyway.version>
@@ -25,17 +25,6 @@
 
     <dependencies>
         <dependency><groupId>io.github.mouzt</groupId><artifactId>bizlog-sdk</artifactId></dependency>
-        <!-- 基础 Spring 支持（@ConfigurationProperties、util 等） -->
-        <dependency>
-            <groupId>org.springframework.boot</groupId>
-            <artifactId>spring-boot-starter</artifactId>
-        </dependency>
-
-        <dependency>
-            <groupId>org.springframework.boot</groupId>
-            <artifactId>spring-boot-starter-test</artifactId>
-            <scope>test</scope>
-        </dependency>
 
         <!-- Hutool 工具包：字符串/集合等常用工具 -->
         <dependency>
@@ -53,6 +42,12 @@
         <dependency>
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-jooq</artifactId>
+        </dependency>
+        <!-- 编译 jOOQ Settings 时需要读取 JAXB 注解。 -->
+        <dependency>
+            <groupId>jakarta.xml.bind</groupId>
+            <artifactId>jakarta.xml.bind-api</artifactId>
+            <scope>provided</scope>
         </dependency>
 
         <!-- SaToken：登录态拦截等通用认证能力 -->
@@ -135,7 +130,8 @@
                                 <database>
                                     <name>org.jooq.meta.postgres.PostgresDatabase</name>
                                     <inputSchema>public</inputSchema>
-                                    <excludes>flyway_schema_history</excludes>
+                                    <!-- 只生成业务表、视图和自定义函数，排除数据库扩展提供的对象。 -->
+                                    <includes>t_.*|v_.*|documind_.*</includes>
                                 </database>
                                 <generate>
                                     <javaTimeTypes>true</javaTimeTypes>
