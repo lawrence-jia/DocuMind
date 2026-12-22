@@ -67,4 +67,4 @@ uv run python -m grpc_tools.protoc -I proto --python_out=proto --grpc_python_out
 
 默认预算：文件 50 MiB、PDF 500 页、图片总量 64 MiB、正文 200 万字符、两个解析工作进程。OCR 需要 Tesseract 的相应语言包；容器默认包含 `chi_sim+eng`。
 
-本机 `rag.document.multimodal.enabled=false`，内置引擎在解析阶段处理扫描页。开启图片增强后，知识库可将 PDF 图片 OCR 推迟到切块后的独立任务，聊天附件仍在解析时识别。流程见[文档入库](../../docs/02-architecture/03-document-pipeline.md)。
+本机 `rag.document.multimodal.enabled=false`，内置引擎在解析阶段处理扫描页。开启图片增强后，知识库可将 PDF 图片 OCR 推迟到切块后的独立任务，聊天附件仍在解析时识别。流程见[文档入库](../../docs/ingestion.md)。

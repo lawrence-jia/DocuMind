@@ -1,6 +1,6 @@
 # DocuMind
 
-DocuMind 是支持快速回答和智能推理的知识库问答系统。回答可通过引用回查原文，管理员可按知识库设置[无依据时的回答策略](docs/02-architecture/11-evidence-policy.md)。
+DocuMind 是支持快速回答和智能推理的知识库问答系统。回答可通过引用回查原文，管理员可按知识库设置[无依据时的回答策略](docs/evidence-policy.md)。
 
 ## 本地启动
 
@@ -15,4 +15,4 @@ DocuMind 是支持快速回答和智能推理的知识库问答系统。回答�
 
 ## 项目文档
 
-[架构总览](docs/02-architecture/01-overview.md) · [后端设计](docs/02-architecture/02-backend-design.md) · [文档解析](backend/docreader/README.md) · [前端开发](frontend/README.md) · [项目图解](docs/diagrams/README.md) · [DM200 测评](evaluation/README.md)
+[架构总览](docs/architecture.md) · [文档解析](backend/docreader/README.md) · [前端开发](frontend/README.md) · [项目图解](docs/diagrams/index.html) · [DM200 测评](evaluation/README.md)

@@ -43,20 +43,20 @@ V8 的向量和普通重排模型分别是 `BAAI/bge-m3` 与 `BAAI/bge-reranker-
 | --- | --- | --- |
 | 上传语料、只读验收 | [prepare_dm200.py](prepare_dm200.py)、[verify_dm200.py](verify_dm200.py) | 上传后由服务端向量化 |
 | 限额抽测 | [probe_agent.py](probe_agent.py) | 问答和判分，每批最多 4 题 |
-| 对比两个本机实例 | [compare_agent.py](compare_agent.py) | 两端各预热 1 题、测 20 题，共 42 次问答，详见[配对试验](../docs/02-architecture/07-jev-agent.md) |
+| 对比两个本机实例 | [compare_agent.py](compare_agent.py) | 两端各预热 1 题、测 20 题，共 42 次问答，详见[配对试验](../docs/agent.md#配对验证) |
 | 正式问答 | [run_dm200.py](run_dm200.py) | Documind快速回答或 Documind智能推理 |
 | 冻结和统计检索 | [measure_dm200.py](measure_dm200.py) 调用 [prepare_judge.py](prepare_judge.py) 共享题库读取和证据校验 | 否 |
 | 盲评 | [judge_dm200.py](judge_dm200.py) | 仅判分 |
 | 单轮报告、跨轮配对 | [report_dm200.py](report_dm200.py) | 否 |
 | 离线单元测试 | [test_dm200.py](test_dm200.py) | 否 |
 
-[检索反馈回放](replay_search_feedback.py)使用单独的标注数据，操作方式见[反馈索引说明](../docs/反馈索引.md)。[回放单元测试](test_replay_search_feedback.py)使用模拟响应，和 DM200 单元测试一起运行。
+[检索反馈回放](replay_search_feedback.py)使用单独的标注数据，操作方式见[反馈索引说明](../docs/feedback.md)。[回放单元测试](test_replay_search_feedback.py)使用模拟响应，和 DM200 单元测试一起运行。
 
 以下命令在仓库根目录执行。正式问答和限额抽测需要安装了 `requests` 的 Python 环境，离线处理仅需 Python 3.9+ 标准库。
 
 ## 限额小样本
 
-正式问答和限额抽测会核对数据库中 DM200 库的 `fallback_policy`。只有 `STRICT_ABSTAIN` 才能启动，避免将通用回答计入有据正确率。详见[回答依据与兜底策略](../docs/02-architecture/11-evidence-policy.md)。
+正式问答和限额抽测会核对数据库中 DM200 库的 `fallback_policy`。只有 `STRICT_ABSTAIN` 才能启动，避免将通用回答计入有据正确率。详见[回答依据与兜底策略](../docs/evidence-policy.md)。
 
 日常调优先运行 `python3 -B -m unittest discover -s evaluation`。这个命令不调用模型。需要真实抽测时用 [probe_agent.py](probe_agent.py)，必须明确给出题号和独立的结果目录。例如下面的命令会消耗 **4 道问答及其判分** 的额度。每道智能推理可能包含多次生成和 JEV 调用。
 
@@ -80,7 +80,7 @@ python3 evaluation/report_dm200.py --out "$out"
 
 示例使用 Documind智能推理。切换到 Documind快速回答时，将问答命令中的 `--mode AGENT` 改为 `--mode QUICK`，使用另一个新目录。单并发使用 `--concurrency 1`。测量命令只读问答和链路，校验通过后把判分输入和检索指标写入 `$out/judged/`。`--server-timings` 指定服务端计时，省略时使用客户端计时。报告保留两种计时下的成功请求、首次尝试和含重试累计耗时。
 
-封盘归档使用当时的平铺目录和双通道判分格式，直接查阅已有的 `report.md` 和 `summary.json`。历史实测见[首版故障复盘](../docs/历史评测/agent-dm200.md)和[共享检索后的 DM200 对照](../docs/历史评测/agent-shared.md)。
+封盘归档使用当时的平铺目录和双通道判分格式，直接查阅已有的 `report.md` 和 `summary.json`。
 
 ## 一套题，三个分母
 

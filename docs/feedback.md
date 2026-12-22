@@ -1,6 +1,6 @@
 # 用反馈索引修复漏召回
 
-当用户反复用“断网几天会丢数据”提问，而文档只写“缓存保留时长”时，可以把经过复核的常用问法关联到已发布原文。先用[问答追踪](02-architecture/04-rag-pipeline.md)确认问题发生在召回阶段。若证据已经送到模型，先排查上下文和生成。
+当用户反复用“断网几天会丢数据”提问，而文档只写“缓存保留时长”时，可以把经过复核的常用问法关联到已发布原文。先用[检索链路](retrieval.md)确认问题发生在召回阶段。若证据已经送到模型，先排查上下文和生成。
 
 [管理接口](../backend/documind-L3-rag/src/main/java/com/documind/rag/controller/RetrievalFeedbackController.java)要求管理员角色，以下路径都相对 `/api/documind/rag/retrieval-feedback/{kb}`。线上默认 `rag.chat.feedback-kinds` 为空。发布后还需启用对应类型才能用于普通问答。
 
@@ -38,7 +38,7 @@ python3 evaluation/replay_search_feedback.py heldout.jsonl --api "$api" --kinds 
 
 ## 自动学习的边界
 
-[问法学习](../backend/documind-L3-rag/src/main/java/com/documind/rag/service/RetrievalMemoryService.java)对单个知识库执行。模型提出最多两个补查词，服务端在原文中定位新增引句，预览草稿并检查原问题与回归问题。通过检查的问法会自动发布。该流程借鉴了[早期调研中的 ERM 方法](https://arxiv.org/html/2602.05152v1)，使用可撤回的词法索引。
+[问法学习](../backend/documind-L3-rag/src/main/java/com/documind/rag/service/RetrievalMemoryService.java)对单个知识库执行。模型提出最多两个补查词，服务端在原文中定位新增引句，预览草稿并检查原问题与回归问题。通过检查的问法会自动发布。管理员可以用上面的发布接口停用已发布的词法索引。
 
 适配文件每行提供 `id`、`split: "adapt"`、`kb` 和 `question`。回归文件每行提供 `split: "regression"`、`kb` 和 `question`。每个样本需有同库的 1 至 3 条不同于原问题的回归问句。最终评测集单独保留，避免把评测题写入索引。
 

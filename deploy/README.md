@@ -20,7 +20,7 @@
 
 启动器默认只启动一个 Java 进程。`rag.cluster.enabled` 默认在本地部署配置中打开，单节点可直接运行。多节点部署时，各节点连接相同的 PostgreSQL、Redis、对象存储及 RocketMQ，保持模型、检索设置和时区一致。管理端配置保存在本机文件中，多节点需由部署流程同步配置。切换集群模式前应先让现有问答结束，再一起更新所有节点。
 
-网关应关闭 SSE 缓冲，透传 `Authorization`，允许 `/rag/v3/resume` 和 `/rag/v3/stop` 路由到任意节点。首次提交使用唯一的 `requestId`，重试保留请求体。HTTP 409 时按返回的任务 ID 续传，HTTP 429 时遵循 `Retry-After`。详见[双实例验证](../docs/优化.md)。
+网关应关闭 SSE 缓冲，透传 `Authorization`，允许 `/rag/v3/resume` 和 `/rag/v3/stop` 路由到任意节点。首次提交使用唯一的 `requestId`，重试保留请求体。HTTP 409 时按返回的任务 ID 续传，HTTP 429 时遵循 `Retry-After`。详见[双实例验证](../docs/chat-tasks.md)。
 
 ## 配置与端口
 
@@ -46,20 +46,20 @@
 
 在私有 `deploy/.env` 中设置 `SILICONFLOW_API_KEY`，供向量和 BGE 重排接口使用。默认兼容模式的证据判定、回答与 Agent 规划经本机网关调用，读取 `CHAT_API_KEY`。
 
-V8 的[部署配置](application.yml)让 JEV 和快速问答共用本机 WorkBuddyAI 网关及 `CHAT_API_KEY`。智能推理的生成模型由 Keel 独立加载，使用 `KEEL_MODEL=workbuddy-ai/deepseek-v4.1-flash` 和 `KEEL_MODEL_URL=http://127.0.0.1:3425/v1/chat/completions`。请在 Keel 进程环境中设置对应密钥，详见[接入说明](../docs/02-architecture/06-keel-agent.md)。
+V8 的[部署配置](application.yml)让 JEV 和快速回答共用本机 WorkBuddyAI 网关及 `CHAT_API_KEY`。智能推理的生成模型由 Keel 独立加载，使用 `KEEL_MODEL=workbuddy-ai/deepseek-v4.1-flash` 和 `KEEL_MODEL_URL=http://127.0.0.1:3425/v1/chat/completions`。请在 Keel 进程环境中设置对应密钥，详见[接入说明](../docs/agent.md)。
 
 项目启动时不再自动读取用户目录的 `~/.config/documind/jev.properties`。如需复现历史 System One 实验，可以显式传入 `--spring.config.additional-location="file:$HOME/.config/documind/jev.properties"`。请同时配置协议、地址、模型及密钥，并在系统诊断中核对生效值。
 
-JEV 会将相关查询、对话上下文或候选片段发给判定服务。批量处理前需确认语料可外发并核对额度。默认关闭跨请求合批，单次重排最多处理 20 条候选。快速问答可额外让 JEV 从最多 4 个宿主准备的证据片段中选择一个直接回答，JEV 只返回候选 ID，正文由本机从快照中组装。低置信度或复杂问题自动回到对话模型。
+JEV 会将相关查询、对话上下文或候选片段发给判定服务。批量处理前需确认语料可外发并核对额度。默认关闭跨请求合批，单次重排最多处理 20 条候选。快速回答可额外让 JEV 从最多 4 个宿主准备的证据片段中选择一个直接回答，JEV 只返回候选 ID，正文由本机从快照中组装。低置信度或复杂问题自动回到对话模型。
 
 - 默认向量模型为 `bge-m3-1024`。客户端向 `/v1/embeddings` 发送文本数组，使用模型原生 1,024 维浮点输出。服务不接受 `dimensions` 参数，因此保留 `send-dimensions: false`。客户端仍逐条校验向量长度和数值。
 - 文档向量化每批最多 64 条、64,000 个字符。单实例按 `ai.embedding-ingest-rpm` 和 `ai.embedding-ingest-tpm` 平滑发出请求，分别设为 1,500 次和 440,000 token 每分钟。先按文本的 UTF-8 字节数估算用量，再用响应中的 `usage` 修正下一批发送时间。缺少用量时沿用估算。设置为 0 可关闭对应限制。
 - 以上参数只控制后台入库，在线查询和入库仍共享单实例的 8 个向量请求名额（`rag.limits.embedding`）。多实例共用同一账户时按实例分配额度，并给查询留出余量。遇到 HTTP 429，仅重试当前小批次，最多四次。在线查询、超时及其他 HTTP 错误不使用该重试策略。
 - Flyway V24 将文档向量和检索补丁向量迁至 `vector(1024)`。如存在旧模型向量，迁移会中止以保护数据。先保留原始文档和标注、确认旧索引已安全退役，再迁移并重新入库。不同模型的旧向量不能通过填零或截断转换。
 - 有多个候选时，优先使用 JEV 判断证据必要性。JEV 不可用或没有返回排序时，使用 BGE 重排，再失败时保留 RRF 顺序。BGE 请求设置 `return_documents=true`，`top_n` 为当前批次的候选数。系统按返回的索引和分数排序，引用正文取自本地分块。
-- `rag.chat.jev-quick-answer-enabled=true` 时，简单且证据充分的快速问答会走 JEV choice 选择路径。`RAG_CHAT_JEV_QUICK_ANSWER_SIMPLE_ONLY=false` 才允许复杂问题尝试该路径，生产环境建议保持默认值。
+- `rag.chat.jev-quick-answer-enabled=true` 时，简单且证据充分的快速回答会走 JEV choice 选择路径。`RAG_CHAT_JEV_QUICK_ANSWER_SIMPLE_ONLY=false` 才允许复杂问题尝试该路径，生产环境建议保持默认值。
 
-本地配置启用检索诊断和动态补查。Flyway V26 将所有已有知识库默认设为 `STRICT_ABSTAIN`。管理员可在知识库编辑页单独开启[通用知识兜底](../docs/02-architecture/11-evidence-policy.md)。生成式知识库问答需要可用的 JEV 核验服务。问答并发上限为每个 JVM 8 个任务。双实例验证脚本单独限制为每个 JVM 4 个。
+本地配置启用检索诊断和动态补查。Flyway V26 将所有已有知识库默认设为 `STRICT_ABSTAIN`。管理员可在知识库编辑页单独开启[通用知识兜底](../docs/evidence-policy.md)。生成式知识库问答需要可用的 JEV 核验服务。问答并发上限为每个 JVM 8 个任务。双实例验证脚本单独限制为每个 JVM 4 个。
 
 ## 文档解析
 
