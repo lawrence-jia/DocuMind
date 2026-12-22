@@ -277,4 +277,22 @@ class JevDecisionPolicyTest {
         assertEquals(VerifyVerdict.NEEDS_RESEARCH,
                 JevDecisionPolicy.decideAnswerReview(false, true, List.of(), border, 1, true, true, true).verdict());
     }
+
+    @Test void nullGapBehavesLikeAnOmittedPointer() {
+        String query = "How long is the refund window and how do I file a request?";
+        var scores = intakePayload(ACTION_SEARCH_MORE, .92, .04, .86, .06, .04, .15, .10, .98, .2);
+        scores.putObject("lead").put("type", "noul").put("noul", .94);
+        assertNotNull(intakeGap(query, 3, scores, decideIntake(scores)));
+        scores.withObject("/select").putNull("gap");
+        assertEquals(new IntakeGap(query, 0, true), intakeGap(query, 3, scores, decideIntake(scores)));
+    }
+
+    @Test void borderlineSupportRequiresIndependentAgreementAndGoodCitations() {
+        var raw = reviewPayload(.95, .75, .05, .01, .98);
+        assertEquals(VerifyVerdict.NEEDS_REPAIR, decideAnswerReview(false, true, List.of(), raw, 2, false, true).verdict());
+        raw.putObject("misread").put("type", "noul").put("noul", .02);
+        assertEquals(VerifyVerdict.PERMIT, decideAnswerReview(false, true, List.of(), raw, 2, false, true).verdict());
+        raw.withObject("/bad_citation").put("noul", .21);
+        assertEquals(VerifyVerdict.NEEDS_REPAIR, decideAnswerReview(false, true, List.of(), raw, 2, false, true).verdict());
+    }
 }

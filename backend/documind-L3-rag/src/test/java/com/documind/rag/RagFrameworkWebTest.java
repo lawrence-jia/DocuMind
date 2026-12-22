@@ -212,7 +212,7 @@ class RagFrameworkWebTest {
                         && node.extraData().contains("test-model")));
             } else {
                 verifyNoInteractions(client);
-                verify(tasks).complete("user1", "task", "知识库暂无足够依据回答这个问题，请尝试补充资料或调整问题。", List.of());
+                verify(tasks).complete("user1", "task", "No supporting evidence was found in this knowledge base search.", List.of());
             }
             verify(traceMapper).insertNode(argThat(node -> "USER_TTFT".equals(node.nodeType())));
         } finally {

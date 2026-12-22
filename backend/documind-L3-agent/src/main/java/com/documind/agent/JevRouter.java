@@ -7,7 +7,9 @@ import com.documind.rag.prompt.EvidenceSnapshot;
 import com.documind.rag.prompt.QueryFocus;
 import com.documind.rag.service.AgentChat.JevDecision;
 import com.documind.rag.service.EvidenceState;
+import com.documind.rag.attachment.AttachmentEvidence;
 import com.documind.rag.service.GroundingService;
+import com.documind.rag.service.CitationMarkers;
 import com.documind.repository.rerank.JevDecisionClient;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.keel.hook.ExecutionContext;
@@ -28,13 +30,11 @@ record JevRouter(JevDecisionClient client) {
     private static final int MAX_JEV_PASSAGES = 44;
     private static final int MAX_JEV_PASSAGE_CHARS = 1800;
     private static final int MAX_JEV_TOTAL_CHARS = 64_000;
-    private static final java.util.regex.Pattern CITE_NUM = java.util.regex.Pattern.compile("(?:\\[(?:来源)?([0-9]+)]|【(?:来源)?([0-9]+)】)");
     private static final long INTAKE_TIMEOUT_MS = 12_000L;
     private static final long SEARCH_TIMEOUT_MS = 3_500L;
     private static final long FINAL_RESERVE_MS = 18_000L;
     private static final int SOFT_PASSAGE_LIMIT = 20;
     private static final int MAX_SEARCH_CHECKS = 1;
-    private static final long VERIFY_TIMEOUT_MS = 14_000L;
 
     static Map<String, Object> intakeQuestions() {
         var questions = new LinkedHashMap<String, Object>();
@@ -82,7 +82,8 @@ record JevRouter(JevDecisionClient client) {
         questions.put("missing_evidence", noul("Is a required fact or link missing which needs NEW retrieval? No if "
                 + "rereading, correcting a reversal or dropping an unsupported extra claim suffices."));
         questions.put("bad_citation", noul("Is any factual claim uncited, or a [来源N] missing or attached to "
-                + "a claim its passage does not support? Check each clause independently."));
+                + "a claim its passage does not support? A named attachment may support a claim by file name. "
+                + "Check each clause independently."));
         questions.put("qualified_partial", noul("Is at least one requested part answered correctly AND every remaining "
                 + "gap explicitly identified as unverified without guessing? No for a complete answer or a refusal."));
         return questions;
@@ -256,11 +257,12 @@ record JevRouter(JevDecisionClient client) {
         long start = System.nanoTime();
         AnswerVerdict verdict;
         try {
-            long budget = Math.max(1_000, Math.min(VERIFY_TIMEOUT_MS, deadline - System.currentTimeMillis() - 1_500));
+            long budget = Math.max(1_000, Math.min(GroundingService.VERIFY_TIMEOUT_MS, deadline - System.currentTimeMillis() - 1_500));
             String query = task.turn.question();
             var passages = boundedPassagesForAnswer(snapshot, draftAnswer, query);
             var state = reviewState(query, draftAnswer, passages);
-            if (task.turn.attachments().present()) state.put("attachments", task.turn.attachments().text());
+            var files = AttachmentEvidence.citedAttachments(draftAnswer, task.turn.attachments().text());
+            if (!files.isEmpty()) state.put("attachments", files);
             if (task.gapLookupIssued || !task.failedChecks.isEmpty()
                     || citedIndices(draftAnswer, snapshot.passages().size()).size() > 1) {
                 state.put("check_focus", true);
@@ -331,10 +333,13 @@ record JevRouter(JevDecisionClient client) {
 
     /** Only a changed or not yet verified answer needs a final call. It shares the turn budget. */
     EvidenceState verifyAnswer(AgentTask task, String answer, EvidenceSnapshot snapshot, int step, long remainingMs) {
-        if (remainingMs < 1_500 || !isAvailable() || !task.tryReserveJevBudget()) return EvidenceState.UNVERIFIED;
+        if (remainingMs < 1_500 || client == null || !client.canVerifyAnswer()) return EvidenceState.UNVERIFIED;
         String question = task.turn.question();
-        var passages = new ArrayList<>(boundedPassagesForAnswer(snapshot, answer, question));
-        if (task.turn.attachments().present()) passages.add("User attachment (cite by file name): " + task.turn.attachments().text());
+        var passages = new ArrayList<String>();
+        if (!citedIndices(answer, snapshot.passages().size()).isEmpty())
+            passages.addAll(boundedPassagesForAnswer(snapshot, answer, question));
+        passages.addAll(AttachmentEvidence.citedAttachments(answer, task.turn.attachments().text()));
+        if (passages.isEmpty() || !task.tryReserveJevBudget()) return EvidenceState.UNVERIFIED;
         long started = System.nanoTime();
         var status = GroundingService.verify(client, question, answer, passages, remainingMs - 500);
         task.recordReceipt(new DecisionReceipt(Stage.FINAL_VERIFY.name(), step, snapshot.id(),
@@ -382,16 +387,7 @@ record JevRouter(JevDecisionClient client) {
     }
 
     static Set<Integer> citedIndices(String answer, int count) {
-        var cited = new LinkedHashSet<Integer>();
-        var m = CITE_NUM.matcher(answer);
-        while (m.find()) {
-            String raw = m.group(1) != null ? m.group(1) : m.group(2);
-            if (raw.length() <= 4 && !raw.startsWith("0")) {
-                int idx = Integer.parseInt(raw) - 1;
-                if (idx >= 0 && idx < count) cited.add(idx);
-            }
-        }
-        return cited;
+        return CitationMarkers.parse(answer, count).indices();
     }
 
     /** Allocate space to cited sources before filling the remaining window. Never renumber sources. */

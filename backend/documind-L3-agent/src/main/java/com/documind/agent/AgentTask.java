@@ -55,6 +55,8 @@ final class AgentTask {
     public int continuationChecks;
     public boolean searchSteered;
     public String verifiedDraft;
+    public String verifiedSnapshot;
+    public double verifiedKbHasAnswer = 1;
     public EvidenceState verifiedState = EvidenceState.UNVERIFIED;
     public EvidenceState evidenceState = EvidenceState.UNVERIFIED;
     public volatile boolean retrievalFailed;

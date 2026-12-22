@@ -4,6 +4,8 @@ import cn.hutool.crypto.digest.DigestUtil;
 import com.documind.agent.JevDecisionPolicy.Focus;
 import com.documind.agent.JevDecisionPolicy.VerifyVerdict;
 import com.documind.rag.service.EvidenceState;
+import com.documind.rag.service.EvidenceGap;
+import com.documind.rag.attachment.AttachmentEvidence;
 import com.documind.rag.service.GroundingService;
 import com.documind.rag.prompt.EvidenceSnapshot;
 import com.documind.rag.prompt.QueryFocus;
@@ -42,7 +44,6 @@ record AgentHooks(AgentStore store, AgentEvidence evidence, JevRouter router, Ob
     }
 
     private static final int MAX_VERIFY_STEERS = 1;
-    private static final double STRONG_VECTOR_MAX_DISTANCE = .35;
 
     private static final Set<String> REGISTERED_TOOLS = Set.of(
             "propose_memory", "search", "search_batch", "list_documents",
@@ -265,23 +266,31 @@ record AgentHooks(AgentStore store, AgentEvidence evidence, JevRouter router, Ob
                 && ctx.getStep() < 10
                 && remainingMs > 18_000;
 
+        if (permitted(task, snapshot, normalized)) return KeelHooks.proceed();
+        int citations = citationCount(normalized, snapshot);
+        boolean isAbstention = citations == 0 && JevDecisionPolicy.looksLikeAbstention(normalized);
+        // File-only drafts are reviewed once at finalization with only the named attachments.
+        if (citations == 0 && !AttachmentEvidence.citedAttachments(normalized, task.turn.attachments().text()).isEmpty())
+            return KeelHooks.proceed();
+
         if (!canRepair) {
+            // A completed lookup may add no passages. Review only a previously unverified
+            // refusal, never issue another steer, retry a failed review or verify a mere assess.
+            if (isAbstention && !snapshot.passages().isEmpty() && task.searchRounds >= 2
+                    && !task.turn.attachments().present() && !task.retrievalFailed && !task.reviewFailed) {
+                var verdict = router.reviewDraftAnswer(task, normalized, snapshot, true, List.of(), ctx, false, false);
+                saveReview(task, normalized, snapshot, true, verdict);
+            }
             return KeelHooks.proceed();
         }
 
-        // Stage 1: Deterministic structural pre-validation (zero JEV calls).
         var structuralErrors = new ArrayList<String>();
-        boolean isAbstention = JevDecisionPolicy.looksLikeAbstention(normalized)
-                && citationCount(normalized, snapshot) == 0;
         if (normalized.isBlank()) {
             structuralErrors.add("回答为空");
-        } else {
-            int citations = citationCount(normalized, snapshot);
-            if (citations < 0) {
-                structuralErrors.add("包含越界或格式损坏的引用编号（当前有效范围 1 至 " + snapshot.passages().size() + "）");
-            } else if (!snapshot.passages().isEmpty() && !isAbstention && citations == 0) {
-                structuralErrors.add("回答未在对应事实后标注 [来源N] 引用编号");
-            }
+        } else if (citations < 0) {
+            structuralErrors.add("包含越界或格式损坏的引用编号（当前有效范围 1 至 " + snapshot.passages().size() + "）");
+        } else if (!snapshot.passages().isEmpty() && !isAbstention && citations == 0) {
+            structuralErrors.add("回答未在对应事实后标注 [来源N] 引用编号或真实附件文件名");
         }
         if (!structuralErrors.isEmpty()) {
             var verdict = router.reviewDraftAnswer(task, normalized, snapshot, false, structuralErrors,
@@ -294,7 +303,7 @@ record AgentHooks(AgentStore store, AgentEvidence evidence, JevRouter router, Ob
                 && !task.turn.attachments().present() && !task.retrievalFailed && !task.turn.question().isBlank()
                 && task.turn.question().length() <= 2000 && task.alreadySearched("hybrid", task.turn.question())
                 && !task.alreadySearched("semantic", task.turn.question())) {
-            return requestGapLookup(task, result, new JevDecisionPolicy.IntakeGap(task.turn.question(), 0, true));
+            return requestGapLookup(task, result, ctx.getStep(), new JevDecisionPolicy.IntakeGap(task.turn.question(), 0, true));
         }
 
         // Defer verification until after one specific lookup. A miss still gets a final review.
@@ -306,7 +315,7 @@ record AgentHooks(AgentStore store, AgentEvidence evidence, JevRouter router, Ob
             var gap = task.intakeGap;
             if (gap.source() > 0 || (!task.alreadySearched(gap.mode(), gap.focus())
                     && (!gap.semanticOnly() || task.alreadySearched("hybrid", gap.focus())))) {
-                return requestGapLookup(task, result, gap);
+                return requestGapLookup(task, result, ctx.getStep(), gap);
             }
         }
 
@@ -340,16 +349,35 @@ record AgentHooks(AgentStore store, AgentEvidence evidence, JevRouter router, Ob
                     verdict.directive() + JevRouter.reviewEvidence(task.turn.question(), snapshot, normalized));
         }
 
+        saveReview(task, normalized, snapshot, isAbstention, verdict);
+        return KeelHooks.proceed();
+    }
+
+    private static boolean permitted(AgentTask task, EvidenceSnapshot snapshot, String answer) {
+        return task.verifiedDraft != null && !task.reviewFailed && snapshot.id().equals(task.verifiedSnapshot)
+                && task.verifiedDraft.equals(DigestUtil.sha256Hex(answer))
+                && task.receipts.stream().anyMatch(r -> "ANSWER_VERIFY".equals(r.stage())
+                        && "PERMIT".equals(r.verdict()) && task.verifiedSnapshot.equals(r.snapshotId()));
+    }
+
+    private void saveReview(AgentTask task, String answer, EvidenceSnapshot snapshot, boolean abstention,
+                            JevDecisionPolicy.AnswerVerdict verdict) {
         if (verdict.verdict() == VerifyVerdict.PERMIT && !snapshot.passages().isEmpty()) {
-            task.verifiedDraft = DigestUtil.sha256Hex(normalized);
-            task.verifiedState = isAbstention && citationCount(normalized, snapshot) == 0
-                    ? (verdict.kbHasAnswer() <= JevDecisionPolicy.LOW_GAIN ? EvidenceState.NO_EVIDENCE : EvidenceState.UNVERIFIED)
-                    : verdict.failedChecks().contains("qualified_partial") ? EvidenceState.PARTIAL : EvidenceState.GROUNDED;
+            task.verifiedDraft = DigestUtil.sha256Hex(answer);
+            task.verifiedSnapshot = snapshot.id();
+            task.verifiedKbHasAnswer = verdict.kbHasAnswer();
+            if (abstention) {
+                boolean missing = verdict.kbHasAnswer() <= JevDecisionPolicy.LOW_GAIN
+                        && !verdict.failedChecks().contains("possible_support");
+                task.verifiedState = missing ? EvidenceState.NO_EVIDENCE : EvidenceState.INSUFFICIENT;
+            } else {
+                task.verifiedState = verdict.failedChecks().contains("qualified_partial")
+                        ? EvidenceState.PARTIAL : EvidenceState.GROUNDED;
+            }
         } else if (verdict.verdict() != VerifyVerdict.PERMIT) {
             task.reviewFailed = true;
         }
         store.save(task);
-        return KeelHooks.proceed();
     }
 
     /** Fetch independent queries concurrently, then let search_batch assign all source IDs in one
@@ -379,15 +407,15 @@ record AgentHooks(AgentStore store, AgentEvidence evidence, JevRouter router, Ob
             return null;
         }
         int perQuery = Math.min(limit, AgentEvidence.SINGLE_SEARCH_ADMIT);
-        if (perQuery > AgentEvidence.batchAllowance(task, mode, count, limit)
-                || count * perQuery > AgentEvidence.INITIAL_TOP_K) return null;
+        if (count * perQuery > AgentEvidence.batchBudget(task, mode, count, limit).total()
+                || task.selection.hits().size() + count * perQuery > AgentEvidence.MAX_LEDGER_PASSAGES) return null;
         var args = json.createObjectNode().put("queries", String.join("\n", queries))
                 .put("mode", mode).put("limit", limit);
         var batch = proposed.getToolCalls(0).toBuilder().setName("search_batch").setArgumentsJson(args.toString());
         return proposed.toBuilder().clearToolCalls().addToolCalls(batch).build();
     }
 
-    private HookReply requestGapLookup(AgentTask task, ModelResult result, JevDecisionPolicy.IntakeGap gap) {
+    private HookReply requestGapLookup(AgentTask task, ModelResult result, int step, JevDecisionPolicy.IntakeGap gap) {
         var args = json.createObjectNode();
         String tool;
         if (gap.source() > 0) {
@@ -400,10 +428,10 @@ record AgentHooks(AgentStore store, AgentEvidence evidence, JevRouter router, Ob
         task.gapLookupIssued = true;
         task.intakeGap = null;
         task.recordReceipt(new JevDecisionPolicy.DecisionReceipt(
-                JevDecisionPolicy.Stage.GAP_LOOKUP.name(), 0, task.snapshot, tool, task.focus,
+                JevDecisionPolicy.Stage.GAP_LOOKUP.name(), step, task.snapshot, tool, task.focus,
                 JevDecisionPolicy.FallbackReason.NONE.name(), 0, 0, 0, List.of("coverage", "sufficient")));
         store.save(task);
-        var call = Call.newBuilder().setId("gap-0").setName(tool).setArgumentsJson(args.toString());
+        var call = Call.newBuilder().setId("gap-" + step).setName(tool).setArgumentsJson(args.toString());
         return HookReply.newBuilder().setAction(Action.MODIFY)
                 .setModel(result.toBuilder().clearContent().addToolCalls(call)).build();
     }
@@ -719,10 +747,7 @@ record AgentHooks(AgentStore store, AgentEvidence evidence, JevRouter router, Ob
         var snapshot = evidence.snapshot(task);
         int count = citationCount(answer, snapshot);
         boolean unchanged = snapshot.id().equals(task.snapshot);
-        boolean verified = unchanged && task.verifiedDraft != null
-                && task.verifiedDraft.equals(DigestUtil.sha256Hex(answer))
-                && task.receipts.stream().anyMatch(r -> "ANSWER_VERIFY".equals(r.stage())
-                        && "PERMIT".equals(r.verdict()) && snapshot.id().equals(r.snapshotId()));
+        boolean verified = unchanged && permitted(task, snapshot, answer);
         EvidenceState state = EvidenceState.UNVERIFIED;
         String reason = "ANSWER_REVIEW";
         if (!unchanged) {
@@ -734,23 +759,31 @@ record AgentHooks(AgentStore store, AgentEvidence evidence, JevRouter router, Ob
         } else if (count == 0) {
             // Neither an empty snapshot nor an abstention string is permission to generate.
             reason = "INSUFFICIENT_EVIDENCE";
-            if (confirmedEmpty(task, snapshot, verified)) state = EvidenceState.NO_EVIDENCE;
-            else if (task.turn.attachments().present() && snapshot.passages().isEmpty())
+            if (task.turn.attachments().present() && !task.reviewFailed) {
                 state = router.verifyAnswer(task, answer, snapshot, ctx.getStep(), effectiveRemainingMs(task, ctx));
-            else if (!snapshot.passages().isEmpty() && !verified) reason = "INVALID_CITATION";
+            } else if (confirmedEmpty(task, snapshot, verified)) {
+                state = EvidenceState.NO_EVIDENCE;
+            } else if (verified && !task.retrievalFailed && !task.reviewFailed
+                    && (task.verifiedState == EvidenceState.NO_EVIDENCE || task.verifiedState == EvidenceState.INSUFFICIENT)) {
+                state = EvidenceState.INSUFFICIENT;
+            } else if (!snapshot.passages().isEmpty() && !verified) reason = "INVALID_CITATION";
         } else if (verified && task.verifiedState.supported()) {
             state = task.verifiedState;
         } else if (!task.reviewFailed) {
             // A correction or a previously unseen answer must pass its own final review.
             state = router.verifyAnswer(task, answer, snapshot, ctx.getStep(), effectiveRemainingMs(task, ctx));
+            if (state.supported() && !snapshot.id().equals(evidence.snapshot(task).id())) {
+                state = EvidenceState.UNVERIFIED;
+                reason = "SNAPSHOT_CHANGED";
+            }
         }
         task.evidenceState = state;
         task.finishReason = state.supported() ? "ACCEPTED" : state == EvidenceState.NO_EVIDENCE ? "NO_EVIDENCE" : reason;
         // The general branch lives outside Keel. Never persist an unsupported draft in its memory.
         String approved = switch (state) {
             case GROUNDED, PARTIAL -> answer;
-            case NO_EVIDENCE -> evidence.properties().getFallbackFixedMessage();
-            case UNVERIFIED -> GroundingService.UNVERIFIED_MESSAGE;
+            case NO_EVIDENCE, INSUFFICIENT, UNVERIFIED -> GroundingService.notice(state, task.turn.question(),
+                    evidence.properties().getFallbackFixedMessage());
         };
         task.sources = state.supported() && count > 0 ? snapshot.citations() : List.of();
         task.approved = DigestUtil.sha256Hex(approved);
@@ -765,10 +798,12 @@ record AgentHooks(AgentStore store, AgentEvidence evidence, JevRouter router, Ob
                 || task.searchRounds < 2 || task.jev == null || snapshot.truncated()) return false;
         if (snapshot.passages().isEmpty())
             return "EMPTY".equals(task.jev.route()) && task.selection.hits().isEmpty();
-        if (!verified || task.verifiedState != EvidenceState.NO_EVIDENCE || !task.noInitialLead
-                || !"RESEARCH".equals(task.jev.route())) return false;
-        return task.selection.hits().stream().noneMatch(v -> v.hit().distance() != null
-                && v.hit().distance() <= STRONG_VECTOR_MAX_DISTANCE);
+        if (!verified || task.verifiedState != EvidenceState.NO_EVIDENCE || EvidenceGap.strongHit(snapshot)
+                || !("RESEARCH".equals(task.jev.route()) || "EMPTY".equals(task.jev.route()))) return false;
+        // A matching entity may be present even though the requested attribute is not.
+        // Require two further fruitless searches and a strong negative review in that case.
+        return task.noInitialLead || (task.searchRounds >= 3 && task.noProgressRounds >= 2
+                && task.verifiedKbHasAnswer <= .10);
     }
 
     static int citationCount(String answer, EvidenceSnapshot snapshot) {

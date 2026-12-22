@@ -57,26 +57,39 @@ export default function Answer({ text, sources = [] }: { text: string; sources?:
   const [selected, set] = useState<Source>()
   const components = useMemo<Components>(() => {
     function inline(children: ReactNode) {
-      return (Array.isArray(children) ? children : [children]).map((c) =>
-        typeof c !== 'string'
-          ? c
-          : c.split(/(\[(?:来源)?\d+\]|【(?:来源)?\d+】)/g).map((part, i) => {
-              const s =
-                i % 2 && sources.find((x) => x.index === Number(part.slice(1, -1).replace('来源', '')))
-              return s ? (
-                <button
-                  key={i}
-                  aria-label={'引用 ' + s.index + ' ' + s.docName}
-                  onClick={() => set(s)}
-                  className="cite"
-                >
-                  {s.index}
-                </button>
-              ) : (
-                part
-              )
-            }),
-      )
+      return (Array.isArray(children) ? children : [children]).map((c) => {
+        if (typeof c !== 'string' || !sources.length) return c
+        const parts: ReactNode[] = []
+        let cursor = 0
+        for (const match of c.matchAll(/\[(?:来源)?\d+\]|【(?:来源)?\d+】/g)) {
+          const token = match[0]
+          const start = match.index
+          const end = start + token.length
+          const digits = token.slice(1, -1).replace('来源', '')
+          if (!token.includes('来源')) {
+            const index = token[0] === '[' && start > cursor && /[A-Za-z_$0-9)\]]/.test(c[start - 1])
+            const lineStart = c.lastIndexOf('\n', start) + 1
+            const heading = !c.slice(lineStart, start).trim() && /^[ \t]*[^\s[【]/u.test(c.slice(end))
+            if (index || heading || /^[12]\d{3}$/.test(digits) || c[end] === '(') continue
+          }
+          const source = sources.find((x) => x.index === Number(digits))
+          if (!source) continue
+          parts.push(
+            c.slice(cursor, start),
+            <button
+              key={start}
+              aria-label={'引用 ' + source.index + ' ' + source.docName}
+              onClick={() => set(source)}
+              className="cite"
+            >
+              {source.index}
+            </button>,
+          )
+          cursor = end
+        }
+        parts.push(c.slice(cursor))
+        return parts
+      })
     }
     return {
       img: () => null,

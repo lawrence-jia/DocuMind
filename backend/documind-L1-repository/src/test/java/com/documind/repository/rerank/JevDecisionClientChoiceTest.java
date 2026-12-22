@@ -187,4 +187,40 @@ class JevDecisionClientChoiceTest {
             assertEquals(.91, choice.get().confidence(), 1e-9);
         }
     }
+
+    @Test void onlyRequestedCheckMayAccompanyUnwrappedScores() throws Exception {
+        var props=new JevProperties();props.setEnabled(true);props.setProtocol("openai-chat");
+        props.setUrl("http://127.0.0.1:1/offline");
+        var responses = new java.util.ArrayDeque<>(List.of(
+                "{\"answers\":{\"misread\":0.02},\"check\":null}",
+                "{\"misread\":0.02}",
+                "{\"misread\":0.02,\"check\":null}",
+                "{\"misread\":0.02,\"check\":{\"focus\":\"item\"}}",
+                "{\"misread\":0.02,\"check\":null,\"extra\":1}",
+                "{\"misread\":0.02,\"check\":null}",
+                "{\"misread\":0.02,\"check\":42}",
+                "{\"misread\":0.02}"));
+        var http=new OkHttpClient.Builder().addInterceptor(chain ->
+            new okhttp3.Response.Builder().request(chain.request()).protocol(okhttp3.Protocol.HTTP_1_1)
+                .code(200).message("OK").body(okhttp3.ResponseBody.create(
+                    json.writeValueAsString(Map.of("choices",List.of(Map.of("message",Map.of("content",responses.remove()))))),
+                    okhttp3.MediaType.get("application/json"))).build()).build();
+        try(var client=new JevDecisionClient(props,json,http,new ResourceLimiter(2,1,2,2,2,100,false))) {
+            var state=Map.of("draft_answer","test","check_focus",true);
+            var questions=Map.of("misread",Map.of("type","noul"));
+            for (int i = 0; i < 3; i++)
+                assertEquals(.02, client.evaluate(state, questions, 3000).at("/misread/noul").asDouble());
+            var checked = client.evaluate(state, questions, 3000);
+            assertEquals("item", checked.at("/misread/check/focus").asText());
+            assertThrows(IllegalStateException.class, () -> client.evaluate(state, questions, 3000));
+            assertThrows(IllegalStateException.class, () -> client.evaluate(Map.of("draft_answer", "test"), questions, 3000));
+            assertThrows(IllegalStateException.class, () -> client.evaluate(state, questions, 3000));
+            props.setAgentRoutingEnabled(false);
+            assertFalse(client.canEvaluateAgent());
+            assertTrue(client.canVerifyAnswer());
+            assertEquals(.02, client.verifyAnswer(state, questions, 3000).at("/misread/noul").asDouble());
+            assertTrue(responses.isEmpty());
+        }
+    }
+
 }

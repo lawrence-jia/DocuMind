@@ -209,10 +209,19 @@ class RagIntentRoutingAndFallbackTest {
         }
     }
 
-    @Test
-    void unifiedChatUsesJevThenAnswersWithCitations() {
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"kb", "attachment", "image", "refusal"})
+    void unifiedChatChecksOnlyTheEvidenceUsedByTheAnswer(String scenario) {
         var req = new RagChatRequest("Redis 的持久化方式？", List.of("kb1"), "conv", "adaptive");
-        try (var h = newHarness(req, "", List.of())) {
+        String files = scenario.equals("attachment") ? "[{\"file\":\"notes.txt\",\"content\":\"使用 RDB\"}]" : "";
+        String answer = switch (scenario) {
+            case "attachment" -> "附件 notes.txt 说明使用 RDB。";
+            case "image" -> "图片附件显示使用 RDB。";
+            case "refusal" -> "资料中未提及，无法回答。";
+            default -> "AOF 日志 [来源1]";
+        };
+        allowGeneral("kb1");
+        try (var h = newHarness(req, files, List.of())) {
             var catalog = mock(KnowledgeBaseCatalog.class);
             var search = mock(KnowledgeVectorSearchService.class);
             var embeddings = mock(EmbeddingService.class);
@@ -227,7 +236,14 @@ class RagIntentRoutingAndFallbackTest {
                     {"supported":{"type":"noul","noul":0.97},"complete":{"type":"noul","noul":0.95},
                     "citations":{"type":"noul","noul":0.97},"partial":{"type":"noul","noul":0.02}}
                     """));
-            when(h.client().newCall(any())).thenReturn(response("AOF 日志", " [来源1]"));
+            if (scenario.equals("image")) {
+                when(h.attachments().context("user1", "conv", "qmsg")).thenReturn(
+                        new ChatAttachmentService.Context("", List.of("private-image")));
+                when(h.attachments().visionModel()).thenReturn("test-vision");
+                when(h.client().newCall(any())).thenReturn(response("使用 RDB"), response(answer));
+            } else {
+                when(h.client().newCall(any())).thenReturn(response(answer));
+            }
             var http = new okhttp3.OkHttpClient.Builder().addInterceptor(chain ->
                     new okhttp3.Response.Builder().request(chain.request()).protocol(okhttp3.Protocol.HTTP_1_1)
                             .code(200).message("OK").body(okhttp3.ResponseBody.create(
@@ -247,9 +263,17 @@ class RagIntentRoutingAndFallbackTest {
             when(h.tasks().complete(anyString(),anyString(),anyString(),anyList())).thenReturn(true);
             withRetrieval(h, catalog, search, embeddings, jev).start("user1", req);
             verify(embeddings).embed(req.question(),"model");
-            org.junit.jupiter.api.Assertions.assertTrue(responses.isEmpty());
-            verify(h.tasks()).complete(eq("user1"),eq("task"),eq("AOF 日志 [来源1]"),
-                    argThat(c -> c.size() == 2 && c.get(0).snippet().contains("AOF")));
+            verify(h.client(), times(scenario.equals("image") ? 2 : 1)).newCall(any());
+            org.junit.jupiter.api.Assertions.assertEquals(scenario.equals("refusal") ? 1 : 0, responses.size());
+            if (scenario.equals("kb")) {
+                verify(h.tasks()).complete(eq("user1"), eq("task"), eq(answer),
+                        argThat(c -> c.size() == 2 && c.get(0).snippet().contains("AOF")));
+            } else {
+                String expected = scenario.equals("refusal")
+                        ? GroundingService.notice(EvidenceState.INSUFFICIENT, req.question(), "") : answer;
+                verify(h.tasks()).complete("user1", "task", expected, List.of());
+            }
+            jev.close();
         }
     }
 
@@ -273,9 +297,15 @@ class RagIntentRoutingAndFallbackTest {
             when(h.tasks().complete(anyString(),anyString(),anyString(),anyList())).thenReturn(true);
             withRetrieval(h, catalog, search, null, jev).start("user1", req);
             verify(h.client(), never()).newCall(argThat(call -> call.messages().get(0).content().contains("通用知识")));
-            verify(h.tasks()).complete(eq("user1"), eq("task"), argThat(text ->
-                    text.equals(h.properties().getFallbackFixedMessage()) || text.equals(GroundingService.UNVERIFIED_MESSAGE)),
-                    eq(List.of()));
+            if (partial) {
+                verify(h.tasks()).complete(eq("user1"), eq("task"),
+                        argThat(text -> text.contains("仅展示检索到的原文") && text.contains("RDB 快照")),
+                        argThat(refs -> refs.size() == 1));
+            } else {
+                verify(h.tasks()).complete(eq("user1"), eq("task"), argThat(text ->
+                        text.equals(h.properties().getFallbackFixedMessage()) || text.equals(GroundingService.UNVERIFIED_MESSAGE)),
+                        eq(List.of()));
+            }
         }
     }
 
@@ -388,4 +418,82 @@ class RagIntentRoutingAndFallbackTest {
             verify(h.tasks()).complete("user1", "task", h.properties().getFallbackFixedMessage(), List.of());
         }
     }
+
+    @Test void deletedLibraryDiscardsGeneralDraftWithoutMisreportingModelFailure() {
+        var req = new RagChatRequest("What is a snapshot?", List.of("kb1"), "conv", "deletion");
+        when(policies.requireReady("kb1")).thenReturn(new KnowledgeBaseCatalog.Scope(
+                "kb1", "kb", "coll", "emb", true, true, FallbackPolicy.GENERAL_FALLBACK))
+                .thenThrow(new com.documind.foundation.exceptions.ClientException("知识库不存在或尚未初始化完成"));
+        try (var h = newHarness(req, "", List.of())) {
+            when(h.rewrite().understand(anyString(), anyList(), anyBoolean(), anyString(), any()))
+                    .thenReturn(new QueryRewriteService.RewriteResult(QueryRewriteService.QueryIntent.KB_SEARCH, List.of("snapshot")));
+            when(h.retrieval().retrieveRouted(anyList(), any(), anyList(), isNull(), any(), any())).thenReturn(List.of());
+            when(h.client().newCall(any())).thenReturn(response("answer"));
+            h.service().start("user1", req);
+            verify(h.client()).newCall(any());
+            verify(policies, times(2)).requireReady("kb1");
+            verify(h.tasks(), never()).fail(anyString(), anyString(), any(), anyList(), any());
+            verify(h.tasks()).complete("user1", "task",
+                    GroundingService.notice(EvidenceState.NO_EVIDENCE, req.question(), ""), List.of());
+        }
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {true, false})
+    void weakBackgroundOnlyTriggersAnIndependentCheckForOptedInLibraries(boolean allow) {
+        var request = new RagChatRequest("Redis 的发布时间？", List.of("kb1"), "conv", "weak");
+        if (allow) allowGeneral("kb1");
+        else when(policies.requireReady("kb1")).thenReturn(new KnowledgeBaseCatalog.Scope("kb1", "kb", "col", "model"));
+        try (var h = newHarness(request, "", List.of())) {
+            var catalog = mock(KnowledgeBaseCatalog.class);
+            var search = mock(KnowledgeVectorSearchService.class);
+            var embeddings = mock(EmbeddingService.class);
+            var judge = mock(JevDecisionClient.class);
+            when(judge.isEnabled()).thenReturn(true);
+            when(judge.canVerifyAnswer()).thenReturn(true);
+            var scores = new ObjectMapper().createObjectNode();
+            scores.putObject("any_support").put("type", "noul").put("noul", .01);
+            scores.putObject("background_only").put("type", "noul").put("noul", .99);
+            when(judge.verifyAnswer(anyMap(), anyMap(), anyLong())).thenReturn(scores);
+            when(catalog.requireReady("kb1")).thenReturn(new KnowledgeBaseCatalog.Scope("kb1", "kb", "col", "model"));
+            when(embeddings.embed(anyString(), eq("model"))).thenReturn(List.of(1f));
+            var hit = new KnowledgeVectorSearchService.Hit("1", "doc", "kb1", "RDB 快照", .48, "Redis", "txt");
+            when(search.search(eq("col"), any(), anyInt(), any())).thenReturn(List.of(hit));
+            when(search.searchKeywords(eq("col"), anyString(), anyInt(), any())).thenReturn(List.of(hit));
+            when(search.retainCurrent(eq("col"), anyList(), any())).thenAnswer(c -> c.getArgument(1));
+            when(search.expand(eq("col"), anyList(), any())).thenAnswer(c -> c.getArgument(1));
+            when(h.client().newCall(any())).thenReturn(response("{\"action\":\"finish\"}"),
+                    response("知识库中未找到依据。"), response("general result"));
+            withRetrieval(h, catalog, search, embeddings, judge).start("user1", request);
+            verify(judge, times(allow ? 1 : 0)).verifyAnswer(anyMap(), anyMap(), anyLong());
+            verify(h.client(), times(allow ? 3 : 2)).newCall(any());
+            verify(h.tasks()).complete(eq("user1"), eq("task"), argThat(body -> allow
+                    ? body.contains("基于通用知识") && body.endsWith("general result")
+                    : body.contains("不足以确认") && !body.contains("general result")), eq(List.of()));
+        }
+    }
+
+    @Test void disabledJudgeShowsOnlyCheckedOriginalText() {
+        var req = new RagChatRequest("什么是快照？", List.of("kb1"), "conv", "off");
+        try (var h = newHarness(req, "", List.of())) {
+            var catalog = mock(KnowledgeBaseCatalog.class);
+            var search = mock(KnowledgeVectorSearchService.class);
+            var jev = new JevDecisionClient(new JevProperties(), new ObjectMapper(), new okhttp3.OkHttpClient(),
+                    new ResourceLimiter(2, 2, 2, 2, 2, 100, false));
+            when(catalog.requireReady("kb1")).thenReturn(new KnowledgeBaseCatalog.Scope("kb1","Redis","col",null,false,true));
+            var hit = new KnowledgeVectorSearchService.Hit("1","doc","kb1","RDB 快照",.1,"Redis","txt");
+            when(search.searchKeywords(eq("col"),anyString(),anyInt(),any())).thenReturn(List.of(hit));
+            when(search.retainCurrent(anyString(),anyList(),any())).thenAnswer(c -> c.getArgument(1));
+            when(search.expand(anyString(),anyList(),any())).thenAnswer(c -> c.getArgument(1));
+            when(h.tasks().complete(anyString(), anyString(), anyString(), anyList())).thenReturn(true);
+            withRetrieval(h, catalog, search, null, jev).start("user1", req);
+            verify(h.client(), never()).newCall(any());
+            verify(h.tasks(), never()).fail(anyString(), anyString(), any(), anyList(), any());
+            verify(h.tasks()).complete(eq("user1"), eq("task"),
+                    argThat(body -> body.contains("仅展示检索到的原文") && body.contains("RDB 快照") && body.contains("[来源1]")),
+                    argThat(refs -> refs.size() == 1));
+            jev.close();
+        }
+    }
+
 }

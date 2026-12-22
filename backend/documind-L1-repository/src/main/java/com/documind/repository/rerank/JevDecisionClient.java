@@ -237,7 +237,12 @@ public class JevDecisionClient implements AutoCloseable {
      * ever silently falling back from {@code systemone} to {@code openai-chat}.
      */
     public boolean canEvaluateAgent() {
-        if (!isEnabled() || !properties.isAgentRoutingEnabled()) return false;
+        return properties.isAgentRoutingEnabled() && canVerifyAnswer();
+    }
+
+    /** Publishing a KB answer is independent of the optional agent planning switch. */
+    public boolean canVerifyAnswer() {
+        if (!isEnabled()) return false;
         String protocol = properties.getProtocol();
         boolean supported = "systemone".equalsIgnoreCase(protocol) || "openai-chat".equalsIgnoreCase(protocol);
         return supported && limits.jev.pressure() < 1 && limits.embedding.pressure() < 1 && limits.database.pressure() < 1;
@@ -246,6 +251,10 @@ public class JevDecisionClient implements AutoCloseable {
     /** One native multi-question request. Never enqueue speculative work behind normal ranking. */
     public JsonNode select(Map<String, ?> state, Map<String, ?> questions, long timeoutMs) {
         if (timeoutMs <= 0 || !canRouteAgent()) throw new IllegalStateException("JEV 路由不可用");
+        return nativeDecision(state, questions, timeoutMs);
+    }
+
+    private JsonNode nativeDecision(Map<String, ?> state, Map<String, ?> questions, long timeoutMs) {
         String model = properties.getModel();
         var payload = Map.<String, Object>of("model", model, "state", state, "questions", questions);
         var result = limits.jev.call(0, () -> send(payload, timeoutMs));
@@ -256,14 +265,19 @@ public class JevDecisionClient implements AutoCloseable {
 
     /**
      * Evaluates a typed multi-question (choice + noul) JEV decision bundle using the explicitly
-     * configured protocol. Native {@code systemone} delegates directly to {@link #select};
+     * configured protocol. Native {@code systemone} uses the same transport as {@link #select};
      * {@code openai-chat} uses a strict JSON-schema prompt returning the exact same {@code answers}
      * shape for deterministic host-side policy validation.
      */
     public JsonNode evaluate(Map<String, ?> state, Map<String, ?> questions, long timeoutMs) {
-        if (timeoutMs <= 0 || !canEvaluateAgent()) throw new IllegalStateException("JEV 判定不可用");
+        if (!properties.isAgentRoutingEnabled()) throw new IllegalStateException("JEV 路由不可用");
+        return verifyAnswer(state, questions, timeoutMs);
+    }
+
+    public JsonNode verifyAnswer(Map<String, ?> state, Map<String, ?> questions, long timeoutMs) {
+        if (timeoutMs <= 0 || !canVerifyAnswer()) throw new IllegalStateException("JEV 核验不可用");
         if ("systemone".equalsIgnoreCase(properties.getProtocol())) {
-            return select(state, questions, timeoutMs);
+            return nativeDecision(state, questions, timeoutMs);
         }
         return evaluateWithOpenAiChat(state, questions, timeoutMs);
     }
@@ -339,6 +353,14 @@ public class JevDecisionClient implements AutoCloseable {
         String content = root.path("choices").path(0).path("message").path("content").asText("");
         JsonNode envelope = parseAnswersJson(content);
         JsonNode parsed = envelope.path("answers").isObject() ? envelope.path("answers") : envelope;
+        // Some chat gateways flatten the scores but keep the requested advisory pointer.
+        // Strip only that metadata. Unknown keys, missing scores and malformed wrappers still fail.
+        if (parsed == envelope && check && envelope.isObject() && !envelope.has("answers")
+                && (envelope.path("check").isObject() || envelope.path("check").isNull())) {
+            var flat = (com.fasterxml.jackson.databind.node.ObjectNode) envelope.deepCopy();
+            flat.remove("check");
+            parsed = flat;
+        }
         var answers = expandAgentAnswers(parsed, questions);
         // Metadata is advisory. Never convert it to a score, relax the answer contract, or echo
         // generated prose to the agent. The host checks the pointer against the exact snapshot.

@@ -93,14 +93,19 @@ record AgentEvidence(RagRetrievalService retrieval, RetrievalPipeline pipeline,
                 + (task.failedChecks.isEmpty() ? "" : "，未通过项=" + String.join(",", task.failedChecks)) + "）";
     }
 
-    /** Keep room for later hops. Do not widen exploratory searches without a concrete lead. */
-    static int batchAllowance(AgentTask task, String mode, int count, int limit) {
-        int base = count >= 3 ? BATCH_WIDE_PER_QUERY_ADMIT : BATCH_PER_QUERY_ADMIT;
+    /** Keep room for a later hop and never shrink an independent search to fit a merged batch. */
+    record BatchBudget(int perQuery, int total) {}
+
+    static BatchBudget batchBudget(AgentTask task, String mode, int count, int limit) {
         int free = MAX_LEDGER_PASSAGES - task.selection.hits().size();
-        boolean widen = !task.noInitialLead && task.hasVectorQueries() && free >= INITIAL_TOP_K + SINGLE_SEARCH_ADMIT
+        int perQuery = Math.min(limit, SINGLE_SEARCH_ADMIT);
+        boolean widen = !task.noInitialLead && task.hasVectorQueries()
+                && free >= Math.max(INITIAL_TOP_K, count * perQuery) + SINGLE_SEARCH_ADMIT
                 && ("semantic".equals(mode) || task.failedChecks.contains("coverage")
                     || task.failedChecks.contains("sufficient"));
-        return Math.min(limit, widen ? base + 1 : base);
+        if (widen) return new BatchBudget(perQuery, count * perQuery);
+        int base = Math.min(limit, count >= 3 ? BATCH_WIDE_PER_QUERY_ADMIT : BATCH_PER_QUERY_ADMIT);
+        return new BatchBudget(base, Math.min(INITIAL_TOP_K, count * base));
     }
 
     private String searchBatch(AgentTask task, JsonNode args) {
@@ -149,8 +154,9 @@ record AgentEvidence(RagRetrievalService retrieval, RetrievalPipeline pipeline,
         var fetchedList = new ArrayList<QueryFetch>(queries.size());
         var summaries = new ArrayList<String>();
         boolean executedAny = false;
-        int effectivePerQuery = batchAllowance(task, mode, queries.size(), limit);
-        int batchCap = Math.min(INITIAL_TOP_K, queries.size() * effectivePerQuery);
+        var budget = batchBudget(task, mode, queries.size(), limit);
+        int effectivePerQuery = budget.perQuery();
+        int batchCap = budget.total();
         for (int i = 0; i < results.size(); i++) {
             var future = results.get(i);
             QueryFetch fetched;
@@ -516,7 +522,7 @@ record AgentEvidence(RagRetrievalService retrieval, RetrievalPipeline pipeline,
         }
         int budget = MAX_TOOL_OUTPUT_CHARS;
         int perItemCap = entries.isEmpty() ? MAX_PER_PASSAGE_TOOL_CHARS
-                : Math.min(MAX_PER_PASSAGE_TOOL_CHARS, Math.max(2_400, budget / entries.size()));
+                : Math.min(MAX_PER_PASSAGE_TOOL_CHARS, budget / entries.size());
         int omitted = 0;
         for (var entry : entries) {
             if (budget <= 200) {

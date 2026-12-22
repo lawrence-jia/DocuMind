@@ -1,6 +1,7 @@
 package com.documind.rag.service;
 
 import com.documind.foundation.exceptions.ClientException;
+import com.documind.rag.attachment.AttachmentEvidence;
 import com.documind.rag.attachment.ChatAttachmentService;
 import com.documind.rag.config.RagChatProperties;
 import com.documind.rag.config.RagExecutionConfiguration;
@@ -630,6 +631,17 @@ public class RagChatService {
                     case KB_SEARCH -> { }
                 }
 
+                // Reserve the same text in the prompt and review. Direct attachment chat is unchanged.
+                if (!attachmentContext.imageRefs().isEmpty() && grounding != null && grounding.canReview()) {
+                    phase = "model";
+                    progress("vision");
+                    trace.startStage("LLM_PROVIDER", "提取图片证据", "AttachmentEvidence", "prepare",
+                            Map.of("mode", "vision", "images", attachmentContext.imageRefs().size()));
+                    attachmentContext = new AttachmentEvidence(attachments, client, limits)
+                            .prepare(attachmentContext, modelCall, control::check);
+                    control.check();
+                    trace.completeStage(Map.of("prepared", true));
+                }
                 phase = "retrieval";
                 progress("retrieve");
                 trace.startStage("RETRIEVAL", "混合检索与证据判定", "RetrievalPipeline", "search", Map.of("kbIds", request.kbIds()));
@@ -648,12 +660,15 @@ public class RagChatService {
                     finishWithoutEvidence(GroundingService.emptyResult(result, diagnostic), false);
                     return;
                 }
-                if ("SOURCE_CHANGED".equals(diagnostic.stopReason()) || "JEV_UNAVAILABLE".equals(diagnostic.stopReason())
-                        || "RECALL_UNAVAILABLE".equals(diagnostic.stopReason())) {
+                if ("SOURCE_CHANGED".equals(diagnostic.stopReason()) || "RECALL_UNAVAILABLE".equals(diagnostic.stopReason())) {
                     finishWithoutEvidence(EvidenceState.UNVERIFIED, attachmentContext.present());
                     return;
                 }
 
+                if ("JEV_UNAVAILABLE".equals(diagnostic.stopReason())) {
+                    showRetrievedText(result.snapshot(), control, attachmentContext.present());
+                    return;
+                }
                 phase = "prompt";
                 trace.startStage("PROMPT", "上下文构建", "RagPromptBuilder",
                         "build", Map.of("evidenceCount", result.snapshot().passages().size()));
@@ -693,7 +708,7 @@ public class RagChatService {
                 }
 
                 if (grounding == null || !grounding.canReview()) {
-                    finishWithoutEvidence(EvidenceState.UNVERIFIED, attachmentContext.present());
+                    showRetrievedText(result.snapshot(), control, attachmentContext.present());
                     return;
                 }
                 // Keep model output private until the entire answer, including its last citation, is checked.
@@ -705,19 +720,34 @@ public class RagChatService {
                         attachments.withImages(prepared.messages(), attachmentContext), "retrieval"));
                 control.check();
                 trace.completeStage(Map.of("pendingReview", true));
+                progress("verify");
+                phase = "grounding";
                 trace.startStage("GROUNDING", "核验回答与引用", "GroundingService", "review", Map.of());
                 var status = grounding.review(plan.question(), candidate,
                         result.snapshot(), attachmentContext.text(), deadlineMillis - System.currentTimeMillis() - 500);
                 control.check();
-                if (status.supported() && !pipeline.sourcesCurrent(request.kbIds(), result.snapshot(), control))
+                if (status == EvidenceState.INSUFFICIENT && !attachmentContext.present()
+                        && grounding.optedIn(request.kbIds())) {
+                    status = grounding.reviewMiss(plan.question(), result, diagnostic,
+                            deadlineMillis - System.currentTimeMillis() - 500);
+                    control.check();
+                }
+                if ((status.supported() || status == EvidenceState.NO_EVIDENCE)
+                        && !pipeline.sourcesCurrent(request.kbIds(), result.snapshot(), control))
                     status = EvidenceState.UNVERIFIED;
                 trace.completeStage(Map.of("evidenceState", status.name()));
+                if (status == EvidenceState.UNVERIFIED && !grounding.canReview()
+                        && !attachmentContext.present()) {
+                    showRetrievedText(result.snapshot(), control, false);
+                    return;
+                }
                 if (status.supported()) {
-                    sources = prepared.citations();
+                    sources = GroundingService.citationCount(candidate, prepared.citations().size()) > 0
+                            ? prepared.citations() : List.of();
                     delta(candidate);
                     succeed();
                 } else {
-                    finishWithoutEvidence(EvidenceState.UNVERIFIED, attachmentContext.present());
+                    finishWithoutEvidence(status, attachmentContext.present());
                 }
             } catch (RuntimeException failure) {
                 var ending = requested.get();
@@ -731,6 +761,28 @@ public class RagChatService {
                 }
                 requestEnd(ending);
             }
+        }
+
+        /** With no judge, publish only revalidated excerpts, never an unverified generated claim. */
+        private void showRetrievedText(EvidenceSnapshot snapshot, RetrievalPipeline.Control control, boolean hasFiles) {
+            if (hasFiles || snapshot.passages().isEmpty()
+                    || !pipeline.sourcesCurrent(request.kbIds(), snapshot, control)) {
+                finishWithoutEvidence(EvidenceState.UNVERIFIED, hasFiles);
+                return;
+            }
+            phase = "grounding";
+            progress("answer");
+            sources = snapshot.citations().stream().limit(3).toList();
+            trace.startStage("GROUNDING", "仅展示检索原文", "RagChatService", "showRetrievedText", Map.of());
+            trace.completeStage(Map.of("mode", "excerpts", "count", sources.size()));
+            boolean en = GroundingService.english(request.question());
+            delta(en ? "Answer verification is unavailable. These are retrieved excerpts only."
+                    : "本轮无法核验生成式回答，以下仅展示检索到的原文片段。");
+            for (var source : sources) {
+                String excerpt = prefix(source.snippet(), 600).replaceAll("\\R", "\n    ");
+                delta("\n\n" + (en ? "Excerpt " : "原文 ") + "[来源" + source.index() + "]\n\n    " + excerpt);
+            }
+            succeed();
         }
 
         private void answerWithAgent() {
@@ -776,8 +828,8 @@ public class RagChatService {
         private void finishWithoutEvidence(EvidenceState state, boolean hasAttachments) {
             sources = List.of();
             progress("answer");
-            String refusal = state == EvidenceState.NO_EVIDENCE
-                    ? properties.getFallbackFixedMessage() : GroundingService.UNVERIFIED_MESSAGE;
+            phase = "grounding";
+            String refusal = GroundingService.notice(state, request.question(), properties.getFallbackFixedMessage());
             boolean allow = !ended.get() && requested.get() == null && System.currentTimeMillis() < deadlineMillis
                     && grounding != null && grounding.allowsGeneral(request.kbIds(), state, hasAttachments);
             trace.startStage("GROUNDING", "回答依据与兜底策略", "GroundingService", "allowsGeneral",
@@ -792,8 +844,9 @@ public class RagChatService {
             var messages = prompts.systemMessages(request.question(), GroundingService.GENERAL_RULES, null, List.of());
             String body = bufferedAnswer(models.getChat().getDefaultModel(), messages, "general-fallback");
             if (ended.get() || requested.get() != null) return;
+            phase = "grounding";
             String labeled = grounding.allowsGeneral(request.kbIds(), state, hasAttachments)
-                    ? GroundingService.labelGeneral(body, refusal) : refusal;
+                    ? GroundingService.labelGeneral(body, refusal, request.question()) : refusal;
             trace.completeStage(Map.of("generalAnswer", !labeled.equals(refusal)));
             delta(labeled);
             succeed();
